@@ -2,6 +2,7 @@
  * Nitro and h3 Integration (h3 v2, Nitro v3)
  *
  * - endpoint() / sseEndpoint() — define typed API methods
+ * - fail() — answer with an error response the endpoint declares
  * - createHandler() — one event handler for a route file whose name states
  *   the method (`users/[id].get.ts`)
  * - createApiHandlers() — event handlers by method, for an h3 app
@@ -47,6 +48,7 @@ export type {
   Integration,
   RouteHandler,
 } from "../core/handlers.ts";
+export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
 /** What this module reads from h3's `H3Event` (v2). */
 export interface H3EventLike {

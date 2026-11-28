@@ -15,8 +15,11 @@ import { z } from "zod";
 import { generateOpenApiSpec } from "../core/openapi.ts";
 import { type RouteConvention, routeOfFile } from "../core/routes.ts";
 import { generateTypes } from "../tsgen/mod.ts";
+import * as core from "../core/handlers.ts";
 import * as astro from "./astro.ts";
+import * as bun from "./bun.ts";
 import * as fetchRoutes from "./fetch.ts";
+import * as fresh from "./fresh.ts";
 import * as hono from "./hono.ts";
 import * as next from "./next.ts";
 import * as nitro from "./nitro.ts";
@@ -616,6 +619,23 @@ Deno.test("fetch: a real server with Deno.serve", async () => {
 // =============================================================================
 // Shared behaviour
 // =============================================================================
+
+Deno.test("every integration exports the fail() and Failure of the core", () => {
+  const integrations = {
+    astro,
+    bun,
+    fetchRoutes,
+    fresh,
+    hono,
+    next,
+    nitro,
+    sveltekit,
+  };
+  for (const [name, integration] of Object.entries(integrations)) {
+    assertEquals(integration.fail, core.fail, name);
+    assertEquals(integration.Failure, core.Failure, name);
+  }
+});
 
 Deno.test("every integration streams server-sent events", async () => {
   const events = { tick: z.object({ n: z.number() }) };

@@ -5,6 +5,7 @@
  * and request handler creation with automatic Zod validation.
  *
  * - endpoint() / sseEndpoint() — define typed API methods
+ * - fail() — answer with an error response the endpoint declares
  * - createApiHandlers() — wrap methods into Fresh route handlers with validation
  *
  * The work is done by `core/handlers.ts`; this module fixes the context
@@ -31,6 +32,7 @@ export type {
   Handlers,
   HandlerSseMethodDef,
 } from "../core/handlers.ts";
+export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
 /** Fresh-specific method definition with handler */
 export type FreshApiMethodDef<
