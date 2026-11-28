@@ -82,6 +82,33 @@ export const handler = createApiHandlers({
 });
 ```
 
+A handler receives Fresh's `Context`. For `ctx.state` to have your app's type,
+make the helpers once with `withState()`, as Fresh's own `createDefine()`:
+
+```typescript
+// utils.ts
+import { withState } from "@dgellow/typed-endpoints/fresh";
+
+export interface State {
+  user: { id: string };
+}
+export const api = withState<State>();
+
+// routes/api/projects.ts
+import { api } from "../../utils.ts";
+
+export const handler = api.createApiHandlers({
+  POST: api.endpoint({
+    body: z.object({ name: z.string() }),
+    response: Project,
+    handler: (ctx, { body }) => createProject(ctx.state.user.id, body.name),
+  }),
+});
+```
+
+`endpoint<State>({ ... })` does not work: given one type argument, TypeScript
+infers none of the others, and the schemas no longer type the handler.
+
 A handler returns either a value or a `Response`:
 
 - A **value** has to be of the `response` schema's input type. It is parsed with

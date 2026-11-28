@@ -1,6 +1,12 @@
 import { assertEquals } from "@std/assert";
 import { assertSnapshot } from "@std/testing/snapshot";
-import { createApiHandlers, endpoint, fail, sseEndpoint } from "./fresh.ts";
+import {
+  createApiHandlers,
+  endpoint,
+  fail,
+  sseEndpoint,
+  withState,
+} from "./fresh.ts";
 import { z } from "zod";
 import { cursor, cursorId, offset, page, url } from "../pagination/index.ts";
 
@@ -865,4 +871,36 @@ Deno.test("fail() from the Fresh module answers with a declared error", async ()
   assertEquals([missing.status, await missing.json()], [404, {
     error: "not_found",
   }]);
+});
+
+Deno.test("withState(): the handler sees the context Fresh passes, state included", async () => {
+  const api = withState<{ user: string }>();
+  const handlers = api.createApiHandlers({
+    POST: api.endpoint({
+      params: z.object({ id: z.string() }),
+      body: z.object({ name: z.string() }),
+      response: z.object({ id: z.string(), name: z.string(), by: z.string() }),
+      handler: (ctx, { params, body }) => ({
+        id: params.id,
+        name: body.name,
+        by: ctx.state.user,
+      }),
+    }),
+  });
+  // The members of Fresh's context that the handler and the module read.
+  const context = (body: unknown) =>
+    ({
+      req: new Request("http://localhost/api/items/7", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      params: { id: "7" },
+      state: { user: "grace" },
+    }) as unknown as Parameters<typeof handlers.POST>[0];
+
+  const response = await handlers.POST(context({ name: "Ada" }));
+  assertEquals(await response.json(), { id: "7", name: "Ada", by: "grace" });
+  assertEquals((await handlers.POST(context({ name: 1 }))).status, 400);
+  assertEquals(Object.keys(handlers.__apiDef), ["POST"]);
 });

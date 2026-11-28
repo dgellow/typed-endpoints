@@ -190,6 +190,7 @@ export {
   type FreshApiMethodDef,
   type FreshSseMethodDef,
   sseEndpoint,
+  withState,
 } from "./integrations/fresh.ts";
 
 // Protocol type generation
