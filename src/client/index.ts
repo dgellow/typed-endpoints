@@ -33,6 +33,7 @@ import type {
   TypedClient,
   TypedSseEvent,
 } from "./types.ts";
+import { isJsonMediaType } from "../core/media_type.ts";
 import { pathRest, pathSegment } from "../core/path_segment.ts";
 import { createSseParser } from "./sse.ts";
 
@@ -720,7 +721,7 @@ export function createClient<Api extends ApiSchema>(
       status,
       statusText,
       headers: answered,
-      body: contentType.includes("application/json") ? JSON.parse(text) : text,
+      body: isJsonMediaType(contentType) ? JSON.parse(text) : text,
     };
   }
 

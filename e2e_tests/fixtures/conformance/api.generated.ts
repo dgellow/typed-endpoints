@@ -22,7 +22,7 @@ export interface Api {
       params: { path: string; };
       response: { path: string; segments: string[]; };
       status: 200;
-      headers: { 200: { "x-segments": string; "x-share": string; "x-nested": string; "x-said"?: string | undefined; }; };
+      headers: { 200: { "x-segments": string; "x-share": string; "x-nested": string; "x-said"?: string | undefined; "content-type"?: string | undefined; }; };
     };
   };
   edges: {

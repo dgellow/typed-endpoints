@@ -167,6 +167,12 @@ class EchoRetrieveHeaders(_Model):
         validation_alias="x-said",
         serialization_alias="x-said",
     )
+    content_type: str | None = Field(
+        default=None,
+        exclude_if=_is_none,
+        validation_alias="content-type",
+        serialization_alias="content-type",
+    )
 
 
 class EdgesListQuery(_Model):

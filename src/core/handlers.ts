@@ -31,6 +31,7 @@ import { applyDependentResponse } from "./dependent.ts";
 import type { ReadonlyDeep } from "./dependent_types.ts";
 import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import { validateRequest, type ValidationError } from "./validation.ts";
+import { isJsonMediaType } from "./media_type.ts";
 import { isOptionalField, objectKeys } from "./zod_internals.ts";
 
 /** Property that marks a `Failure`, shared by every copy of this module. */
@@ -505,6 +506,9 @@ function isReply(value: unknown): value is Reply {
  * text a header cannot carry are a server error: the 500 to answer with,
  * the reason logged.
  *
+ * A `content-type` replaces `application/json`, and is a JSON media type
+ * (`application/problem+json`): the body is JSON whatever a header says.
+ *
  * A header carries visible ASCII, with tab and space between (RFC 9110,
  * 5.5: a field value has no leading or trailing whitespace, and a client
  * strips it, as fetch does). RFC 9110 also lets the bytes 0x80 to 0xFF
@@ -552,6 +556,14 @@ function headersOf(
       return jsonError("Internal Server Error", 500);
     }
     written[name] = text;
+  }
+  // The body is JSON: a Content-Type the handler gives says which JSON.
+  const contentType = written["content-type"];
+  if (contentType !== undefined && !isJsonMediaType(contentType)) {
+    console.error(
+      `${where}: the ${status} answer has a JSON body, and its content-type is ${contentType}; a body of another media type is sent as a Response`,
+    );
+    return jsonError("Internal Server Error", 500);
   }
   return written;
 }
@@ -614,7 +626,7 @@ function respondWithDeclared(
   if (headers instanceof Response) return headers;
   return new Response(JSON.stringify(parsed.data), {
     status: answer.status,
-    headers: { ...headers, "Content-Type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
@@ -875,7 +887,7 @@ function respondWith(
   }
   return new Response(JSON.stringify(body), {
     status: def.status ?? 200,
-    headers: { ...headers, "Content-Type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
@@ -901,6 +913,14 @@ function checkStatus(
   },
 ): void {
   checkHeaders(method, "`responseHeaders`", def.responseHeaders);
+  if (
+    def.response === undefined &&
+    objectKeys(def.responseHeaders)?.includes("content-type")
+  ) {
+    throw new Error(
+      `${method}: \`responseHeaders\` names content-type, and the answer has no body to describe`,
+    );
+  }
   for (const [status, declared] of Object.entries(def.responses ?? {})) {
     if ("schema" in declared) {
       checkHeaders(method, `the headers of ${status}`, declared.headers);
