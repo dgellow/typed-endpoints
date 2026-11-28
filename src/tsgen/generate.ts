@@ -643,8 +643,10 @@ function generateClientFormat(
         lines.push(`${indent}  dependent: true;`);
       } else if (endpoint.response) {
         lines.push(`${indent}  response: ${endpoint.response};`);
-      } else if (endpoint.status === 204) {
-        // A 204 has no body: the call resolves with nothing.
+      } else if (!endpoint.events) {
+        // An answer without a response schema has no body (a 204 by
+        // default, or the status the endpoint sets): the call resolves
+        // with nothing.
         lines.push(`${indent}  response: undefined;`);
       }
       if (endpoint.successes || endpoint.headers) {

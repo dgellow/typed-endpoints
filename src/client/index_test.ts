@@ -796,7 +796,7 @@ Deno.test("createClient reports a non-JSON error body as text", async () => {
   assertEquals(error.body, "<html>Bad Gateway</html>");
 });
 
-Deno.test("createClient reports an empty error body as an empty string", async () => {
+Deno.test("createClient reports an empty error body as no body", async () => {
   const client = createClient<TestApi>({
     baseUrl: "http://localhost:3000",
     fetch: createMockFetch(() => new Response(null, { status: 404 })),
@@ -804,7 +804,7 @@ Deno.test("createClient reports an empty error body as an empty string", async (
 
   const error = await assertRejects(() => client.users.list(), ClientError);
   assertEquals(error.status, 404);
-  assertEquals(error.body, "");
+  assertEquals(error.body, undefined);
 });
 
 Deno.test("createClient returns a non-JSON success body as text", async () => {
@@ -824,6 +824,28 @@ Deno.test("createClient returns undefined for 204", async () => {
     fetch: createMockFetch(() => new Response(null, { status: 204 })),
   });
 
+  assertEquals(await client.users.delete("1"), undefined);
+});
+
+Deno.test("createClient returns undefined for an empty body of any success", async () => {
+  // A 202 of an endpoint without a response: no body, no Content-Type.
+  for (const status of [200, 201, 202, 205]) {
+    const client = createClient<TestApi>({
+      baseUrl: "http://localhost:3000",
+      fetch: createMockFetch(() => new Response(null, { status })),
+    });
+    assertEquals(await client.users.delete("1"), undefined, String(status));
+  }
+  // Also when the answer says it is JSON.
+  const client = createClient<TestApi>({
+    baseUrl: "http://localhost:3000",
+    fetch: createMockFetch(() =>
+      new Response("", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    ),
+  });
   assertEquals(await client.users.delete("1"), undefined);
 });
 

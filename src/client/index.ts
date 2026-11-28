@@ -696,9 +696,15 @@ export function createClient<Api extends ApiSchema>(
 
     const { ok, status, statusText } = response;
     const answered = Object.fromEntries(response.headers);
+    // The body can be read once: take the text. An empty one is no body,
+    // whatever the status: a 204 or a 205, and a 201 or a 202 of an
+    // endpoint without a response.
+    const text = await response.text();
+    if (text === "") {
+      return { ok, status, statusText, headers: answered, body: undefined };
+    }
     if (!ok) {
-      // The body can be read once: take the text, then try it as JSON.
-      const text = await response.text();
+      // An error body is JSON if it parses as JSON, else the text.
       let errorBody: unknown = text;
       try {
         errorBody = JSON.parse(text);
@@ -708,20 +714,13 @@ export function createClient<Api extends ApiSchema>(
       return { ok, status, statusText, headers: answered, body: errorBody };
     }
 
-    // No content
-    if (status === 204) {
-      return { ok, status, statusText, headers: answered, body: undefined };
-    }
-
     const contentType = response.headers.get("Content-Type") ?? "";
     return {
       ok,
       status,
       statusText,
       headers: answered,
-      body: contentType.includes("application/json")
-        ? await response.json()
-        : await response.text(),
+      body: contentType.includes("application/json") ? JSON.parse(text) : text,
     };
   }
 
