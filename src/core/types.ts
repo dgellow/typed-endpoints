@@ -85,8 +85,11 @@ export interface ApiMethodDef<
   /** Schema of the path parameters. */
   readonly params?: TParamsSchema;
   /**
-   * Schema of the 200 response body. Used for the generated types and the
-   * OpenAPI spec; the value a handler returns is not checked against it.
+   * Schema of the 200 response body. A value the handler returns is typed
+   * by its input type and parsed with it before it is sent; a value it
+   * rejects is answered with 500 and logged. A `Response` the handler
+   * returns is sent as it is. Also the response of the generated types and
+   * the OpenAPI spec.
    */
   readonly response?: TResponseSchema;
   /** Component name of the response schema in the OpenAPI spec. */
