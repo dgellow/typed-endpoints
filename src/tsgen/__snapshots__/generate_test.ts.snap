@@ -123,6 +123,7 @@ export interface Api {
     delete: {
       path: "/api/users/{id}";
       params: { id: string; };
+      response: undefined;
     };
   };
   webhooks: {

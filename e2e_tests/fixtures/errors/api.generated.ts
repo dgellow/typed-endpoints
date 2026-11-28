@@ -19,6 +19,7 @@ export interface Api {
     delete: {
       path: "/api/items/{id}";
       params: { id: string; };
+      response: undefined;
       errors: { 404: { error: "not_found"; id: string; }; };
     };
   };

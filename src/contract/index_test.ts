@@ -176,3 +176,35 @@ Deno.test("contract: `output` writes the same document as JSON", async () => {
     await Deno.remove(output);
   }
 });
+
+Deno.test("contract: the headers of a wrapped or piped schema are the object they are sent as", async () => {
+  const contract = await generateContract({
+    routesDirs: ["src/core/fixtures/headers/routes"],
+  });
+  const operations = byId(contract.operations);
+  // `.transform(...).pipe(z.object({ "x-count": z.number() }))`
+  const piped = operations.thingsList.headers?.["200"] as {
+    type?: unknown;
+    properties?: Record<string, unknown>;
+  };
+  assertEquals(piped.type, "object");
+  assertEquals(Object.keys(piped.properties ?? {}), ["x-count"]);
+  // `.readonly()`: the object, without the wrapper's `readOnly`.
+  assertEquals(operations.thingsCreate.headers?.["503"], {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: { "retry-after": { type: "string" } },
+    additionalProperties: false,
+  });
+
+  // The client reads them by the same names, as text.
+  const client = await generateTypes({
+    routesDirs: ["src/core/fixtures/headers/routes"],
+    format: "client",
+  });
+  assert(client.includes('headers: { 200: { "x-count": string; }; };'), client);
+  assert(
+    client.includes('503: { "retry-after"?: string | undefined; };'),
+    client,
+  );
+});

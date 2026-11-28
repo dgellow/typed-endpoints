@@ -30,6 +30,20 @@ export interface Api {
         };
       };
     };
+    exports: {
+      create: {
+        path: "/api/users/{id}/exports";
+        params: { id: string; };
+        response: undefined;
+        status: 202;
+        headers: { 202: { location: string; }; };
+      };
+      delete: {
+        path: "/api/users/{id}/exports";
+        params: { id: string; };
+        response: undefined;
+      };
+    };
     posts: {
       list: {
         path: "/api/users/{id}/posts";
@@ -107,6 +121,8 @@ export const routes = {
   "session.update": { method: "PUT", path: "/api/session" },
   "session.delete": { method: "DELETE", path: "/api/session" },
   "users.events.subscribe": { method: "GET", path: "/api/users/{id}/events" },
+  "users.exports.create": { method: "POST", path: "/api/users/{id}/exports", body: false },
+  "users.exports.delete": { method: "DELETE", path: "/api/users/{id}/exports" },
   "users.posts.list": { method: "GET", path: "/api/users/{id}/posts" },
   "users.posts.create": { method: "POST", path: "/api/users/{id}/posts" },
   "users.posts.retrieve": { method: "GET", path: "/api/users/{id}/posts/{postId}" },

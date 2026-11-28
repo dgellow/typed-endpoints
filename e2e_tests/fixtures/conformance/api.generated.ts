@@ -85,6 +85,7 @@ export interface Api {
       create: {
         path: "/api/notes/{id}/likes";
         params: { id: string; };
+        response: undefined;
         errors: { 404: { error: "not_found"; id: string; }; };
       };
     };

@@ -22,6 +22,7 @@ import {
 import { handler as files } from "./fixtures/nested/routes/api/files/[...path].ts";
 import { handler as session } from "./fixtures/nested/routes/api/session.ts";
 import { handler as events } from "./fixtures/nested/routes/api/users/[id]/events.ts";
+import { handler as exports } from "./fixtures/nested/routes/api/users/[id]/exports.ts";
 import { handler as posts } from "./fixtures/nested/routes/api/users/[id]/posts.ts";
 import { handler as post } from "./fixtures/nested/routes/api/users/[id]/posts/[postId].ts";
 import { handler as publish } from "./fixtures/nested/routes/api/users/[id]/posts/[postId]/publish.ts";
@@ -35,6 +36,7 @@ const ENDPOINTS: [HandlerWithApiDef, string][] = [
   [files, "/api/files/[...path]"],
   [session, "/api/session"],
   [events, "/api/users/[id]/events"],
+  [exports, "/api/users/[id]/exports"],
   [posts, "/api/users/[id]/posts"],
   [post, "/api/users/[id]/posts/[postId]"],
   [publish, "/api/users/[id]/posts/[postId]/publish"],

@@ -32,7 +32,7 @@ import type { ReadonlyDeep } from "./dependent_types.ts";
 import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import { validateRequest, type ValidationError } from "./validation.ts";
 import { isJsonMediaType } from "./media_type.ts";
-import { objectKeys } from "./zod_internals.ts";
+import { isOptionalField, objectKeys } from "./zod_internals.ts";
 
 /** Property that marks a `Failure`, shared by every copy of this module. */
 const FAILURE: unique symbol = Symbol.for("typed-endpoints.failure") as never;
@@ -530,7 +530,11 @@ function headersOf(
     );
     return jsonError("Internal Server Error", 500);
   }
-  const parsed = schema.safeParse(given ?? {});
+  // Headers left out are no headers, unless the schema says what that is
+  // (`.optional()`, `.default()`).
+  const parsed = schema.safeParse(
+    given === undefined && !isOptionalField(schema, "input") ? {} : given,
+  );
   if (!parsed.success) {
     console.error(
       `${where}: the handler answered ${status} with headers that do not match the schema declared for them:`,
@@ -539,7 +543,9 @@ function headersOf(
     return jsonError("Internal Server Error", 500);
   }
   const written: Record<string, string> = {};
-  for (const [name, value] of Object.entries(parsed.data as object)) {
+  // A header schema may admit no headers at all (`.optional()`,
+  // `.nullable()`).
+  for (const [name, value] of Object.entries(parsed.data ?? {})) {
     if (value === undefined) continue;
     const text = headerText(value);
     if (text === undefined) {
@@ -958,7 +964,10 @@ function checkStatus(
 /**
  * Refuses a header schema that is not an object of lower-case names: the
  * names a client reads a header by, since fetch's `Headers` lower-cases
- * them.
+ * them. Wrappers (`.readonly()`, `.optional()`, ...) and pipes are looked
+ * through to the object the headers are once parsed: those are the names
+ * sent. A transform has no such object, so the names it sends are not
+ * known before it runs.
  */
 function checkHeaders(
   method: string,
@@ -968,7 +977,9 @@ function checkHeaders(
   if (schema === undefined) return;
   const keys = objectKeys(schema);
   if (keys === undefined) {
-    throw new Error(`${method}: ${what} is not an object schema`);
+    throw new Error(
+      `${method}: ${what} is not an object schema: the headers it parses to name the headers sent, so a transform is piped into an object (\`.pipe(z.object(...))\`)`,
+    );
   }
   for (const key of keys) {
     if (key !== key.toLowerCase()) {
