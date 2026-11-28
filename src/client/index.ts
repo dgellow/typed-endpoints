@@ -135,9 +135,11 @@ export interface ClientConfig {
    *
    * With it, each call takes its HTTP method and its URL from the table:
    * routes with several path parameters, routes outside `basePath`, PUT
-   * next to PATCH and catch-all paths all work. Without it, the client
-   * derives the URL from the property names, which covers
-   * `basePath/resource[/id]` only.
+   * next to PATCH and catch-all paths all work, and a call knows whether
+   * it takes a body. Without it, the client derives the URL from the
+   * property names, which covers `basePath/resource[/id]` only, and a
+   * `create`, `update` or `replace` takes a body as its first argument
+   * after the id.
    */
   readonly routes?: ClientRoutes | undefined;
 }
@@ -184,7 +186,12 @@ export type ClientRoutes = Readonly<
     {
       readonly method: string;
       readonly path: string;
-      /** `true` for a `delete` whose endpoint declares a request body. */
+      /**
+       * Whether the call takes a body, where its method name does not say:
+       * `true` for a `delete` whose endpoint declares a request body,
+       * `false` for a `create`, `update` or `replace` whose endpoint
+       * declares none.
+       */
       readonly body?: boolean | undefined;
       /** Statuses of the error responses the endpoint declares. */
       readonly errors?: readonly number[] | undefined;

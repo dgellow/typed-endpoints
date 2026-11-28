@@ -327,7 +327,7 @@ export function conformance(
     assert(/^"[!#-~]*"$/.test(etag), etag);
     assertEquals(again.headers.etag, etag);
 
-    await api.notes.likes.create(undefined, { params: { id } });
+    await api.notes.likes.create({ params: { id } });
     const liked = await api.notes.retrieve.result(id);
     if (!liked.ok) throw new Error("the retrieve failed");
     assert(liked.headers.etag !== etag, "the ETag did not change");
@@ -363,7 +363,7 @@ export function conformance(
     // Without a response: 204, no body.
     const liked = await send("POST", `/api/notes/${id}/likes`);
     assertEquals([liked.status, await liked.text()], [204, ""]);
-    const result = await api.notes.likes.create.result(undefined, {
+    const result = await api.notes.likes.create.result({
       params: { id },
     });
     assertEquals(withoutHeaders(result), {
@@ -373,7 +373,7 @@ export function conformance(
     });
     assertEquals((await api.notes.retrieve(id)).likes, 2);
 
-    const missing = await api.notes.likes.create.result(undefined, {
+    const missing = await api.notes.likes.create.result({
       params: { id: "no-such-note" },
     });
     assertEquals(withoutHeaders(missing), {

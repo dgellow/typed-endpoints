@@ -65,6 +65,24 @@ export interface Api {
         body: { title?: string | undefined; };
         response: { via: string; post: { id: string; userId: string; title: string; }; };
       };
+      publish: {
+        create: {
+          path: "/api/users/{id}/posts/{postId}/publish";
+          params: { id: string; postId: string; };
+          query: { notify?: string | undefined; };
+          response: { postId: string; how: string; notify: boolean; };
+        };
+        replace: {
+          path: "/api/users/{id}/posts/{postId}/publish";
+          params: { id: string; postId: string; };
+          response: { postId: string; how: string; notify: boolean; };
+        };
+        update: {
+          path: "/api/users/{id}/posts/{postId}/publish";
+          params: { id: string; postId: string; };
+          response: { postId: string; how: string; notify: boolean; };
+        };
+      };
     };
     tags: {
       delete: {
@@ -95,6 +113,9 @@ export const routes = {
   "users.posts.replace": { method: "PUT", path: "/api/users/{id}/posts/{postId}" },
   "users.posts.delete": { method: "DELETE", path: "/api/users/{id}/posts/{postId}" },
   "users.posts.update": { method: "PATCH", path: "/api/users/{id}/posts/{postId}" },
+  "users.posts.publish.create": { method: "POST", path: "/api/users/{id}/posts/{postId}/publish", body: false },
+  "users.posts.publish.replace": { method: "PUT", path: "/api/users/{id}/posts/{postId}/publish", body: false },
+  "users.posts.publish.update": { method: "PATCH", path: "/api/users/{id}/posts/{postId}/publish", body: false },
   "users.tags.delete": { method: "DELETE", path: "/api/users/{id}/tags", body: true },
   "health.list": { method: "GET", path: "/health" },
 } as const;
