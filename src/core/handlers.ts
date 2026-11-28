@@ -86,7 +86,9 @@ export interface HandlerMethodDef<
    *   method's `status`, 200 by default. A value the schema rejects is a
    *   server error: the client gets 500 and the issues are logged.
    * - nothing, when the method has no `response` schema: the answer is
-   *   the method's `status` without a body, 204 by default.
+   *   the method's `status` without a body, 204 by default. Such a handler
+   *   may fall off its end after an `ok()` or `fail()` on another path,
+   *   also under `noImplicitReturns` (see `Answer`).
    * - `ok(status, body)` for a success the method declares in `responses`
    *   besides its own: a 201 next to the 200 of `response`, for an
    *   upsert. Typed, parsed and sent as `fail()` below.
@@ -173,8 +175,8 @@ export class Success<TStatus extends number = number, TBody = unknown> {
 export function ok<const TStatus extends number, const TBody>(
   status: TStatus,
   body: TBody,
-): Success<TStatus, TBody> {
-  return new Success(status, body);
+): Answer<Success<TStatus, TBody>> {
+  return new Success(status, body) as Answer<Success<TStatus, TBody>>;
 }
 
 /** The `ok()` values a handler may return, given its `responses`. */
@@ -229,9 +231,56 @@ export class Failure<TStatus extends number = number, TBody = unknown> {
 export function fail<const TStatus extends number, const TBody>(
   status: TStatus,
   body: TBody,
-): Failure<TStatus, TBody> {
-  return new Failure(status, body);
+): Answer<Failure<TStatus, TBody>> {
+  return new Failure(status, body) as Answer<Failure<TStatus, TBody>>;
 }
+
+/**
+ * What `ok()` and `fail()` return: the answer, typed as also `void`.
+ *
+ * `void` is there for `noImplicitReturns`. A handler that returns a
+ * failure on one path and falls off its end on another is inferred to
+ * return `Failure | undefined`, which TypeScript refuses under that option
+ * (TS7030) unless the inferred type contains `void`. With it, the handler
+ * needs no `return;` on its happy path.
+ *
+ * An answer typed `void` would also pass where a handler may return
+ * nothing (an endpoint without `response`), whatever its status: there,
+ * `endpoint()` checks the answers of the handler itself
+ * (`UndeclaredAnswer`).
+ */
+export type Answer<T> = T & void;
+
+/**
+ * The `ok()` and `fail()` a handler returns that its endpoint does not
+ * declare, for an endpoint without `response`: the one case where the
+ * return type of the handler cannot refuse them (see `Answer`). `never`
+ * when there are none, and for an endpoint with a `response`, whose
+ * handler's return type refuses them.
+ */
+export type UndeclaredAnswer<THandler, TResponseSchema, TResponses> =
+  TResponseSchema extends z.ZodType ? never
+    : THandler extends (...args: never[]) => infer R ? Exclude<
+        AnswerOf<Awaited<R>>,
+        DeclaredSuccess<TResponses> | DeclaredFailure<TResponses>
+      >
+    : never;
+
+/** The `ok()` and `fail()` values among what a handler returns. */
+type AnswerOf<T> = T extends Failure<infer S, infer B> ? Failure<S, B>
+  : T extends Success<infer S, infer B> ? Success<S, B>
+  : never;
+
+/**
+ * The arguments `endpoint()` takes after the definition: none, or, when
+ * the handler returns an answer its endpoint does not declare, that answer.
+ * The compiler then says "Arguments for the rest parameter
+ * 'answerTheEndpointDoesNotDeclare' were not provided", and hovering the
+ * call shows the answer.
+ */
+export type CheckAnswers<THandler, TResponseSchema, TResponses> =
+  [UndeclaredAnswer<THandler, TResponseSchema, TResponses>] extends [never] ? []
+    : [answer: UndeclaredAnswer<THandler, TResponseSchema, TResponses>];
 
 /** The `fail()` values a handler may return, given its `responses`. */
 export type DeclaredFailure<TResponses> = TResponses extends ResponsesDef ? {
@@ -822,15 +871,23 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TParamsSchema extends z.ZodType | undefined = undefined,
     TResponseSchema extends z.ZodType | undefined = undefined,
     const TResponses extends ResponsesDef | undefined = undefined,
+    THandler = unknown,
   >(
-    def: HandlerMethodDef<
-      TContext,
-      TBodySchema,
-      TQuerySchema,
-      TParamsSchema,
+    def:
+      & HandlerMethodDef<
+        TContext,
+        TBodySchema,
+        TQuerySchema,
+        TParamsSchema,
+        TResponseSchema,
+        TResponses
+      >
+      & { readonly handler: THandler },
+    ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+      THandler,
       TResponseSchema,
       TResponses
-    >,
+    >
   ): HandlerMethodDef<
     TContext,
     TBodySchema,
@@ -883,7 +940,7 @@ export function defineIntegration<TContext, TRest extends unknown[] = []>(
   options: BuildHandlersOptions = {},
 ): Integration<TContext, TRest> {
   return {
-    endpoint: (def) => def,
+    endpoint: (def, ..._answer) => def,
     sseEndpoint: (def) => def,
     createApiHandlers: (apiDef) => buildHandlers(apiDef, access, options),
   };
