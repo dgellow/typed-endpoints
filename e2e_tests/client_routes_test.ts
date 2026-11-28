@@ -272,6 +272,45 @@ Deno.test("a DELETE with a declared body sends it, and the server validates it",
   }
 });
 
+Deno.test("a create, replace or update without a body takes none", async () => {
+  const { client, seen, close } = await serve();
+  try {
+    const params = { id: "7", postId: "42" };
+    // The options are the first argument; their query is sent, not read
+    // as a body.
+    const published = await client.users.posts.publish.create({
+      params,
+      query: { notify: "true" },
+    });
+    assertType<
+      Equal<typeof published, { postId: string; how: string; notify: boolean }>
+    >();
+    assertEquals(published, { postId: "42", how: "published", notify: true });
+    assertEquals(
+      seen.at(-1),
+      "POST /api/users/7/posts/42/publish?notify=true",
+    );
+
+    const replaced = await client.users.posts.publish.replace({ params });
+    assertEquals(replaced.how, "republished");
+    assertEquals(seen.at(-1), "PUT /api/users/7/posts/42/publish");
+    const updated = await client.users.posts.publish.update({ params });
+    assertEquals(updated.how, "touched");
+    assertEquals(seen.at(-1), "PATCH /api/users/7/posts/42/publish");
+
+    // The result of a call takes the same arguments.
+    const result = await client.users.posts.publish.create.result({ params });
+    assertEquals(result.ok && result.data.notify, false);
+
+    // @ts-expect-error there is no body to pass
+    void (() => client.users.posts.publish.create({}, { params }));
+    // @ts-expect-error the parameters are still required
+    void (() => client.users.posts.publish.update());
+  } finally {
+    await close();
+  }
+});
+
 Deno.test("a resource without an id takes none", async () => {
   const { client, seen, close } = await serve();
   try {

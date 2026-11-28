@@ -491,7 +491,7 @@ How a route becomes a method:
 | -------------------------------- | -------------------------------------------------------------------------- |
 | `GET /api/users`                 | `users.list(options?)`                                                     |
 | `GET /api/users/[id]`            | `users.retrieve(id, options?)`                                             |
-| `POST /api/users`                | `users.create(body, options?)`                                             |
+| `POST /api/users`                | `users.create(body, options?)`; `users.create(options?)` without a body    |
 | `PATCH /api/users/[id]`          | `users.update(id, body, options?)`                                         |
 | `PUT /api/users/[id]`            | `users.update(...)`, or `users.replace(...)` when the path also has PATCH  |
 | `DELETE /api/users/[id]`         | `users.delete(id, options?)`                                               |
@@ -1635,6 +1635,11 @@ Methods:
 - `update(id, body, options?)` - PATCH resource, or PUT when the route has no
   PATCH
 - `replace(id, body, options?)` - PUT resource, when the route has both
+
+A `create`, `update` or `replace` whose endpoint declares no body takes none:
+`create(options?)`, `update(id, options?)` (needs the generated route table, as
+the method name cannot say it).
+
 - `delete(id, options?)` - DELETE resource; `delete(id, body, options?)` when
   the endpoint declares a body (needs the generated route table)
 - `subscribe(id?, options?)` - SSE subscription (returns AsyncIterable)

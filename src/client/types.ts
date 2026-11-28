@@ -413,15 +413,22 @@ export type RetrieveMethod<M extends MethodDef> = Method<
   ParentParams<M>
 >;
 
-/** Create method - requires body */
-export type CreateMethod<M extends MethodDef> = M["body"] extends undefined
-  ? Method<M, [], AllParams<M>>
-  : Method<M, [body: M["body"]], AllParams<M>>;
+/**
+ * Create method - the body, if the endpoint declares one. `MethodDef` has
+ * `body` as an optional member, so a type without it has `M["body"]` as
+ * `unknown`: whether there is a body is whether `body` is a key.
+ */
+export type CreateMethod<M extends MethodDef> = "body" extends keyof M
+  ? Method<M, [body: M["body"]], AllParams<M>>
+  : Method<M, [], AllParams<M>>;
 
-/** Update method - the id, if the path ends with a parameter, and the body */
-export type UpdateMethod<M extends MethodDef> = M["body"] extends undefined
-  ? Method<M, IdArg<M>, ParentParams<M>>
-  : Method<M, [...IdArg<M>, body: M["body"]], ParentParams<M>>;
+/**
+ * Update method - the id, if the path ends with a parameter, and the body,
+ * if the endpoint declares one
+ */
+export type UpdateMethod<M extends MethodDef> = "body" extends keyof M
+  ? Method<M, [...IdArg<M>, body: M["body"]], ParentParams<M>>
+  : Method<M, IdArg<M>, ParentParams<M>>;
 
 /**
  * Delete method - the id, if the path ends with a parameter, and the body

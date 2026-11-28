@@ -534,6 +534,16 @@ function paginationValue(meta: AnyPaginationMeta): string {
 }
 
 /**
+ * Client methods that take a body unless the route table says otherwise
+ * (`BODY_METHODS` in `client/index.ts`).
+ */
+const BODY_METHOD_NAMES: ReadonlySet<string> = new Set([
+  "create",
+  "update",
+  "replace",
+]);
+
+/**
  * Generate resource-based Api interface for use with createClient().
  */
 function generateClientFormat(
@@ -716,9 +726,14 @@ function generateClientFormat(
     const errors = endpoint.errors
       ? `, errors: [${Object.keys(endpoint.errors).join(", ")}]`
       : "";
-    // A `delete` that carries a body: the method name does not say so.
-    const body = methodName === "delete" && endpoint.request !== undefined
-      ? ", body: true"
+    // Whether the call takes a body, where the method name does not say
+    // so: a `delete` that carries one, a `create`, `update` or `replace`
+    // that carries none.
+    const takesBody = endpoint.request !== undefined;
+    const body = methodName === "delete"
+      ? takesBody ? ", body: true" : ""
+      : BODY_METHOD_NAMES.has(methodName) && !takesBody
+      ? ", body: false"
       : "";
     lines.push(
       `  ${JSON.stringify([...segments, methodName].join("."))}: { method: ${
