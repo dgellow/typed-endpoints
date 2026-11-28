@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { ApiDef, ApiMethodDef, HttpMethod } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import { readModuleApi } from "./module_api.ts";
+import { unwrapSchema } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
   deriveOperationId,
@@ -311,9 +312,12 @@ function registerEndpoint(
       headers?: z.ZodObject | undefined;
     }
   > = {};
-  // The headers an answer declares, as OpenAPI lists them.
-  const headersOf = (schema: z.ZodType | undefined) =>
-    schema instanceof z.ZodObject ? { headers: schema } : {};
+  // The headers an answer declares, as OpenAPI lists them: the object
+  // they are once parsed, inside any wrapper or pipe.
+  const headersOf = (schema: z.ZodType | undefined) => {
+    const object = unwrapSchema(schema, "output");
+    return object instanceof z.ZodObject ? { headers: object } : {};
+  };
 
   if (def.response) {
     let responseSchema = def.response;

@@ -992,8 +992,75 @@ Deno.test("headers: a header schema is an object of lower-case names", () => {
   );
   assertEquals(
     refused({ responseHeaders: z.string() }),
-    "GET: `responseHeaders` is not an object schema",
+    "GET: `responseHeaders` is not an object schema: the headers it parses to name the headers sent, so a transform is piped into an object (`.pipe(z.object(...))`)",
   );
+  // The names sent by a transform are known once it has run.
+  assertEquals(
+    refused({
+      responseHeaders: z.object({ etag: z.string() }).transform((v) => v),
+    }),
+    "GET: `responseHeaders` is not an object schema: the headers it parses to name the headers sent, so a transform is piped into an object (`.pipe(z.object(...))`)",
+  );
+  // Wrappers and pipes are looked through to the object the headers are
+  // once parsed; its names are the ones checked.
+  assertEquals(
+    refused({
+      responseHeaders: z.object({ etag: z.string() })
+        .transform(({ etag }) => ({ ETag: etag }))
+        .pipe(z.object({ ETag: z.string() })),
+    }),
+    'GET: `responseHeaders` names the header "ETag"; header names are written lower-case: "etag"',
+  );
+  for (
+    const schema of [
+      z.object({ etag: z.string() }).readonly(),
+      z.object({ etag: z.string() }).optional(),
+      z.lazy(() => z.object({ etag: z.string() })),
+    ]
+  ) {
+    assertEquals(refused({ responseHeaders: schema }), undefined);
+  }
+});
+
+Deno.test("headers: a wrapped header schema is parsed as it is declared", async () => {
+  const handlers = createApiHandlers({
+    // Given in one shape, sent in another.
+    GET: endpoint({
+      response: User,
+      responseHeaders: z.object({ revision: z.number().int() })
+        .transform(({ revision }) => ({ etag: `"${revision}"` }))
+        .pipe(z.object({ etag: z.string() })),
+      handler: () => withHeaders(ada, { revision: 3 }),
+    }),
+    // Read-only, and the headers left out have a default.
+    POST: endpoint({
+      response: User,
+      status: 201,
+      responseHeaders: z.object({ location: z.string() }).readonly()
+        .default({ location: "/users/1" }),
+      handler: () => ada,
+    }),
+    // May be left out, and then there are none.
+    PUT: endpoint({
+      response: User,
+      responseHeaders: z.object({ etag: z.string() }).optional(),
+      handler: () => ada,
+    }),
+  });
+  const piped = await handlers.GET(new Request("http://x/users/1"));
+  assertEquals([piped.status, piped.headers.get("etag")], [200, '"3"']);
+  assertEquals(piped.headers.get("revision"), null);
+  const created = await handlers.POST(
+    new Request("http://x/users", { method: "POST", body: "{}" }),
+  );
+  assertEquals([created.status, created.headers.get("location")], [
+    201,
+    "/users/1",
+  ]);
+  const put = await handlers.PUT(
+    new Request("http://x/users/1", { method: "PUT", body: "{}" }),
+  );
+  assertEquals([put.status, put.headers.get("etag")], [200, null]);
 });
 
 Deno.test("headers: a required header is required, and an undeclared one refused, at compile time", () => {

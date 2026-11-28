@@ -417,4 +417,11 @@ Deno.test("generateOpenApiSpec lists the headers an answer declares", async () =
     type: "string",
   });
   assertEquals(post.responses["503"].headers["retry-after"].required, false);
+  // The headers a pipe sends: the object at its end.
+  // deno-lint-ignore no-explicit-any
+  const get = (spec.paths as any)["/api/things"].get;
+  assertEquals(Object.keys(get.responses["200"].headers), ["x-count"]);
+  assertEquals(get.responses["200"].headers["x-count"].schema, {
+    type: "number",
+  });
 });

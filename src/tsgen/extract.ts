@@ -13,7 +13,11 @@
 import type { ZodType } from "zod";
 import { readModuleApi } from "../core/module_api.ts";
 import { TypeDeclarations, zodToTypeString } from "./zod.ts";
-import { isOptionalField, objectFields } from "../core/zod_internals.ts";
+import {
+  isOptionalField,
+  objectFields,
+  unwrapSchema,
+} from "../core/zod_internals.ts";
 
 /** A route file to import. */
 export interface RouteSource {
@@ -318,7 +322,15 @@ export async function extractRoutes(
             ? [[status, value.headers] as [string, ZodType]]
             : []
         ),
-      ].sort(([a], [b]) => Number(a) - Number(b));
+      ].sort(([a], [b]) => Number(a) - Number(b))
+        // The object the headers are once parsed, inside any wrapper or
+        // pipe: the headers as they are sent.
+        .map(([status, schema]) =>
+          [status, unwrapSchema(schema, "output") as ZodType] as [
+            string,
+            ZodType,
+          ]
+        );
       // As a client reads them: text, whatever the schema makes of it on
       // the server.
       const headers = Object.fromEntries(
