@@ -623,6 +623,13 @@ visible ASCII, with tab and space between (RFC 9110, 5.5). A value that needs
 other characters is encoded by the handler, a URI by percent encoding, a
 parameter by RFC 8187.
 
+A declared `content-type` replaces `application/json` as the media type of the
+body, which is JSON whatever a header says: it is a JSON media type
+(`application/problem+json`, RFC 9457; any `+json` subtype, RFC 6839), and
+another is a 500 and is logged. A body of another media type is a `Response`. An
+answer without a body has no `content-type` to declare. The client reads a
+`+json` body as JSON.
+
 ```typescript
 import { endpoint, fail, withHeaders } from "@dgellow/typed-endpoints/fresh";
 

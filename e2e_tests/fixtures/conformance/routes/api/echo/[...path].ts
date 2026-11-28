@@ -8,7 +8,8 @@ import {
 export const handler = createApiHandlers({
   // A catch-all: the parameter keeps its slashes. The headers say what the
   // path has, as text: a number, a fraction, a boolean and, for a path that
-  // starts with `say/`, the rest of it.
+  // starts with `say/`, the rest of it. For a path that starts with `as/`,
+  // the rest is the media type of the body.
   GET: endpoint({
     params: z.object({ path: z.string() }),
     response: z.object({ path: z.string(), segments: z.array(z.string()) }),
@@ -17,6 +18,7 @@ export const handler = createApiHandlers({
       "x-share": z.number(),
       "x-nested": z.boolean(),
       "x-said": z.string().optional(),
+      "content-type": z.string().optional(),
     }),
     handler: (_request, { params }) => {
       // A failure that is not part of the contract.
@@ -27,6 +29,9 @@ export const handler = createApiHandlers({
         "x-share": 1 / segments.length,
         "x-nested": segments.length > 1,
         ...(segments[0] === "say" && { "x-said": segments.slice(1).join("/") }),
+        ...(segments[0] === "as" && {
+          "content-type": segments.slice(1).join("/"),
+        }),
       });
     },
   }),

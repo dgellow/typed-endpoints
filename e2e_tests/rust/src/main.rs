@@ -207,6 +207,8 @@ impl api::Handlers for Notes {
             x_share: 1.0 / f64::from(u32::try_from(count)?),
             x_nested: count > 1,
             x_said: (segments[0] == "say").then(|| segments[1..].join("/")),
+            // For a path that starts with `as/`, the media type of the body.
+            content_type: (segments[0] == "as").then(|| segments[1..].join("/")),
         };
         Ok(api::WithHeaders {
             body: api::EchoRetrieveResponse {

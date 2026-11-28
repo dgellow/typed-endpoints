@@ -1453,9 +1453,9 @@ mod runtime {
                 return internal_error();
             };
             for (name, value) in written {
-                // The answer's own headers stay: a body is JSON, whatever a
-                // header says.
-                answer.headers_mut().entry(name).or_insert(value);
+                // A header given replaces the answer's own: a content-type
+                // says which JSON the body is (see is_json_media_type).
+                answer.headers_mut().insert(name, value);
             }
             answer
         }
@@ -1515,10 +1515,38 @@ mod runtime {
                     tracing::error!(operation, %status, header = name, "a returned header cannot be sent");
                     return None;
                 };
+                // The body is JSON: a content-type says which.
+                if header == axum::http::header::CONTENT_TYPE && !is_json_media_type(&text) {
+                    tracing::error!(operation, %status, content_type = text, "the answer has a JSON body, and its content-type is another media type");
+                    return None;
+                }
                 written.push((header, value));
             }
             Some(written)
         }
+    }
+
+    /// Whether a content-type names a JSON media type: application/json, or
+    /// a subtype with the +json suffix (RFC 6839, 3.1), as
+    /// application/problem+json. Type and subtype are case-insensitive
+    /// (RFC 9110, 8.3.1); parameters may follow.
+    fn is_json_media_type(text: &str) -> bool {
+        let essence = text.split(';').next().unwrap_or_default();
+        let essence = essence.trim_end_matches([' ', '\t']);
+        let Some((kind, subtype)) = essence.split_once('/') else {
+            return false;
+        };
+        let subtype = subtype.to_ascii_lowercase();
+        // A subtype is a token (RFC 9110, 5.6.2); the suffix is what follows
+        // its last +. 0x60 is the grave accent.
+        let token = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(&c);
+        let before = if subtype == "json" {
+            Some("")
+        } else {
+            subtype.strip_suffix("+json")
+        };
+        kind.eq_ignore_ascii_case("application")
+            && before.is_some_and(|before| before.bytes().all(token))
     }
 
     /// Reads a member that may be absent and whose type has a value for
