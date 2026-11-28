@@ -7,6 +7,7 @@ export interface Api {
       path: "/api/items/{id}";
       params: { id: string; };
       response: { id: string; title: string; version: number; };
+      status: 200;
       errors: { 404: { error: "not_found"; id: string; }; };
     };
     update: {
@@ -14,12 +15,14 @@ export interface Api {
       params: { id: string; };
       body: { title: string; version: number; };
       response: { id: string; title: string; version: number; };
+      status: 200;
       errors: { 404: { error: "not_found"; id: string; }; 409: { error: "conflict"; current: number; }; };
     };
     delete: {
       path: "/api/items/{id}";
       params: { id: string; };
       response: undefined;
+      status: 204;
       errors: { 404: { error: "not_found"; id: string; }; };
     };
   };

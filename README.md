@@ -550,11 +550,13 @@ if (result.ok) {
   from `result()` as from a plain call
 - A plain call is unchanged: it rejects for a declared status too
 - `result()` works on every method. Without declared errors its type is the
-  success alone: `{ ok: true; status: number; data }`
+  success alone: `{ ok: true; status: 201; data }`, the status of `response` as
+  the generator writes it
 - The declared statuses are in the generated route table (`errors: [404, 409]`):
   types are erased, and the client has to know at run time which statuses to
   return. Without `routes`, nothing is known to be declared
-- `--format types` names each body: `ItemsByIdPutError409`
+- `--format types` names each body: `ItemsByIdPutError409`, and the headers of
+  each answer that declares some, as text: `NotesPostHeaders201`
 - The client does not validate an error body, as it does not validate a
   response. On the server, `fail()` checks it; a hand-built `Response` is sent
   as it is

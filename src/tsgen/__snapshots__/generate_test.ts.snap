@@ -102,6 +102,7 @@ export interface Api {
       path: "/api/users";
       query: { cursor?: string | undefined; limit?: number | undefined; };
       response: { data: { id: string; name: string; email: string; }[]; nextCursor?: string | undefined; };
+      status: 200;
       pagination: {
         style: "cursor";
         items: "data";
@@ -114,16 +115,19 @@ export interface Api {
       path: "/api/users";
       body: { name: string; email: string; };
       response: { id: string; name: string; email: string; };
+      status: 200;
     };
     retrieve: {
       path: "/api/users/{id}";
       params: { id: string; };
       response: { id: string; name: string; email: string; };
+      status: 200;
     };
     delete: {
       path: "/api/users/{id}";
       params: { id: string; };
       response: undefined;
+      status: 204;
     };
   };
   webhooks: {
@@ -132,6 +136,7 @@ export interface Api {
         path: "/webhooks/stripe";
         body: { type: string; data: { id: string; }; };
         response: { received: boolean; };
+        status: 200;
       };
     };
   };
@@ -191,11 +196,13 @@ export interface Api {
       path: "/api/categories";
       query: { depth?: number | undefined; tag?: string[] | undefined; };
       response: Recursive[];
+      status: 200;
     };
     create: {
       path: "/api/categories";
       body: { name: string; kind?: "leaf" | "branch" | undefined; label?: "the \\\\"root\\\\"" | undefined; };
       response: Recursive;
+      status: 200;
     };
   };
   jobs: {
@@ -214,11 +221,13 @@ export interface Api {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         response: { id: string; };
+        status: 200;
       };
       list: {
         path: "/api/users/{id}/posts";
         params: { id: string; };
         response: { id: string; }[];
+        status: 200;
       };
     };
   };

@@ -170,10 +170,39 @@ Deno.test("generateTypes: declared successes and a 204 in the client and types f
   // A 204 has no body.
   const del = client.slice(client.indexOf("delete: {"));
   assertStringIncludes(del.slice(0, del.indexOf("};")), "response: undefined;");
+  // The status is written also without other successes or headers, so
+  // that `result()` has it as a literal.
+  assertStringIncludes(del.slice(0, del.indexOf("};")), "status: 204;");
+  const post = client.slice(client.indexOf("create: {"));
+  assertStringIncludes(
+    post.slice(0, post.indexOf("\n    };")),
+    "status: 201;",
+  );
 
   const types = await generateTypes({ routesDirs, format: "types" });
   assertStringIncludes(
     types,
     "export type DraftsPutResponse201 = { id: string; text: string; created: true; };",
+  );
+});
+
+Deno.test("generateTypes: types format has the headers of each answer, as text", async () => {
+  const types = await generateTypes({
+    routesDirs: [
+      new URL("../core/fixtures/headers/routes/api", import.meta.url).pathname,
+    ],
+    format: "types",
+  });
+  assertStringIncludes(
+    types,
+    "export type ThingsPostHeaders201 = { location: string; };",
+  );
+  assertStringIncludes(
+    types,
+    'export type ThingsPostHeaders503 = { "retry-after"?: string | undefined; };',
+  );
+  assertStringIncludes(
+    types,
+    'export type ThingsGetHeaders200 = { "x-count": string; };',
   );
 });
