@@ -87,6 +87,29 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(again.status, 409)
         self.assertEqual(again.body.title, title)
 
+    def test_an_answer_has_the_headers_it_declares(self) -> None:
+        # Where a created note is, and that it is there.
+        created = self.client.notes_create_result(
+            api.NotesCreateBody(title=unique("located"), tags=[])
+        )
+        assert isinstance(created, api.Reply)
+        note = created.body
+        self.assertEqual(created.headers.location, f"/api/notes/{note.id}")
+
+        # A note's ETag, which stays as long as the note does.
+        first = self.client.notes_retrieve_result(note.id)
+        again = self.client.notes_retrieve_result(note.id)
+        assert isinstance(first, api.Reply)
+        assert isinstance(again, api.Reply)
+        self.assertEqual(first.body, note)
+        self.assertRegex(first.headers.etag, r'^"[!#-~]*"$')
+        self.assertEqual(again.headers.etag, first.headers.etag)
+
+        self.client.notes_likes_create(note.id)
+        liked = self.client.notes_retrieve_result(note.id)
+        assert isinstance(liked, api.Reply)
+        self.assertNotEqual(liked.headers.etag, first.headers.etag)
+
     def test_a_plain_call_raises_for_the_same_answer(self) -> None:
         with self.assertRaises(api.ApiError) as raised:
             self.client.notes_retrieve("no-such-note")

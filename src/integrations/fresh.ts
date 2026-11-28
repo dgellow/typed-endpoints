@@ -44,7 +44,9 @@ export {
   fail,
   Failure,
   ok,
+  Reply,
   Success,
+  withHeaders,
 } from "../core/handlers.ts";
 
 /** Fresh-specific method definition with handler */
@@ -55,13 +57,15 @@ export type FreshApiMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
 > = HandlerMethodDef<
   Context<TState>,
   TBodySchema,
   TQuerySchema,
   TParamsSchema,
   TResponseSchema,
-  TResponses
+  TResponses,
+  TResponseHeaders
 >;
 
 /**
@@ -81,6 +85,7 @@ export function endpoint<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TResponseSchema extends z.ZodType | undefined = undefined,
   const TResponses extends ResponsesDef | undefined = undefined,
+  TResponseHeaders extends z.ZodType | undefined = undefined,
   THandler = unknown,
 >(
   def:
@@ -90,7 +95,8 @@ export function endpoint<
       TQuerySchema,
       TParamsSchema,
       TResponseSchema,
-      TResponses
+      TResponses,
+      TResponseHeaders
     >
     & { readonly handler: THandler },
   ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -104,7 +110,8 @@ export function endpoint<
   TQuerySchema,
   TParamsSchema,
   TResponseSchema,
-  TResponses
+  TResponses,
+  TResponseHeaders
 >;
 export function endpoint(def: unknown): unknown {
   return def;

@@ -23,6 +23,13 @@ import { handler as note } from "../fixtures/conformance/routes/api/notes/[id].t
 type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;
 function assertType<_T extends true>(): void {}
 
+/** An outcome without its headers, to compare with a literal. */
+function withoutHeaders<T extends { readonly headers: unknown }>(
+  { headers: _, ...rest }: T,
+): T extends unknown ? Omit<T, "headers"> : never {
+  return rest as never;
+}
+
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 interface Invalid {
@@ -262,6 +269,70 @@ export function conformance(
     assertEquals(await api.notes.retrieve(created.id), replaced);
   });
 
+  test("a created note says where it is", async () => {
+    const api = client();
+    const created = await api.notes.create.result({
+      title: `located on ${label}`,
+      tags: [],
+    });
+    if (!created.ok) throw new Error("the create failed");
+    // Typed by the headers the endpoint declares for its 201.
+    const location: string = created.headers.location;
+    assertEquals(location, `/api/notes/${created.data.id}`);
+    const there = await send("GET", location);
+    assertEquals(await there.json(), created.data);
+  });
+
+  test("a header is written as text, and one that cannot be is a 500", async () => {
+    const api = client();
+    const echoed = await api.echo.retrieve.result("a/b/c");
+    if (!echoed.ok) throw new Error("the echo failed");
+    // A number, a fraction and a boolean, as JavaScript writes them; a
+    // header left out is not sent.
+    assertEquals(
+      [
+        echoed.headers["x-segments"],
+        echoed.headers["x-share"],
+        echoed.headers["x-nested"],
+        echoed.headers["x-said"],
+      ],
+      ["3", "0.3333333333333333", "true", undefined],
+    );
+    const said = await api.echo.retrieve.result("say/hello world");
+    if (!said.ok) throw new Error("the echo failed");
+    assertEquals(said.headers["x-said"], "hello world");
+
+    // A header carries tab, space and visible ASCII: "été" is refused, not
+    // sent in some encoding a client would have to guess.
+    const refused = await send("GET", "/api/echo/say/%C3%A9t%C3%A9");
+    assertEquals([refused.status, await refused.json()], [500, {
+      error: "Internal Server Error",
+    }]);
+    assertEquals(refused.headers.get("x-said"), null);
+    // Nor whitespace at an end, which a client strips (RFC 9110, 5.5).
+    const padded = await send("GET", "/api/echo/say/hi%20");
+    assertEquals([padded.status, await padded.json()], [500, {
+      error: "Internal Server Error",
+    }]);
+  });
+
+  test("a note has an ETag that changes when the note does", async () => {
+    const api = client();
+    const id = `tagged-${label}`;
+    await api.notes.update(id, { title: "tagged", tags: [] });
+    const first = await api.notes.retrieve.result(id);
+    const again = await api.notes.retrieve.result(id);
+    if (!first.ok || !again.ok) throw new Error("the retrieve failed");
+    const etag: string = first.headers.etag;
+    assert(/^"[!#-~]*"$/.test(etag), etag);
+    assertEquals(again.headers.etag, etag);
+
+    await api.notes.likes.create(undefined, { params: { id } });
+    const liked = await api.notes.retrieve.result(id);
+    if (!liked.ok) throw new Error("the retrieve failed");
+    assert(liked.headers.etag !== etag, "the ETag did not change");
+  });
+
   test("an upsert answers 201 when it creates and 200 when it replaces", async () => {
     const api = client();
     const id = `upsert-${label}`;
@@ -295,13 +366,17 @@ export function conformance(
     const result = await api.notes.likes.create.result(undefined, {
       params: { id },
     });
-    assertEquals(result, { ok: true, status: 204, data: undefined });
+    assertEquals(withoutHeaders(result), {
+      ok: true,
+      status: 204,
+      data: undefined,
+    });
     assertEquals((await api.notes.retrieve(id)).likes, 2);
 
     const missing = await api.notes.likes.create.result(undefined, {
       params: { id: "no-such-note" },
     });
-    assertEquals(missing, {
+    assertEquals(withoutHeaders(missing), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: "no-such-note" },
@@ -312,7 +387,7 @@ export function conformance(
     const api = client();
 
     const missing = await api.notes.retrieve.result("no-such-note");
-    assertEquals(missing, {
+    assertEquals(withoutHeaders(missing), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: "no-such-note" },
@@ -323,7 +398,7 @@ export function conformance(
       title: `taken on ${label}`,
       tags: [],
     });
-    assertEquals(again, {
+    assertEquals(withoutHeaders(again), {
       ok: false,
       status: 409,
       error: { error: "conflict", title: `taken on ${label}` },
@@ -446,7 +521,7 @@ export function conformance(
     const gone = await api.notes.delete.result(`${label}-d1`, {
       reason: "obsolete",
     });
-    assertEquals(gone, {
+    assertEquals(withoutHeaders(gone), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: `${label}-d1` },

@@ -403,3 +403,18 @@ Deno.test("generateOpenApiSpec describes a body on DELETE and the 400 of a faile
   assertEquals(item.get.requestBody, undefined);
   assertEquals(Object.keys(item.get.responses), ["200"]);
 });
+
+Deno.test("generateOpenApiSpec lists the headers an answer declares", async () => {
+  const spec = await generateOpenApiSpec({
+    routesDir: new URL("./fixtures/headers/routes/api", import.meta.url)
+      .pathname,
+    strict: true,
+  });
+  // deno-lint-ignore no-explicit-any
+  const post = (spec.paths as any)["/api/things"].post;
+  assertEquals(post.responses["201"].headers.location.required, true);
+  assertEquals(post.responses["201"].headers.location.schema, {
+    type: "string",
+  });
+  assertEquals(post.responses["503"].headers["retry-after"].required, false);
+});

@@ -2,9 +2,11 @@
 export type {
   ApiDef,
   ApiMethodDef,
+  DeclaredHeaders,
   DeclaredResponse,
   DeclaredSuccessStatus,
   ErrorStatus,
+  HeadersOf,
   HttpMethod,
   InferBody,
   InferParams,
@@ -173,9 +175,11 @@ export {
   type Integration,
   ok,
   type RawParams,
+  Reply,
   type RequestAccess,
   type RouteHandler,
   Success,
+  withHeaders,
 } from "./core/handlers.ts";
 
 // Route file layouts

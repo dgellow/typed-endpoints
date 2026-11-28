@@ -46,9 +46,33 @@ export type ResponsesDef = Readonly<
     z.ZodType | {
       readonly schema: z.ZodType;
       readonly name?: string | undefined;
+      /**
+       * Schema of the headers the response is answered with: an object
+       * whose keys are lower-case header names. `ok()` and `fail()` take
+       * them as their third argument.
+       */
+      readonly headers?: z.ZodType | undefined;
     }
   >
 >;
+
+/** The header schema a `responses` declaration has for status `S`. */
+export type DeclaredHeaders<TResponses, S> = S extends keyof TResponses
+  ? TResponses[S] extends { readonly headers?: infer H } ? Exclude<H, undefined>
+  : never
+  : never;
+
+/**
+ * The headers an answer gives for the header schema `THeaders`: none
+ * without a schema, else the schema's input type, which may be left out
+ * when no header in it is required.
+ */
+export type HeadersOf<THeaders> = [THeaders] extends [never] ? undefined
+  : THeaders extends z.ZodType
+    ? Record<never, never> extends z.input<THeaders>
+      ? z.input<THeaders> | undefined
+    : z.input<THeaders>
+  : undefined;
 
 /**
  * The status codes from 400 upwards among the keys of a `responses`
@@ -90,6 +114,7 @@ export interface ApiMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
 > {
   /**
    * Schema of the JSON request body. Read for every method except GET and
@@ -135,6 +160,13 @@ export interface ApiMethodDef<
    * with `outcome: true` has them as variants of its response.
    */
   readonly responses?: TResponses | undefined;
+  /**
+   * Schema of the headers of the success of `response`: an object whose
+   * keys are lower-case header names (`location`, `etag`). A handler gives
+   * them with `withHeaders(value, headers)`; a required one is a compile
+   * error when it is missing, and they are parsed before they are sent.
+   */
+  readonly responseHeaders?: TResponseHeaders | undefined;
   /** Include this method in the OpenAPI spec. Default: false. */
   readonly public?: boolean | undefined;
   /** Summary of the OpenAPI operation. */

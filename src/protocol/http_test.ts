@@ -1179,3 +1179,78 @@ Deno.test("createHttpExecutor answers a declared error status as a response", as
     body: {},
   });
 });
+
+Deno.test("createHttpExecutor gives the headers an answer declares, and the step keeps them", async () => {
+  const Note = z.object({ id: z.string() });
+  const notes = {
+    __apiDef: {
+      POST: {
+        response: Note,
+        status: 201,
+        responseHeaders: z.object({ location: z.string() }),
+        responses: {
+          409: {
+            schema: z.object({ error: z.string() }),
+            headers: z.object({ "retry-after": z.string() }),
+          },
+        },
+      },
+    },
+  };
+  const create = fromEndpoint(notes, "POST", {
+    name: "create",
+    path: "/notes",
+    outcome: true,
+  });
+  assertEquals(create.outcome, { errors: [409], headers: [201, 409] });
+
+  const proto = protocol({
+    name: "Notes",
+    initial: "create",
+    steps: { create },
+  });
+  let answer = () =>
+    Response.json({ id: "n1" }, {
+      status: 201,
+      headers: { Location: "/notes/n1", "X-Trace": "t" },
+    });
+  const executor = createHttpExecutor(proto, {
+    baseUrl: "https://api.example.com",
+    fetch: () => Promise.resolve(answer()),
+  });
+  const context = { protocol: "Notes", history: [], responses: {} };
+  const raw = await executor.execute("create", {}, context);
+  // The executor gives every header; the step's schema keeps the declared.
+  assertEquals(
+    (raw as { headers: Record<string, string> }).headers.location,
+    "/notes/n1",
+  );
+  assertEquals(create.response.parse(raw), {
+    ok: true,
+    status: 201,
+    body: { id: "n1" },
+    headers: { location: "/notes/n1" },
+  });
+
+  answer = () =>
+    Response.json({ error: "busy" }, {
+      status: 409,
+      headers: { "Retry-After": "5" },
+    });
+  assertEquals(
+    create.response.parse(await executor.execute("create", {}, context)),
+    {
+      ok: false,
+      status: 409,
+      body: { error: "busy" },
+      headers: { "retry-after": "5" },
+    },
+  );
+
+  // Typed: the 409's headers are there, the 201's may be.
+  type Outcome = z.output<typeof create.response>;
+  const conflict: Extract<Outcome, { status: 409 }>["headers"] = {
+    "retry-after": "5",
+  };
+  void conflict;
+});

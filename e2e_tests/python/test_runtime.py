@@ -25,15 +25,29 @@ async def _value(value: object) -> object:
     return value
 
 
+def answer(
+    value: object,
+    response: TypeAdapter[Any] | None = NOTE,
+    errors: dict[int, TypeAdapter[Any]] = ERRORS,
+    headers: dict[int, TypeAdapter[Any]] | None = None,
+) -> Response:
+    """Answer a handler's result as the router does."""
+    answers = api._Answers(  # pyright: ignore[reportPrivateUsage]
+        response=response, declared=errors, headers=headers or {}
+    )
+    return asyncio.run(
+        api._respond("GET /test", _value(value), answers)  # pyright: ignore[reportPrivateUsage]
+    )
+
+
 def respond(
     value: object,
     response: TypeAdapter[Any] | None = NOTE,
     errors: dict[int, TypeAdapter[Any]] = ERRORS,
+    headers: dict[int, TypeAdapter[Any]] | None = None,
 ) -> tuple[int, Any]:
     """Status and body of what the router answers for a handler's result."""
-    sent = asyncio.run(
-        api._respond("GET /test", _value(value), response, errors)  # pyright: ignore[reportPrivateUsage]
-    )
+    sent = answer(value, response, errors, headers)
     body = bytes(sent.body)
     return sent.status_code, json.loads(body) if body else None
 
@@ -128,6 +142,87 @@ class Respond(unittest.TestCase):
         self.assertEqual(respond({"any": 1}, response=None), (200, {"any": 1}))
 
 
+class Headers(unittest.TestCase):
+    """The headers of an answer: declared, checked, and written as text."""
+
+    def setUp(self) -> None:
+        self.note: dict[str, object] = {"id": "1", "likes": 0, "title": "t", "tags": []}
+        self.etag: dict[int, TypeAdapter[Any]] = {
+            200: TypeAdapter(api.NotesRetrieveHeaders)
+        }
+
+    def refused(self, value: object, headers: dict[int, TypeAdapter[Any]]) -> None:
+        """Assert that the router answers 500, and says why in the log."""
+        with self.assertLogs("typed_endpoints", logging.ERROR):
+            self.assertEqual(
+                respond(value, headers=headers),
+                (500, {"error": "Internal Server Error"}),
+            )
+
+    def test_declared_headers_are_sent_with_the_body(self) -> None:
+        tag = api.NotesRetrieveHeaders(etag='"1"')
+        sent = answer(api.Reply(self.note, tag), headers=self.etag)
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(sent.headers["etag"], '"1"')
+        self.assertEqual(json.loads(bytes(sent.body)), self.note)
+
+    def test_headers_their_model_rejects_are_a_500(self) -> None:
+        # Built unchecked: a tag without its quotes.
+        unchecked = api.NotesRetrieveHeaders.model_construct(etag="1")
+        self.refused(api.Reply(self.note, unchecked), self.etag)
+        # A required header, left out.
+        self.refused(self.note, self.etag)
+
+    def test_headers_the_operation_does_not_declare_are_a_500(self) -> None:
+        tag = api.NotesRetrieveHeaders(etag='"1"')
+        self.refused(api.Reply(self.note, tag), {})
+        # Declared for the success, not for the failure.
+        missing = api.NotFound(error="not_found", id="1")
+        self.refused(api.Fail(404, api.Reply(missing, tag)), self.etag)
+
+    def test_a_failure_is_sent_with_the_headers_of_its_status(self) -> None:
+        retry: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(dict[str, int])}
+        missing = api.NotFound(error="not_found", id="1")
+        sent = answer(
+            api.Fail(404, api.Reply(missing, {"retry-after": 5})), headers=retry
+        )
+        self.assertEqual(sent.status_code, 404)
+        self.assertEqual(sent.headers["retry-after"], "5")
+
+    def test_a_value_is_written_as_text(self) -> None:
+        values: dict[int, TypeAdapter[Any]] = {200: TypeAdapter(dict[str, object])}
+        given: dict[str, object] = {
+            "a": "a\tb c",
+            "b": 1.5,
+            "c": True,
+            "d": 2.0,
+            "e": 0.000015,
+            "f": 1e-7,
+            "g": 1e21,
+            "h": -3,
+        }
+        sent = answer(api.Reply(self.note, given), headers=values)
+        # As the TypeScript handlers write them: numbers as JavaScript does.
+        self.assertEqual(
+            [sent.headers[name] for name in "abcdefgh"],
+            ["a\tb c", "1.5", "true", "2", "0.000015", "1e-7", "1e+21", "-3"],
+        )
+
+    def test_a_header_that_cannot_be_sent_is_a_500(self) -> None:
+        text: dict[int, TypeAdapter[Any]] = {200: TypeAdapter(dict[str, object])}
+        # A line break would end the header, and with it the response.
+        self.refused(api.Reply(self.note, {"x-note": "a\r\nlocation: /"}), text)
+        # Not visible ASCII: an encoding a client would have to guess.
+        self.refused(api.Reply(self.note, {"x-note": "été"}), text)
+        self.refused(api.Reply(self.note, {"x-note": "€"}), text)
+        # Whitespace at an end, which a client strips (RFC 9110, 5.5).
+        self.refused(api.Reply(self.note, {"x-note": " a"}), text)
+        self.refused(api.Reply(self.note, {"x-note": "a\t"}), text)
+        # Not a string, a number or a boolean.
+        for value in (None, [1, 2], {"a": 1}):
+            self.refused(api.Reply(self.note, {"x-note": value}), text)
+
+
 class Description(unittest.TestCase):
     """What FastAPI's own OpenAPI document says about the application."""
 
@@ -166,6 +261,26 @@ class Description(unittest.TestCase):
         likes = self.paths["/api/notes/{id}/likes"]["post"]["responses"]
         self.assertEqual(sorted(likes), ["204", "400", "404"])
         self.assertNotIn("content", likes["204"])
+
+    def test_an_answer_lists_the_headers_it_declares(self) -> None:
+        created = self.paths["/api/notes"]["post"]["responses"]["201"]
+        self.assertEqual(
+            created["headers"],
+            {
+                "location": {
+                    "schema": {
+                        "type": "string",
+                        "format": "starts_with",
+                        "pattern": "^\\/api\\/notes\\/.*",
+                    },
+                    "required": True,
+                }
+            },
+        )
+        self.assertIn("content", created)
+        retrieved = self.paths["/api/notes/{id}"]["get"]["responses"]
+        self.assertEqual(list(retrieved["200"]["headers"]), ["etag"])
+        self.assertNotIn("headers", retrieved["404"])
 
     def test_an_event_stream_says_what_it_sends(self) -> None:
         stream = self.paths["/api/ticks"]["get"]["responses"]["200"]

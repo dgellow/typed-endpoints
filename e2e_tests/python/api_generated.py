@@ -15,6 +15,7 @@ import operator
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from decimal import Decimal
 from http import HTTPStatus
 from typing import Annotated, Any, Final, Literal, Protocol, cast, override
 from urllib.parse import unquote_to_bytes
@@ -74,6 +75,14 @@ class Ok[StatusT: int, BodyT]:
     body: BodyT
 
 
+@dataclass(frozen=True)
+class Reply[BodyT, HeadersT]:
+    """A body, and the headers the operation declares for its answer."""
+
+    body: BodyT
+    headers: HeadersT
+
+
 # =============================================================================
 # Models
 # =============================================================================
@@ -112,6 +121,7 @@ _EMAIL_PATTERN = (
     r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9"
     r"\-]*\.)+[A-Za-z]{2,}$"
 )
+_STARTS_WITH_PATTERN = r"^\/api\/notes\/.*"
 
 
 def _is_none(value: object) -> bool:
@@ -154,6 +164,22 @@ class EchoRetrieveResponse(_Json):
 
     path: str
     segments: list[str]
+
+
+class EchoRetrieveHeaders(_Json):
+    """The headers of `GET /api/echo/{+path}`."""
+
+    x_segments: SafeInt = Field(
+        validation_alias="x-segments", serialization_alias="x-segments"
+    )
+    x_share: float = Field(validation_alias="x-share", serialization_alias="x-share")
+    x_nested: bool = Field(validation_alias="x-nested", serialization_alias="x-nested")
+    x_said: str | None = Field(
+        default=None,
+        exclude_if=_is_none,
+        validation_alias="x-said",
+        serialization_alias="x-said",
+    )
 
 
 class EdgesListQuery(_Model):
@@ -245,6 +271,12 @@ class NotesCreateError409(_Json):
     title: str
 
 
+class NotesCreateHeaders(_Json):
+    """The headers of `POST /api/notes`."""
+
+    location: str = Field(pattern=_pattern(_STARTS_WITH_PATTERN))
+
+
 class NotesDeleteParams(_Model):
     """The path parameters of 4 operations.
 
@@ -279,6 +311,14 @@ class NotFound(_Json):
 
 
 NotesRetrieveParams = NotesDeleteParams
+
+
+class NotesRetrieveHeaders(_Json):
+    """The headers of `GET /api/notes/{id}`."""
+
+    etag: str = Field(pattern=_pattern('^"[!#-~]*"$'))
+
+
 NotesUpdateParams = NotesDeleteParams
 NotesUpdateBody = NotesCreateBody
 NotesLikesCreateParams = NotesDeleteParams
@@ -492,13 +532,17 @@ type TicksListEvent = TicksListTickEvent | TicksListDoneEvent
 
 # What a handler returns: the response, a failure the operation declares,
 # or a response written by hand, which is sent as it is.
-type EchoRetrieveResult = EchoRetrieveResponse | Response
+type EchoRetrieveResult = Reply[EchoRetrieveResponse, EchoRetrieveHeaders] | Response
 type EdgesListResult = EdgesListResponse | Response
 type EdgesCreateResult = EdgesCreateResponse | Response
 type NotesListResult = NotesListResponse | Response
-type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409] | Response
+type NotesCreateResult = (
+    Reply[Note, NotesCreateHeaders] | Fail[Literal[409], NotesCreateError409] | Response
+)
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound] | Response
-type NotesRetrieveResult = Note | Fail[Literal[404], NotFound] | Response
+type NotesRetrieveResult = (
+    Reply[Note, NotesRetrieveHeaders] | Fail[Literal[404], NotFound] | Response
+)
 type NotesUpdateResult = Note | Ok[Literal[201], Note] | Response
 type NotesLikesCreateResult = Fail[Literal[404], NotFound] | Response | None
 type OddCreateResult = OddCreateResponse | Response
@@ -512,6 +556,9 @@ class Handlers(Protocol):
     A method returns the response value, a `Fail` with a status the
     operation declares, or a `Response`, which is sent as it is. The method
     of an event stream is an async iterator of its events.
+
+    A body is given with the headers its answer declares in a `Reply`,
+    and has to be where one of them is required.
     """
 
     async def echo_retrieve(self, params: EchoRetrieveParams) -> EchoRetrieveResult:
@@ -894,36 +941,70 @@ _TREES_CREATE_BODY: _Part[TreesCreateBody] = _Part(
 # =============================================================================
 
 
-_ECHO_RETRIEVE_RESPONSE: TypeAdapter[Any] = TypeAdapter(EchoRetrieveResponse)
-_ECHO_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_EDGES_LIST_RESPONSE: TypeAdapter[Any] = TypeAdapter(EdgesListResponse)
-_EDGES_LIST_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_EDGES_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(EdgesCreateResponse)
-_EDGES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_NOTES_LIST_RESPONSE: TypeAdapter[Any] = TypeAdapter(NotesListResponse)
-_NOTES_LIST_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_NOTES_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
-_NOTES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {
-    409: TypeAdapter(NotesCreateError409)
-}
-_NOTES_DELETE_RESPONSE: TypeAdapter[Any] = TypeAdapter(NotesDeleteResponse)
-_NOTES_DELETE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
-_NOTES_RETRIEVE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
-_NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
-_NOTES_UPDATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
-_NOTES_UPDATE_SUCCESSES: dict[int, TypeAdapter[Any]] = {201: TypeAdapter(Note)}
-_NOTES_UPDATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
-_ODD_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(OddCreateResponse)
-_ODD_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
-_SHAPES_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(ShapesCreateResponse)
-_SHAPES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
+@dataclass(frozen=True)
+class _Answers:
+    """What an operation answers with, by the models that check it.
+
+    The model of the response, and the status the operation sets for it if
+    it sets one. The models of the other answers it declares, and of the
+    headers of each answer that has some, by status.
+    """
+
+    response: TypeAdapter[Any] | None
+    declared: dict[int, TypeAdapter[Any]]
+    headers: dict[int, TypeAdapter[Any]]
+    status: int | None = None
+
+
+_ECHO_RETRIEVE_ANSWERS = _Answers(
+    response=TypeAdapter(EchoRetrieveResponse),
+    declared={},
+    headers={200: TypeAdapter(EchoRetrieveHeaders)},
+)
+_EDGES_LIST_ANSWERS = _Answers(
+    response=TypeAdapter(EdgesListResponse), declared={}, headers={}
+)
+_EDGES_CREATE_ANSWERS = _Answers(
+    response=TypeAdapter(EdgesCreateResponse), declared={}, headers={}
+)
+_NOTES_LIST_ANSWERS = _Answers(
+    response=TypeAdapter(NotesListResponse), declared={}, headers={}
+)
+_NOTES_CREATE_ANSWERS = _Answers(
+    response=TypeAdapter(Note),
+    declared={409: TypeAdapter(NotesCreateError409)},
+    headers={201: TypeAdapter(NotesCreateHeaders)},
+    status=201,
+)
+_NOTES_DELETE_ANSWERS = _Answers(
+    response=TypeAdapter(NotesDeleteResponse),
+    declared={404: TypeAdapter(NotFound)},
+    headers={},
+)
+_NOTES_RETRIEVE_ANSWERS = _Answers(
+    response=TypeAdapter(Note),
+    declared={404: TypeAdapter(NotFound)},
+    headers={200: TypeAdapter(NotesRetrieveHeaders)},
+)
+_NOTES_UPDATE_ANSWERS = _Answers(
+    response=TypeAdapter(Note), declared={201: TypeAdapter(Note)}, headers={}
+)
+_NOTES_LIKES_CREATE_ANSWERS = _Answers(
+    response=None, declared={404: TypeAdapter(NotFound)}, headers={}
+)
+_ODD_CREATE_ANSWERS = _Answers(
+    response=TypeAdapter(OddCreateResponse), declared={}, headers={}
+)
+_SHAPES_CREATE_ANSWERS = _Answers(
+    response=TypeAdapter(ShapesCreateResponse), declared={}, headers={}
+)
 _TICKS_LIST_EVENTS: dict[str, TypeAdapter[Any]] = {
     "tick": TypeAdapter(TicksListTickData),
     "done": TypeAdapter(TicksListDoneData),
 }
-_TREES_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(TreesCreateResponse)
-_TREES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
+_TREES_CREATE_ANSWERS = _Answers(
+    response=TypeAdapter(TreesCreateResponse), declared={}, headers={}
+)
 
 
 def _add_echo_retrieve(router: APIRouter, handlers: Handlers) -> None:
@@ -932,7 +1013,22 @@ def _add_echo_retrieve(router: APIRouter, handlers: Handlers) -> None:
         operation_id="echoRetrieve",
         response_model=None,
         responses={
-            200: {"model": EchoRetrieveResponse},
+            200: {
+                "model": EchoRetrieveResponse,
+                "headers": {
+                    "x-segments": {
+                        "schema": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                        },
+                        "required": True,
+                    },
+                    "x-share": {"schema": {"type": "number"}, "required": True},
+                    "x-nested": {"schema": {"type": "boolean"}, "required": True},
+                    "x-said": {"schema": {"type": "string"}},
+                },
+            },
             400: {"model": InvalidRequest},
         },
         openapi_extra=_described(params=_ECHO_RETRIEVE_PARAMS),
@@ -942,8 +1038,7 @@ def _add_echo_retrieve(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "GET /api/echo/{+path}",
             handlers.echo_retrieve(params=params),
-            _ECHO_RETRIEVE_RESPONSE,
-            _ECHO_RETRIEVE_ERRORS,
+            _ECHO_RETRIEVE_ANSWERS,
         )
 
 
@@ -958,10 +1053,7 @@ def _add_edges_list(router: APIRouter, handlers: Handlers) -> None:
     async def edges_list(request: Request) -> Response:
         query = _query(request, _EDGES_LIST_QUERY)
         return await _respond(
-            "GET /api/edges",
-            handlers.edges_list(query=query),
-            _EDGES_LIST_RESPONSE,
-            _EDGES_LIST_ERRORS,
+            "GET /api/edges", handlers.edges_list(query=query), _EDGES_LIST_ANSWERS
         )
 
 
@@ -980,10 +1072,7 @@ def _add_edges_create(router: APIRouter, handlers: Handlers) -> None:
     async def edges_create(request: Request) -> Response:
         body = await _body(request, _EDGES_CREATE_BODY)
         return await _respond(
-            "POST /api/edges",
-            handlers.edges_create(body=body),
-            _EDGES_CREATE_RESPONSE,
-            _EDGES_CREATE_ERRORS,
+            "POST /api/edges", handlers.edges_create(body=body), _EDGES_CREATE_ANSWERS
         )
 
 
@@ -998,10 +1087,7 @@ def _add_notes_list(router: APIRouter, handlers: Handlers) -> None:
     async def notes_list(request: Request) -> Response:
         query = _query(request, _NOTES_LIST_QUERY)
         return await _respond(
-            "GET /api/notes",
-            handlers.notes_list(query=query),
-            _NOTES_LIST_RESPONSE,
-            _NOTES_LIST_ERRORS,
+            "GET /api/notes", handlers.notes_list(query=query), _NOTES_LIST_ANSWERS
         )
 
 
@@ -1012,7 +1098,19 @@ def _add_notes_create(router: APIRouter, handlers: Handlers) -> None:
         response_model=None,
         status_code=201,
         responses={
-            201: {"model": Note},
+            201: {
+                "model": Note,
+                "headers": {
+                    "location": {
+                        "schema": {
+                            "type": "string",
+                            "format": "starts_with",
+                            "pattern": _STARTS_WITH_PATTERN,
+                        },
+                        "required": True,
+                    }
+                },
+            },
             400: {"model": InvalidRequest},
             409: {"model": NotesCreateError409},
             415: {"model": InvalidRequest},
@@ -1022,11 +1120,7 @@ def _add_notes_create(router: APIRouter, handlers: Handlers) -> None:
     async def notes_create(request: Request) -> Response:
         body = await _body(request, _NOTES_CREATE_BODY)
         return await _respond(
-            "POST /api/notes",
-            handlers.notes_create(body=body),
-            _NOTES_CREATE_RESPONSE,
-            _NOTES_CREATE_ERRORS,
-            status=201,
+            "POST /api/notes", handlers.notes_create(body=body), _NOTES_CREATE_ANSWERS
         )
 
 
@@ -1049,8 +1143,7 @@ def _add_notes_delete(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "DELETE /api/notes/{id}",
             handlers.notes_delete(params=params, body=body),
-            _NOTES_DELETE_RESPONSE,
-            _NOTES_DELETE_ERRORS,
+            _NOTES_DELETE_ANSWERS,
         )
 
 
@@ -1060,7 +1153,15 @@ def _add_notes_retrieve(router: APIRouter, handlers: Handlers) -> None:
         operation_id="notesRetrieve",
         response_model=None,
         responses={
-            200: {"model": Note},
+            200: {
+                "model": Note,
+                "headers": {
+                    "etag": {
+                        "schema": {"type": "string", "pattern": '^"[!#-~]*"$'},
+                        "required": True,
+                    }
+                },
+            },
             400: {"model": InvalidRequest},
             404: {"model": NotFound},
         },
@@ -1071,8 +1172,7 @@ def _add_notes_retrieve(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "GET /api/notes/{id}",
             handlers.notes_retrieve(params=params),
-            _NOTES_RETRIEVE_RESPONSE,
-            _NOTES_RETRIEVE_ERRORS,
+            _NOTES_RETRIEVE_ANSWERS,
         )
 
 
@@ -1095,8 +1195,7 @@ def _add_notes_update(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "PUT /api/notes/{id}",
             handlers.notes_update(params=params, body=body),
-            _NOTES_UPDATE_RESPONSE,
-            _NOTES_UPDATE_SUCCESSES | _NOTES_UPDATE_ERRORS,
+            _NOTES_UPDATE_ANSWERS,
         )
 
 
@@ -1114,8 +1213,7 @@ def _add_notes_likes_create(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "POST /api/notes/{id}/likes",
             handlers.notes_likes_create(params=params),
-            None,
-            _NOTES_LIKES_CREATE_ERRORS,
+            _NOTES_LIKES_CREATE_ANSWERS,
         )
 
 
@@ -1134,10 +1232,7 @@ def _add_odd_create(router: APIRouter, handlers: Handlers) -> None:
     async def odd_create(request: Request) -> Response:
         body = await _body(request, _ODD_CREATE_BODY)
         return await _respond(
-            "POST /api/odd",
-            handlers.odd_create(body=body),
-            _ODD_CREATE_RESPONSE,
-            _ODD_CREATE_ERRORS,
+            "POST /api/odd", handlers.odd_create(body=body), _ODD_CREATE_ANSWERS
         )
 
 
@@ -1158,8 +1253,7 @@ def _add_shapes_create(router: APIRouter, handlers: Handlers) -> None:
         return await _respond(
             "POST /api/shapes",
             handlers.shapes_create(body=body),
-            _SHAPES_CREATE_RESPONSE,
-            _SHAPES_CREATE_ERRORS,
+            _SHAPES_CREATE_ANSWERS,
         )
 
 
@@ -1198,10 +1292,7 @@ def _add_trees_create(router: APIRouter, handlers: Handlers) -> None:
     async def trees_create(request: Request) -> Response:
         body = await _body(request, _TREES_CREATE_BODY)
         return await _respond(
-            "POST /api/trees",
-            handlers.trees_create(body=body),
-            _TREES_CREATE_RESPONSE,
-            _TREES_CREATE_ERRORS,
+            "POST /api/trees", handlers.trees_create(body=body), _TREES_CREATE_ANSWERS
         )
 
 
@@ -1950,10 +2041,101 @@ def _dump(adapter: TypeAdapter[Any], value: object) -> object:
     )
 
 
+def _unpack(value: object) -> tuple[object, object]:
+    """Take a body and its headers apart; a body by itself has none."""
+    if isinstance(value, Reply):
+        reply = cast("Reply[object, object]", value)
+        return reply.body, reply.headers
+    return value, None
+
+
+def _headers(
+    where: str, status: int, given: object, declared: TypeAdapter[Any] | None
+) -> dict[str, str] | None:
+    """Write the headers of an answer as text, after their model checked them.
+
+    Headers the operation does not declare for the status, and headers their
+    model rejects, are logged, and there are none to send: the answer is a
+    500. So are a value that is not a string, a number or a boolean, and
+    text a header cannot carry (see _header_text).
+    """
+    if declared is None:
+        if given is None:
+            return {}
+        logger.error(
+            "%s: the handler answered %s with headers, which the operation "
+            "does not declare for it",
+            where,
+            status,
+        )
+        return None
+    try:
+        values = _dump(declared, {} if given is None else given)
+    except ValidationError:
+        logger.exception(
+            "%s: the headers of the %s answer do not match their schema", where, status
+        )
+        return None
+    written: dict[str, str] = {}
+    for name, value in cast("dict[str, object]", values).items():
+        text = _header_text(value)
+        if text is None:
+            logger.error(
+                "%s: the header %s of the %s answer cannot be sent: %r",
+                where,
+                name,
+                status,
+                value,
+            )
+            return None
+        written[name] = text
+    return written
+
+
+# What a header value carries as text: visible ASCII, with tab and space
+# between, or nothing. RFC 9110 (5.5): a field value has no leading or
+# trailing whitespace, and the bytes 0x80 to 0xFF it lets through are opaque
+# data with no charset, which a client cannot read as text.
+_HEADER_TEXT = re.compile(r"(?:[\x21-\x7e](?:[\t\x20-\x7e]*[\x21-\x7e])?)?")
+
+# Where JavaScript writes a number with an exponent: from 1e21 up, and below
+# 1e-6.
+_EXPONENT_FROM = 1e21
+_EXPONENT_BELOW = 1e-6
+
+
+def _header_text(value: object) -> str | None:
+    """Write a header's value as the TypeScript handlers do, or give None.
+
+    A string as it is, a number or a boolean as JavaScript writes it; None
+    for any other value, and for text a header cannot carry.
+    """
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float):
+        text = _javascript_number(value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        return None
+    return text if _HEADER_TEXT.fullmatch(text) else None
+
+
+def _javascript_number(number: float) -> str:
+    """Write a number as JavaScript does: 2.0 is 2, 0.000015 is 0.000015."""
+    if number.is_integer() and abs(number) < _EXPONENT_FROM:
+        return str(int(number))
+    if _EXPONENT_BELOW <= abs(number) < _EXPONENT_FROM:
+        # The shortest digits, as repr has them, without an exponent.
+        return str(Decimal(repr(number)))
+    mantissa, exponent = repr(number).split("e")
+    return f"{mantissa}e{int(exponent):+d}"
+
+
 def _declared(
-    where: str,
-    answer: Ok[int, object] | Fail[int, object],
-    declared: dict[int, TypeAdapter[Any]],
+    where: str, answer: Ok[int, object] | Fail[int, object], answers: _Answers
 ) -> Response:
     """Turn a declared success or failure into the response of its status.
 
@@ -1966,7 +2148,7 @@ def _declared(
     else:
         kind = "failed"
         fits = answer.status >= HTTPStatus.BAD_REQUEST
-    adapter = declared.get(answer.status) if fits else None
+    adapter = answers.declared.get(answer.status) if fits else None
     if adapter is None:
         logger.error(
             "%s: the handler %s with status %s, which the operation does not declare",
@@ -1975,8 +2157,12 @@ def _declared(
             answer.status,
         )
         return _internal_error()
+    body, given = _unpack(answer.body)
+    headers = _headers(where, answer.status, given, answers.headers.get(answer.status))
+    if headers is None:
+        return _internal_error()
     try:
-        return JSONResponse(_dump(adapter, answer.body), status_code=answer.status)
+        content = _dump(adapter, body)
     except ValidationError:
         logger.exception(
             "%s: the body of the %s answer does not match its schema",
@@ -1984,40 +2170,46 @@ def _declared(
             answer.status,
         )
         return _internal_error()
+    return JSONResponse(content, status_code=answer.status, headers=headers)
 
 
-async def _respond(
-    where: str,
-    pending: Awaitable[object],
-    response: TypeAdapter[Any] | None,
-    declared: dict[int, TypeAdapter[Any]],
-    status: int | None = None,
-) -> Response:
-    """Turn what a handler returned into the response of the operation.
+def _success(where: str, result: object, answers: _Answers) -> Response:
+    """Turn the success a handler returned into the response of the operation.
 
-    The status of a success is the one the operation sets, if it sets one.
-    The other successes and the failures it declares are by status in
-    declared.
+    Its status is the one the operation sets, if it sets one.
     """
-    result = await pending
-    if isinstance(result, Response):
-        return result
-    if isinstance(result, Ok | Fail):
-        answer = cast("Ok[int, object] | Fail[int, object]", result)
-        return _declared(where, answer, declared)
-    if response is None and result is None:
-        return Response(status_code=status or HTTPStatus.NO_CONTENT)
+    value, given = _unpack(result)
+    response, status = answers.response, answers.status
+    own = status or (HTTPStatus.NO_CONTENT if response is None else HTTPStatus.OK)
+    headers = _headers(where, own, given, answers.headers.get(own))
+    if headers is None:
+        return _internal_error()
+    if response is None and value is None:
+        return Response(status_code=own, headers=headers)
     if status == HTTPStatus.NO_CONTENT:
         logger.error("%s: the handler returned a value, and a 204 has no body", where)
         return _internal_error()
     try:
-        body = result if response is None else _dump(response, result)
+        body = value if response is None else _dump(response, value)
     except ValidationError:
         logger.exception(
             "%s: the returned value does not match the response schema", where
         )
         return _internal_error()
-    return JSONResponse(body, status_code=status or HTTPStatus.OK)
+    return JSONResponse(body, status_code=status or HTTPStatus.OK, headers=headers)
+
+
+async def _respond(
+    where: str, pending: Awaitable[object], answers: _Answers
+) -> Response:
+    """Turn what a handler returned into the response of the operation."""
+    result = await pending
+    if isinstance(result, Response):
+        return result
+    if isinstance(result, Ok | Fail):
+        answer = cast("Ok[int, object] | Fail[int, object]", result)
+        return _declared(where, answer, answers)
+    return _success(where, result, answers)
 
 
 class EventError(ValueError):

@@ -662,7 +662,13 @@ export function createClient<Api extends ApiSchema>(
     body?: unknown,
     signal?: AbortSignal,
   ): Promise<
-    { ok: boolean; status: number; statusText: string; body: unknown }
+    {
+      ok: boolean;
+      status: number;
+      statusText: string;
+      headers: Record<string, string>;
+      body: unknown;
+    }
   > {
     const headers: Record<string, string> = {
       ...cfg.headers,
@@ -682,6 +688,7 @@ export function createClient<Api extends ApiSchema>(
     });
 
     const { ok, status, statusText } = response;
+    const answered = Object.fromEntries(response.headers);
     if (!ok) {
       // The body can be read once: take the text, then try it as JSON.
       const text = await response.text();
@@ -691,12 +698,12 @@ export function createClient<Api extends ApiSchema>(
       } catch {
         // Not JSON: the text is the body.
       }
-      return { ok, status, statusText, body: errorBody };
+      return { ok, status, statusText, headers: answered, body: errorBody };
     }
 
     // No content
     if (status === 204) {
-      return { ok, status, statusText, body: undefined };
+      return { ok, status, statusText, headers: answered, body: undefined };
     }
 
     const contentType = response.headers.get("Content-Type") ?? "";
@@ -704,6 +711,7 @@ export function createClient<Api extends ApiSchema>(
       ok,
       status,
       statusText,
+      headers: answered,
       body: contentType.includes("application/json")
         ? await response.json()
         : await response.text(),
@@ -727,13 +735,14 @@ export function createClient<Api extends ApiSchema>(
     );
     const url = cfg.baseUrl + path + buildQuery(options.query);
     const answer = await send(method, url, body, options.signal);
+    const { headers } = answer;
     if (answer.ok) {
-      return { ok: true, status: answer.status, data: answer.body };
+      return { ok: true, status: answer.status, data: answer.body, headers };
     }
     const declared = cfg.routes?.[[...pathSegments, methodName].join(".")]
       ?.errors;
     if (declared?.includes(answer.status)) {
-      return { ok: false, status: answer.status, error: answer.body };
+      return { ok: false, status: answer.status, error: answer.body, headers };
     }
     throw new ClientError(answer.status, answer.statusText, answer.body);
   }

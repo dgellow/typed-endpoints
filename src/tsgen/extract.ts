@@ -13,6 +13,7 @@
 import type { ZodType } from "zod";
 import { readModuleApi } from "../core/module_api.ts";
 import { TypeDeclarations, zodToTypeString } from "./zod.ts";
+import { isOptionalField, objectFields } from "../core/zod_internals.ts";
 
 /** A route file to import. */
 export interface RouteSource {
@@ -48,6 +49,12 @@ export interface ExtractedMethod {
    * (`responses` with a status of 200 to 203), by status, output side.
    */
   readonly successes?: Readonly<Record<string, string>> | undefined;
+  /**
+   * The headers each answer declares (`responseHeaders` for the success of
+   * `response`, `{ schema, headers }` in `responses`), by status, output
+   * side.
+   */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   /**
    * Bodies of the error responses the method declares (`responses` with a
    * status of 400 or above), by status, output side, as JSON carries them.
@@ -90,6 +97,8 @@ export interface MethodSchemas {
   readonly response?: JsonSchema | undefined;
   /** Declared success bodies besides `response`, by status. */
   readonly successes?: Readonly<Record<string, JsonSchema>> | undefined;
+  /** Declared response headers, by status. */
+  readonly headers?: Readonly<Record<string, JsonSchema>> | undefined;
   /** Declared error bodies, by status. */
   readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** SSE events, by name. */
@@ -132,9 +141,14 @@ interface MethodDefLike {
   readonly responses?:
     | Record<
       string,
-      ZodType | { readonly schema: ZodType; readonly name?: string | undefined }
+      ZodType | {
+        readonly schema: ZodType;
+        readonly name?: string | undefined;
+        readonly headers?: ZodType | undefined;
+      }
     >
     | undefined;
+  readonly responseHeaders?: ZodType | undefined;
   readonly __pagination?: unknown;
   readonly operationId?: string | undefined;
   readonly summary?: string | undefined;
@@ -292,6 +306,37 @@ export async function extractRoutes(
       const errors = rendered(isError);
       const successes = rendered(isSuccess);
 
+      // The headers of each answer that declares some, by status: the
+      // success of `response` has `responseHeaders`.
+      const ownStatus = def.status ?? (def.response ? 200 : 204);
+      const headerSchemas: [string, ZodType][] = [
+        ...(def.responseHeaders && !def.events
+          ? [[String(ownStatus), def.responseHeaders] as [string, ZodType]]
+          : []),
+        ...Object.entries(def.responses ?? {}).flatMap(([status, value]) =>
+          "schema" in value && value.headers
+            ? [[status, value.headers] as [string, ZodType]]
+            : []
+        ),
+      ].sort(([a], [b]) => Number(a) - Number(b));
+      // As a client reads them: text, whatever the schema makes of it on
+      // the server.
+      const headers = Object.fromEntries(
+        headerSchemas.map(([status, schema]) => [
+          status,
+          `{ ${
+            (objectFields(schema) ?? []).map(([name, field]) => {
+              const key = /^[A-Za-z_$][\w$]*$/.test(name)
+                ? name
+                : JSON.stringify(name);
+              return isOptionalField(field, "output")
+                ? `${key}?: string | undefined;`
+                : `${key}: string;`;
+            }).join(" ")
+          } }`,
+        ]),
+      );
+
       const describe = (
         part: string,
         schema: ZodType,
@@ -328,6 +373,14 @@ export async function extractRoutes(
           ...(def.response &&
             { response: describe("response", def.response, "output") }),
           ...(declaredSuccesses && { successes: described(isSuccess) }),
+          ...(headerSchemas.length > 0 && {
+            headers: Object.fromEntries(
+              headerSchemas.map(([status, schema]) => [
+                status,
+                describe(`headers of ${status}`, schema, "output"),
+              ]),
+            ),
+          }),
           ...(declaredErrors && { errors: described(isError) }),
           ...(def.events && {
             events: Object.fromEntries(
@@ -357,6 +410,7 @@ export async function extractRoutes(
           ),
         }),
         ...(Object.keys(successes).length > 0 && { successes }),
+        ...(headerSchemas.length > 0 && { headers }),
         ...(Object.keys(errors).length > 0 && { errors }),
         ...(def.__pagination !== undefined && {
           pagination: def.__pagination,

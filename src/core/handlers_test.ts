@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import { applyDependentResponse, expansion, projection } from "./dependent.ts";
 import { createApiHandlers, endpoint } from "../integrations/fetch.ts";
-import { fail, ok } from "./handlers.ts";
+import { fail, ok, withHeaders } from "./handlers.ts";
 
 const User = z.object({
   id: z.string(),
@@ -885,5 +885,213 @@ Deno.test("noImplicitReturns: the answers of such a handler are still checked", 
     });
     // @ts-expect-error without a response, a value is not an answer
     endpoint({ handler: () => ({ id: "1" }) });
+  }
+});
+
+// =============================================================================
+// Response headers
+// =============================================================================
+
+const Location = z.object({ location: z.string().startsWith("/") });
+
+Deno.test("headers: declared headers are parsed and sent with the answer", async () => {
+  const { POST, GET } = createApiHandlers({
+    POST: endpoint({
+      body: User.omit({ id: true }),
+      response: User,
+      status: 201,
+      responseHeaders: Location,
+      handler: (_request, { body }) =>
+        withHeaders({ id: "2", ...body }, { location: "/users/2" }),
+    }),
+    GET: endpoint({
+      response: User,
+      responses: {
+        202: { schema: Team, headers: z.object({ "retry-after": z.number() }) },
+        503: {
+          schema: z.object({ error: z.string() }),
+          headers: z.object({ "retry-after": z.number().int() }),
+        },
+      },
+      handler: (request) => {
+        const kind = new URL(request.url).searchParams.get("kind");
+        if (kind === "busy") {
+          return fail(503, { error: "busy" }, { "retry-after": 30 });
+        }
+        return ok(202, { id: "t", title: "Core" }, { "retry-after": 5 });
+      },
+    }),
+  });
+  const created = await POST(
+    new Request("http://x/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Grace", email: "g@x.test" }),
+    }),
+  );
+  assertEquals(created.status, 201);
+  assertEquals(created.headers.get("Location"), "/users/2");
+  assertEquals(created.headers.get("Content-Type"), "application/json");
+
+  const accepted = await GET(new Request("http://x/users"));
+  assertEquals([accepted.status, accepted.headers.get("retry-after")], [
+    202,
+    "5",
+  ]);
+  const busy = await GET(new Request("http://x/users?kind=busy"));
+  assertEquals([busy.status, busy.headers.get("retry-after")], [503, "30"]);
+});
+
+Deno.test("headers: headers the schema rejects, or that are not declared, are not sent", async () => {
+  const { GET } = createApiHandlers({
+    GET: endpoint({
+      response: User,
+      responseHeaders: Location,
+      responses: { 404: NotFound },
+      handler: (request) => {
+        const kind = new URL(request.url).searchParams.get("kind");
+        // Handlers that bypass their types.
+        if (kind === "rejected") {
+          return withHeaders(ada, { location: "elsewhere" });
+        }
+        if (kind === "missing") return ada as never;
+        return fail(404, { error: "not_found", id: "1" }, { x: "1" } as never);
+      },
+    }),
+  });
+  for (const kind of ["rejected", "missing", "undeclared"]) {
+    const { result, errors } = await captureErrors(() =>
+      GET(new Request(`http://x/users?kind=${kind}`))
+    );
+    assertEquals(result.status, 500, kind);
+    assertEquals(result.headers.get("location"), null, kind);
+    assertEquals(errors.length, 1, kind);
+  }
+});
+
+Deno.test("headers: a header schema is an object of lower-case names", () => {
+  const refused = (def: Record<string, unknown>) => {
+    try {
+      createApiHandlers({ GET: { handler: () => {}, ...def } });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return undefined;
+  };
+  assertEquals(
+    refused({ responseHeaders: z.object({ Location: z.string() }) }),
+    'GET: `responseHeaders` names the header "Location"; header names are written lower-case: "location"',
+  );
+  assertEquals(
+    refused({
+      responses: {
+        404: { schema: NotFound, headers: z.object({ "X-Trace": z.string() }) },
+      },
+    }),
+    'GET: the headers of 404 names the header "X-Trace"; header names are written lower-case: "x-trace"',
+  );
+  assertEquals(
+    refused({ responseHeaders: z.string() }),
+    "GET: `responseHeaders` is not an object schema",
+  );
+});
+
+Deno.test("headers: a required header is required, and an undeclared one refused, at compile time", () => {
+  const never = false as boolean;
+  if (never) {
+    endpoint({
+      response: User,
+      responseHeaders: Location,
+      handler: () => withHeaders(ada, { location: "/users/1" }),
+    });
+    endpoint({
+      response: User,
+      responseHeaders: Location,
+      // @ts-expect-error `location` is required: a plain value has none
+      handler: () => ada,
+    });
+    endpoint({
+      response: User,
+      responseHeaders: Location,
+      // @ts-expect-error `location` is missing
+      handler: () => withHeaders(ada, {}),
+    });
+    // Headers that are all optional may be left out.
+    endpoint({
+      response: User,
+      responseHeaders: z.object({ etag: z.string().optional() }),
+      handler: () => ada,
+    });
+    endpoint({
+      response: User,
+      responses: { 404: { schema: NotFound, headers: Location } },
+      // @ts-expect-error the 404 declares `location`
+      handler: () => fail(404, { error: "not_found", id: "1" }),
+    });
+    endpoint({
+      response: User,
+      responses: { 404: NotFound },
+      // @ts-expect-error the 404 declares no headers
+      handler: () => fail(404, { error: "not_found", id: "1" }, { a: "b" }),
+    });
+    endpoint({
+      response: User,
+      responses: { 201: { schema: User, headers: Location } },
+      handler: () => ok(201, ada, { location: "/users/1" }),
+    });
+    endpoint({
+      response: User,
+      // @ts-expect-error the endpoint declares no response headers
+      handler: () => withHeaders(ada, { location: "/users/1" }),
+    });
+  }
+});
+
+Deno.test("headers: a value is written as text; one that has none is a 500", async () => {
+  const send = (headers: Record<string, unknown>) => {
+    const { GET } = createApiHandlers({
+      GET: endpoint({
+        response: User,
+        responseHeaders: z.object({}).catchall(z.unknown()),
+        handler: () => withHeaders(ada, headers as never),
+      }),
+    });
+    return captureErrors(() => GET(new Request("http://x/users")));
+  };
+  const { result: sent } = await send({
+    a: "a\tb c",
+    b: 1.5,
+    c: true,
+    d: 2.0,
+    e: 0.000015,
+    f: 1e-7,
+    g: 1e21,
+    h: undefined,
+  });
+  assertEquals(sent.status, 200);
+  assertEquals(
+    [..."abcdefg"].map((name) => sent.headers.get(name)),
+    ["a\tb c", "1.5", "true", "2", "0.000015", "1e-7", "1e+21"],
+  );
+  assertEquals(sent.headers.has("h"), false);
+
+  // Not visible ASCII, a line break, whitespace a client would strip, and
+  // a value that is not a string, a number or a boolean.
+  for (
+    const value of [
+      "été",
+      "€",
+      "a\r\nb",
+      " a",
+      "a\t",
+      null,
+      [1, 2],
+      { a: 1 },
+    ]
+  ) {
+    const { result, errors } = await send({ x: value });
+    assertEquals(result.status, 500, JSON.stringify(value));
+    assertEquals(result.headers.has("x"), false);
+    assertEquals(errors.length, 1);
   }
 });

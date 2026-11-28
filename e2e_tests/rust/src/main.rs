@@ -12,31 +12,61 @@ use typed_endpoints_rust_e2e::api_generated as api;
 
 use api::Note;
 
-/// The notes of this server, by id.
+/// The notes of this server, by id, and the revision of each.
+#[derive(Default)]
+struct Store {
+    notes: BTreeMap<String, Note>,
+    /// The revision each note was last written under.
+    revisions: BTreeMap<String, u64>,
+    /// Counted up on every write, so that a note's `ETag` changes when the
+    /// note does.
+    revision: u64,
+}
+
+impl Store {
+    /// Whether a note has this title: a title is taken once.
+    fn has_title(&self, title: &str) -> bool {
+        self.notes.values().any(|note| note.title == title)
+    }
+
+    /// Stores a note, under a new revision. The value says whether there
+    /// was a note to replace.
+    fn save(&mut self, note: Note) -> bool {
+        self.revision += 1;
+        self.revisions.insert(note.id.clone(), self.revision);
+        self.notes.insert(note.id.clone(), note).is_some()
+    }
+
+    /// The `ETag` of a stored note: its revision, quoted (RFC 9110, 8.8.3).
+    fn etag(&self, id: &str) -> String {
+        format!("\"{}\"", self.revisions.get(id).copied().unwrap_or(0))
+    }
+}
+
 #[derive(Default)]
 struct Notes {
-    notes: Mutex<BTreeMap<String, Note>>,
+    store: Mutex<Store>,
     created: Mutex<u64>,
 }
 
 impl Notes {
-    fn notes(&self) -> MutexGuard<'_, BTreeMap<String, Note>> {
-        self.notes.lock().unwrap_or_else(PoisonError::into_inner)
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replaces what the body speaks about; keeps `likes`. The second
     /// value says whether there was a note to replace.
-    fn store(&self, id: String, body: api::NotesCreateBody) -> (Note, bool) {
-        let mut notes = self.notes();
+    fn replace(&self, id: String, body: api::NotesCreateBody) -> (Note, bool) {
+        let mut store = self.store();
         let note = Note {
-            likes: notes.get(&id).map_or(0, |note| note.likes),
-            id: id.clone(),
+            likes: store.notes.get(&id).map_or(0, |note| note.likes),
+            id,
             title: body.title,
             tags: body.tags,
             // Absent stays absent: `None` is left out of the response.
             pinned: body.pinned,
         };
-        let replaced = notes.insert(id, note.clone()).is_some();
+        let replaced = store.save(note.clone());
         (note, replaced)
     }
 
@@ -60,7 +90,8 @@ impl api::Handlers for Notes {
         let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
         // A BTreeMap iterates in the order of its keys: by id.
         let mut matching = self
-            .notes()
+            .store()
+            .notes
             .values()
             .filter(|note| note.id > after)
             .filter(|note| wanted.iter().all(|tag| note.tags.contains(tag)))
@@ -78,8 +109,8 @@ impl api::Handlers for Notes {
     async fn notes_create(
         &self,
         body: api::NotesCreateBody,
-    ) -> Result<Note, api::NotesCreateError> {
-        if self.notes().values().any(|note| note.title == body.title) {
+    ) -> Result<api::NotesCreateReply, api::NotesCreateError> {
+        if self.store().has_title(&body.title) {
             return Err(api::NotesCreateError::Conflict(api::NotesCreateError409 {
                 title: body.title,
             }));
@@ -89,17 +120,32 @@ impl api::Handlers for Notes {
             *created += 1;
             format!("n{created}")
         };
-        let (note, _) = self.store(id, body);
-        Ok(note)
+        let (note, _) = self.replace(id, body);
+        // Where the note is: the header its 201 declares.
+        let headers = api::NotesCreateHeaders201 {
+            location: format!("/api/notes/{}", note.id),
+        };
+        Ok(api::NotesCreateReply {
+            body: note,
+            headers,
+        })
     }
 
     async fn notes_retrieve(
         &self,
         params: api::NotesRetrieveParams,
-    ) -> Result<Note, api::NotesRetrieveError> {
-        let found = self.notes().get(&params.id).cloned();
-        // A declared error body converts into the operation's error.
-        found.ok_or_else(|| Self::not_found(params.id).into())
+    ) -> Result<api::NotesRetrieveReply, api::NotesRetrieveError> {
+        let store = self.store();
+        let Some(note) = store.notes.get(&params.id) else {
+            // A declared error body converts into the operation's error.
+            return Err(Self::not_found(params.id).into());
+        };
+        Ok(api::NotesRetrieveReply {
+            body: note.clone(),
+            headers: api::NotesRetrieveHeaders200 {
+                etag: store.etag(&params.id),
+            },
+        })
     }
 
     async fn notes_update(
@@ -108,7 +154,7 @@ impl api::Handlers for Notes {
         body: api::NotesUpdateBody,
     ) -> Result<api::NotesUpdateSuccess, api::InternalError> {
         // A 200 when it replaces the note, a 201 when it creates it.
-        Ok(match self.store(params.id, body) {
+        Ok(match self.replace(params.id, body) {
             (note, true) => api::NotesUpdateSuccess::Ok(note),
             (note, false) => api::NotesUpdateSuccess::Created(note),
         })
@@ -119,7 +165,7 @@ impl api::Handlers for Notes {
         params: api::NotesDeleteParams,
         body: api::NotesDeleteBody,
     ) -> Result<api::NotesDeleteResponse, api::NotesDeleteError> {
-        match self.notes().remove(&params.id) {
+        match self.store().notes.remove(&params.id) {
             Some(_) => Ok(api::NotesDeleteResponse {
                 deleted: true,
                 reason: body.reason,
@@ -132,26 +178,42 @@ impl api::Handlers for Notes {
         &self,
         params: api::NotesLikesCreateParams,
     ) -> Result<(), api::NotesLikesCreateError> {
-        match self.notes().get_mut(&params.id) {
-            Some(note) => {
-                note.likes += 1;
-                Ok(())
-            }
-            None => Err(Self::not_found(params.id).into()),
-        }
+        let mut store = self.store();
+        let Some(note) = store.notes.get(&params.id) else {
+            return Err(Self::not_found(params.id).into());
+        };
+        // A write like any other: under a new revision.
+        let liked = Note {
+            likes: note.likes + 1,
+            ..note.clone()
+        };
+        store.save(liked);
+        Ok(())
     }
 
     async fn echo_retrieve(
         &self,
         params: api::EchoRetrieveParams,
-    ) -> Result<api::EchoRetrieveResponse, api::InternalError> {
+    ) -> Result<api::EchoRetrieveReply, api::InternalError> {
         // A failure that is not part of the contract.
         if params.path == "fail" {
             return Err("the backend is down".into());
         }
-        Ok(api::EchoRetrieveResponse {
-            segments: params.path.split('/').map(str::to_owned).collect(),
-            path: params.path,
+        let segments: Vec<String> = params.path.split('/').map(str::to_owned).collect();
+        // What the path has, as headers.
+        let count = segments.len();
+        let headers = api::EchoRetrieveHeaders200 {
+            x_segments: i64::try_from(count)?,
+            x_share: 1.0 / f64::from(u32::try_from(count)?),
+            x_nested: count > 1,
+            x_said: (segments[0] == "say").then(|| segments[1..].join("/")),
+        };
+        Ok(api::WithHeaders {
+            body: api::EchoRetrieveResponse {
+                segments,
+                path: params.path,
+            },
+            headers,
         })
     }
 

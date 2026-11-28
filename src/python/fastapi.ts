@@ -4,7 +4,7 @@
  * The generated module holds:
  *
  * - a Pydantic model for every request part, response and declared error
- *   body of every operation
+ *   body of every operation, and for the headers an answer declares
  * - `Handlers`: a protocol with one method per operation, typed by those
  *   models. The application implements it in a file of its own, so
  *   generating again never overwrites application code, and a type
@@ -15,7 +15,9 @@
  *   request against the contract, call the handler and check what it
  *   returns, as the TypeScript handlers do: a request the contract
  *   refuses is a 400 with `{ error, in, issues }`, in Zod's words; a
- *   value the response model rejects is a 500 and is logged, never sent
+ *   value the response model rejects is a 500 and is logged, never sent.
+ *   So are headers the answer does not declare or their model rejects; a
+ *   handler gives the declared ones with a body, in a `Reply`
  * - `create_app(handlers)`: an application with that router
  *
  * A route function takes the request as it is. FastAPI would validate
@@ -47,7 +49,7 @@ import {
   REFUSING,
   TEXT,
 } from "./fastapi_runtime.ts";
-import { pascalCase, PythonModels, snakeCase } from "./models.ts";
+import { ownStatus, pascalCase, PythonModels, snakeCase } from "./models.ts";
 import { schemaLiteral } from "./schema.ts";
 
 /** What the generated module needs to be told. */
@@ -71,6 +73,7 @@ const IMPORTS: readonly ImportTable[] = [
       ["AsyncIterator", "Awaitable", "Callable", "Coroutine"],
     ],
     ["dataclasses", ["dataclass"]],
+    ["decimal", ["Decimal"]],
     ["http", ["HTTPStatus"]],
     [
       "typing",
@@ -250,6 +253,267 @@ async def _respond(
         return _internal_error()
     return JSONResponse(body, status_code=status or HTTPStatus.OK)
 `.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers: what a handler
+ * gives a body with its headers in.
+ */
+const REPLY = `
+@dataclass(frozen=True)
+class Reply[BodyT, HeadersT]:
+    """A body, and the headers the operation declares for its answer."""
+
+    body: BodyT
+    headers: HeadersT
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers: what the
+ * router checks an answer with. A function that took each of these would
+ * take more arguments than a reader keeps track of.
+ */
+const ANSWERS = `
+@dataclass(frozen=True)
+class _Answers:
+    """What an operation answers with, by the models that check it.
+
+    The model of the response, and the status the operation sets for it if
+    it sets one. The models of the other answers it declares, and of the
+    headers of each answer that has some, by status.
+    """
+
+    response: TypeAdapter[Any] | None
+    declared: dict[int, TypeAdapter[Any]]
+    headers: dict[int, TypeAdapter[Any]]
+    status: int | None = None
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers: the headers of
+ * an answer, as they are sent.
+ */
+const HEADERS = `
+def _unpack(value: object) -> tuple[object, object]:
+    """Take a body and its headers apart; a body by itself has none."""
+    if isinstance(value, Reply):
+        reply = cast("Reply[object, object]", value)
+        return reply.body, reply.headers
+    return value, None
+
+
+def _headers(
+    where: str, status: int, given: object, declared: TypeAdapter[Any] | None
+) -> dict[str, str] | None:
+    """Write the headers of an answer as text, after their model checked them.
+
+    Headers the operation does not declare for the status, and headers their
+    model rejects, are logged, and there are none to send: the answer is a
+    500. So are a value that is not a string, a number or a boolean, and
+    text a header cannot carry (see _header_text).
+    """
+    if declared is None:
+        if given is None:
+            return {}
+        logger.error(
+            "%s: the handler answered %s with headers, which the operation "
+            "does not declare for it",
+            where,
+            status,
+        )
+        return None
+    try:
+        values = _dump(declared, {} if given is None else given)
+    except ValidationError:
+        logger.exception(
+            "%s: the headers of the %s answer do not match their schema", where, status
+        )
+        return None
+    written: dict[str, str] = {}
+    for name, value in cast("dict[str, object]", values).items():
+        text = _header_text(value)
+        if text is None:
+            logger.error(
+                "%s: the header %s of the %s answer cannot be sent: %r",
+                where,
+                name,
+                status,
+                value,
+            )
+            return None
+        written[name] = text
+    return written
+
+
+# What a header value carries as text: visible ASCII, with tab and space
+# between, or nothing. RFC 9110 (5.5): a field value has no leading or
+# trailing whitespace, and the bytes 0x80 to 0xFF it lets through are opaque
+# data with no charset, which a client cannot read as text.
+_HEADER_TEXT = re.compile(r"(?:[\\x21-\\x7e](?:[\\t\\x20-\\x7e]*[\\x21-\\x7e])?)?")
+
+# Where JavaScript writes a number with an exponent: from 1e21 up, and below
+# 1e-6.
+_EXPONENT_FROM = 1e21
+_EXPONENT_BELOW = 1e-6
+
+
+def _header_text(value: object) -> str | None:
+    """Write a header's value as the TypeScript handlers do, or give None.
+
+    A string as it is, a number or a boolean as JavaScript writes it; None
+    for any other value, and for text a header cannot carry.
+    """
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float):
+        text = _javascript_number(value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        return None
+    return text if _HEADER_TEXT.fullmatch(text) else None
+
+
+def _javascript_number(number: float) -> str:
+    """Write a number as JavaScript does: 2.0 is 2, 0.000015 is 0.000015."""
+    if number.is_integer() and abs(number) < _EXPONENT_FROM:
+        return str(int(number))
+    if _EXPONENT_BELOW <= abs(number) < _EXPONENT_FROM:
+        # The shortest digits, as repr has them, without an exponent.
+        return str(Decimal(repr(number)))
+    mantissa, exponent = repr(number).split("e")
+    return f"{mantissa}e{int(exponent):+d}"
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers and successes
+ * besides their response: what a handler returned, as the response.
+ */
+const DECLARED_WITH_HEADERS = `
+def _declared(
+    where: str, answer: Ok[int, object] | Fail[int, object], answers: _Answers
+) -> Response:
+    """Turn a declared success or failure into the response of its status.
+
+    A success has a status from 200 to 299, a failure one from 400 up: an
+    answer of the other kind is not declared, whatever its status.
+    """
+    if isinstance(answer, Ok):
+        kind = "answered"
+        fits = HTTPStatus.OK <= answer.status < HTTPStatus.MULTIPLE_CHOICES
+    else:
+        kind = "failed"
+        fits = answer.status >= HTTPStatus.BAD_REQUEST
+    adapter = answers.declared.get(answer.status) if fits else None
+    if adapter is None:
+        logger.error(
+            "%s: the handler %s with status %s, which the operation does not declare",
+            where,
+            kind,
+            answer.status,
+        )
+        return _internal_error()
+    body, given = _unpack(answer.body)
+    headers = _headers(where, answer.status, given, answers.headers.get(answer.status))
+    if headers is None:
+        return _internal_error()
+    try:
+        content = _dump(adapter, body)
+    except ValidationError:
+        logger.exception(
+            "%s: the body of the %s answer does not match its schema",
+            where,
+            answer.status,
+        )
+        return _internal_error()
+    return JSONResponse(content, status_code=answer.status, headers=headers)
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers and no success
+ * besides their response: what a handler returned, as the response.
+ */
+const FAILURE_WITH_HEADERS = `
+def _failure(where: str, failure: Fail[int, object], answers: _Answers) -> Response:
+    """Turn a failure a handler returned into the response of its status."""
+    declared = answers.declared.get(failure.status)
+    if declared is None:
+        logger.error(
+            "%s: the handler failed with status %s, which the operation "
+            "does not declare",
+            where,
+            failure.status,
+        )
+        return _internal_error()
+    body, given = _unpack(failure.body)
+    headers = _headers(
+        where, failure.status, given, answers.headers.get(failure.status)
+    )
+    if headers is None:
+        return _internal_error()
+    try:
+        content = _dump(declared, body)
+    except ValidationError:
+        logger.exception(
+            "%s: the body of the %s failure does not match its schema",
+            where,
+            failure.status,
+        )
+        return _internal_error()
+    return JSONResponse(content, status_code=failure.status, headers=headers)
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare headers: the success of
+ * the response, and what a handler returned as the response.
+ */
+function respondWithHeaders(succeeds: boolean): string {
+  const declared = succeeds
+    ? `
+    if isinstance(result, Ok | Fail):
+        answer = cast("Ok[int, object] | Fail[int, object]", result)
+        return _declared(where, answer, answers)`
+    : `
+    if isinstance(result, Fail):
+        return _failure(where, cast("Fail[int, object]", result), answers)`;
+  return `
+def _success(where: str, result: object, answers: _Answers) -> Response:
+    """Turn the success a handler returned into the response of the operation.
+
+    Its status is the one the operation sets, if it sets one.
+    """
+    value, given = _unpack(result)
+    response, status = answers.response, answers.status
+    own = status or (HTTPStatus.NO_CONTENT if response is None else HTTPStatus.OK)
+    headers = _headers(where, own, given, answers.headers.get(own))
+    if headers is None:
+        return _internal_error()
+    if response is None and value is None:
+        return Response(status_code=own, headers=headers)
+    if status == HTTPStatus.NO_CONTENT:
+        logger.error("%s: the handler returned a value, and a 204 has no body", where)
+        return _internal_error()
+    try:
+        body = value if response is None else _dump(response, value)
+    except ValidationError:
+        logger.exception(
+            "%s: the returned value does not match the response schema", where
+        )
+        return _internal_error()
+    return JSONResponse(body, status_code=status or HTTPStatus.OK, headers=headers)
+
+
+async def _respond(
+    where: str, pending: Awaitable[object], answers: _Answers
+) -> Response:
+    """Turn what a handler returned into the response of the operation."""
+    result = await pending
+    if isinstance(result, Response):
+        return result${declared}
+    return _success(where, result, answers)
+`.trim();
+}
 
 /** Fixed part of the module: what a handler returned, as the response. */
 const RESPONSES = `
@@ -476,6 +740,8 @@ interface Rendered {
   readonly successes: ReadonlyMap<string, string>;
   /** Declared error bodies by status: their type expressions. */
   readonly errors: ReadonlyMap<string, string>;
+  /** The headers each answer declares, by status. */
+  readonly headers: ReadonlyMap<string, DeclaredHeaders>;
   /** What the handler returns: the name of that type. */
   readonly result: string;
   /** For an event stream: the type of its events. */
@@ -487,6 +753,53 @@ interface Rendered {
     /** Seconds of silence before a keep-alive comment. */
     readonly keepAlive?: number | undefined;
   } | undefined;
+}
+
+/** The headers an answer declares, as the module has them. */
+interface DeclaredHeaders {
+  /** The model of the headers. */
+  readonly type: string;
+  /** Whether a header is required: then a body has to be given with them. */
+  readonly required: boolean;
+  /** The headers as FastAPI's description lists them: a dict display. */
+  readonly described: string;
+}
+
+/**
+ * The type of a body a handler answers with, given the headers its
+ * answer declares: in a `Reply` with them, or also by itself when no
+ * header is required.
+ */
+function withHeaders(
+  body: string,
+  headers: DeclaredHeaders | undefined,
+): string[] {
+  if (!headers) return [body];
+  const reply = `Reply[${body}, ${headers.type}]`;
+  return headers.required ? [reply] : [body, reply];
+}
+
+/**
+ * The headers of an answer, as FastAPI's description lists them: by name,
+ * the schema of each, and whether it is required.
+ */
+function describedHeaders(
+  schema: JsonSchema,
+  models: PythonModels,
+): string {
+  const { properties, required } = schema as {
+    properties?: Readonly<Record<string, JsonSchema>> | undefined;
+    required?: readonly string[] | undefined;
+  };
+  const entries = Object.entries(properties ?? {}).map(([name, member]) =>
+    `${JSON.stringify(name)}: {${
+      [
+        `"schema": ${schemaLiteral(member, models)}`,
+        ...(required?.includes(name) ? ['"required": True'] : []),
+      ].join(", ")
+    }}`
+  );
+  return `{${entries.join(", ")}}`;
 }
 
 /** `/files/{+path}` as FastAPI writes it: `/files/{path:path}`. */
@@ -649,26 +962,53 @@ export function renderFastApi(
         part(`Error${status}`, `${status} body`, schema, true)!,
       ]),
     );
+    // The headers of each answer that declares some: the success of the
+    // response under its status, the other answers under theirs. A
+    // handler gives them as a value of their model, which checks it as a
+    // response's checks a body. (A stream has begun before it has an
+    // answer to give.)
+    const own = String(ownStatus(operation));
+    const headers = new Map<string, DeclaredHeaders>();
+    for (
+      const [status, schema] of Object.entries(
+        stream ? {} : operation.headers ?? {},
+      )
+    ) {
+      const [suffix, role] = status === own
+        ? ["Headers", "headers"]
+        : [`Headers${status}`, `${status} headers`];
+      const { required } = schema as { required?: readonly string[] };
+      headers.set(status, {
+        type: part(suffix, role, schema, true)!,
+        required: (required ?? []).length > 0,
+        described: describedHeaders(schema, models),
+      });
+    }
 
     // What a handler returns has a name: its annotation stays short.
     const result = `${base}Result`;
     if (!stream) {
+      const success = withHeaders(response ?? "None", headers.get(own));
       results.push(
         ...assignment(
           0,
           `type ${result}`,
           undefined,
           [
-            ...(response ? [response] : []),
+            // No body is None, which is last, as ruff orders a union.
+            ...success.filter((type) => type !== "None"),
             ...[...successes].map(([status, type]) =>
-              `Ok[Literal[${status}], ${type}]`
+              `Ok[Literal[${status}], ${
+                withHeaders(type, headers.get(status)).join(" | ")
+              }]`
             ),
             ...[...errors].map(([status, type]) =>
-              `Fail[Literal[${status}], ${type}]`
+              `Fail[Literal[${status}], ${
+                withHeaders(type, headers.get(status)).join(" | ")
+              }]`
             ),
             "Response",
-            // Last, as ruff orders a union.
-            ...(response ? [] : ["None"]),
+            ...(success.includes("None") ? ["None"] : []),
           ].join(" | "),
         ),
       );
@@ -689,6 +1029,7 @@ export function renderFastApi(
       ...(response && { response }),
       successes,
       errors,
+      headers,
       result,
       ...(stream && { stream }),
     });
@@ -702,6 +1043,7 @@ export function renderFastApi(
   const streams = rendered.some((item) => item.stream);
   const answers = rendered.some((item) => !item.stream);
   const succeeds = rendered.some((item) => item.successes.size > 0);
+  const headed = rendered.some((item) => item.headers.size > 0);
 
   // The checker compiles the patterns of the contract, with what the
   // models compile theirs with.
@@ -710,6 +1052,7 @@ export function renderFastApi(
   const body: string[] = [
     PRELUDE,
     ...(succeeds ? ["", "", OK] : []),
+    ...(headed ? ["", "", REPLY] : []),
     "",
     "",
     ...banner("Models"),
@@ -727,6 +1070,13 @@ export function renderFastApi(
     "    A method returns the response value, a `Fail` with a status the",
     "    operation declares, or a `Response`, which is sent as it is. The method",
     "    of an event stream is an async iterator of its events.",
+    ...(headed
+      ? [
+        "",
+        "    A body is given with the headers its answer declares in a `Reply`,",
+        "    and has to be where one of them is required.",
+      ]
+      : []),
     '    """',
   ];
 
@@ -749,7 +1099,8 @@ export function renderFastApi(
   }
 
   body.push("", "", ...banner("Router"));
-  for (const item of rendered) body.push(...adapters(item));
+  if (headed) body.push(ANSWERS, "", "");
+  for (const item of rendered) body.push(...adapters(item, headed));
   // A function per operation adds its route: one function with every
   // route in it grows with the API.
   for (const item of rendered) {
@@ -762,7 +1113,7 @@ export function renderFastApi(
         ["router: APIRouter", "handlers: Handlers"],
         "None",
       ),
-      ...route(item),
+      ...route(item, headed),
     );
   }
   body.push(
@@ -802,7 +1153,15 @@ export function renderFastApi(
   const responses = [
     ...(reads || answers ? [INTERNAL_ERROR] : []),
     DUMP,
-    ...(answers ? [succeeds ? RESPONSES_WITH_SUCCESSES : RESPONSES] : []),
+    ...(answers && headed
+      ? [
+        HEADERS,
+        succeeds ? DECLARED_WITH_HEADERS : FAILURE_WITH_HEADERS,
+        respondWithHeaders(succeeds),
+      ]
+      : answers
+      ? [succeeds ? RESPONSES_WITH_SUCCESSES : RESPONSES]
+      : []),
     ...(streams ? [STREAMS] : []),
   ];
   body.push("", "", ...banner("Responses"), responses.join("\n\n\n"));
@@ -881,9 +1240,45 @@ function handlerSignature(item: Rendered): string[] {
   ];
 }
 
-/** Module-level adapters: what checks and writes each response. */
-function adapters(item: Rendered): string[] {
+/** `{201: TypeAdapter(Note)}`: an adapter for each type, by status. */
+function byStatus(types: Iterable<readonly [string, string]>): string {
+  return `{${
+    [...types].map(([status, type]) => `${status}: TypeAdapter(${type})`)
+      .join(", ")
+  }}`;
+}
+
+/**
+ * Module-level adapters: what checks and writes each response.
+ *
+ * @param headed Whether the module's operations declare headers: then
+ * what an operation answers with is one value.
+ */
+function adapters(item: Rendered, headed: boolean): string[] {
   const name = item.method.toUpperCase();
+  if (headed && !item.stream) {
+    return assignment(
+      0,
+      `_${name}_ANSWERS`,
+      undefined,
+      `_Answers(${
+        [
+          `response=${
+            item.response ? `TypeAdapter(${item.response})` : "None"
+          }`,
+          `declared=${byStatus([...item.successes, ...item.errors])}`,
+          `headers=${
+            byStatus([...item.headers].map(([status, { type }]) =>
+              [status, type] as const
+            ))
+          }`,
+          ...(item.operation.status === undefined
+            ? []
+            : [`status=${item.operation.status}`]),
+        ].join(", ")
+      })`,
+    );
+  }
   if (item.stream) {
     return assignment(
       0,
@@ -930,7 +1325,7 @@ function adapters(item: Rendered): string[] {
   ];
 }
 
-function route(item: Rendered): string[] {
+function route(item: Rendered, headed: boolean): string[] {
   const { operation } = item;
   const name = item.method.toUpperCase();
   const decorator = operation.method.toLowerCase();
@@ -957,7 +1352,8 @@ function route(item: Rendered): string[] {
     .map((part) => `${part}=${part}`);
 
   // What the operation answers, for the description FastAPI serves: the
-  // success, the declared errors, and the refusals of a request.
+  // success, the declared errors, and the refusals of a request; and the
+  // headers of each answer that declares some.
   const documented = new Map<number, string>([
     ...(item.response && !item.stream
       ? [[operation.status ?? 200, item.response] as [number, string]]
@@ -968,9 +1364,22 @@ function route(item: Rendered): string[] {
     ...(read.length > 0 ? [[400, "InvalidRequest"] as [number, string]] : []),
     ...(item.parts.body ? [[415, "InvalidRequest"] as [number, string]] : []),
   ]);
-  const responses = [...documented]
-    .sort(([a], [b]) => a - b)
-    .map(([status, type]) => `${status}: {"model": ${type}}`);
+  const statuses = new Set([
+    ...documented.keys(),
+    ...[...item.headers.keys()].map(Number),
+  ]);
+  const responses = [...statuses]
+    .sort((a, b) => a - b)
+    .map((status) => {
+      const model = documented.get(status);
+      const headers = item.headers.get(String(status));
+      return `${status}: {${
+        [
+          ...(model ? [`"model": ${model}`] : []),
+          ...(headers ? [`"headers": ${headers.described}`] : []),
+        ].join(", ")
+      }}`;
+    });
 
   const options = [
     JSON.stringify(fastApiPath(operation.path)),
@@ -1021,6 +1430,19 @@ function route(item: Rendered): string[] {
     ];
   }
 
+  const call = `handlers.${item.method}(${passed.join(", ")})`;
+  if (headed) {
+    return [
+      ...fit(4, "@", `router.${decorator}(${options.join(", ")})`),
+      ...signature(4, `async def ${item.method}`, taken, "Response"),
+      ...before,
+      ...fit(
+        8,
+        "return ",
+        `await _respond(${where}, ${call}, _${name}_ANSWERS)`,
+      ),
+    ];
+  }
   return [
     ...fit(4, "@", `router.${decorator}(${options.join(", ")})`),
     ...signature(4, `async def ${item.method}`, taken, "Response"),
@@ -1028,9 +1450,9 @@ function route(item: Rendered): string[] {
     ...fit(
       8,
       "return ",
-      `await _respond(${where}, handlers.${item.method}(${
-        passed.join(", ")
-      }), ${item.response ? `_${name}_RESPONSE` : "None"}, ${
+      `await _respond(${where}, ${call}, ${
+        item.response ? `_${name}_RESPONSE` : "None"
+      }, ${
         item.successes.size > 0
           ? `_${name}_SUCCESSES | _${name}_ERRORS`
           : `_${name}_ERRORS`

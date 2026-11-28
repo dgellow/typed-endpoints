@@ -70,6 +70,12 @@ export interface ContractOperation {
    * to 203): a handler answers with one of them by `ok()`.
    */
   readonly successes?: Readonly<Record<string, JsonSchema>> | undefined;
+  /**
+   * Schemas of the headers each answer declares, by status: the success of
+   * `response` under its status, the others under theirs. An object whose
+   * keys are lower-case header names; each value is written as text.
+   */
+  readonly headers?: Readonly<Record<string, JsonSchema>> | undefined;
   /** Schemas of the declared error bodies, by status (400 and above). */
   readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** For a server-sent event stream: the schema of each event's data. */
@@ -149,6 +155,7 @@ export async function generateContract(
       ...(schemas.response && { response: schemas.response }),
       ...(endpoint.status !== undefined && { status: endpoint.status }),
       ...(schemas.successes && { successes: schemas.successes }),
+      ...(schemas.headers && { headers: schemas.headers }),
       ...(schemas.errors && { errors: schemas.errors }),
       ...(schemas.events && { events: schemas.events }),
       ...(endpoint.keepAlive !== undefined &&

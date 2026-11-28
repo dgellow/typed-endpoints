@@ -32,6 +32,12 @@ export interface StepRoute {
 export interface StepOutcome {
   /** Statuses of the error responses the endpoint declares. */
   readonly errors: readonly number[];
+  /**
+   * Statuses whose answers declare headers: the executor gives the
+   * response's headers with those, and the step's schema keeps the
+   * declared ones.
+   */
+  readonly headers?: readonly number[] | undefined;
 }
 
 /**

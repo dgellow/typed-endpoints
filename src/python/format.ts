@@ -379,11 +379,24 @@ function isControl(character: string): boolean {
   return code < 0x20 || code === 0x7f;
 }
 
+/**
+ * A string as a Python literal that is not raw, in the quotes the
+ * formatter chooses: double ones, unless only those need escapes.
+ */
+export function quoted(value: string): string {
+  // A JSON string literal is a Python string literal, except for the
+  // characters JSON leaves alone and Python reads as escapes.
+  const double = JSON.stringify(value);
+  return value.includes('"') && !value.includes("'")
+    ? `'${double.slice(1, -1).replaceAll('\\"', '"')}'`
+    : double;
+}
+
 /** A string as a Python literal: raw when that reads better. */
 export function stringLiteral(value: string): string {
   const raw = value.includes("\\") && !value.includes('"') &&
     !value.endsWith("\\") && ![...value].some(isControl);
-  return raw ? `r"${value}"` : JSON.stringify(value);
+  return raw ? `r"${value}"` : quoted(value);
 }
 
 /**
@@ -406,8 +419,7 @@ export function stringConstant(
   const room = WIDTH - indent - 4;
   // Every piece is written the way the whole text is: raw, or not.
   const raw = stringLiteral(value).startsWith("r");
-  const literal = (piece: string) =>
-    raw ? `r"${piece}"` : JSON.stringify(piece);
+  const literal = (piece: string) => raw ? `r"${piece}"` : quoted(piece);
   const pieces: string[] = [];
   let rest = value;
   while (rest !== "") {

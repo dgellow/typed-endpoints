@@ -58,6 +58,14 @@
 //! event is written once its data fits the contract. When the handler
 //! fails, or yields an event that does not fit, the stream ends with
 //! the comment `: error`: a stream has no status once it has begun.
+//!
+//! # Headers
+//!
+//! An answer that declares headers has a struct for them, a member per
+//! header. A handler returns them with the body, as a [`WithHeaders`],
+//! or alone for an answer without a body. They are checked against the
+//! contract as a body is, and each is written as text; headers that do
+//! not fit are a 500.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -91,6 +99,17 @@ pub struct EchoRetrieveParams {
 pub struct EchoRetrieveResponse {
     pub path: String,
     pub segments: Vec<String>,
+}
+
+/// The 200 headers of `GET /api/echo/{+path}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct EchoRetrieveHeaders200 {
+    pub x_segments: i64,
+    pub x_share: f64,
+    pub x_nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_said: Option<String>,
 }
 
 /// The query of `GET /api/edges`.
@@ -210,6 +229,13 @@ pub struct NotesCreateBody {
     pub pinned: Option<bool>,
 }
 
+/// The 201 headers of `POST /api/notes`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NotesCreateHeaders201 {
+    /// In the format `starts_with`.
+    pub location: String,
+}
+
 /// The 409 body of `POST /api/notes`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "error", rename = "conflict")]
@@ -248,6 +274,13 @@ pub struct NotFound {
 
 /// The same type as [`NotesDeleteParams`].
 pub type NotesRetrieveParams = NotesDeleteParams;
+
+/// The 200 headers of `GET /api/notes/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NotesRetrieveHeaders200 {
+    /// Matches `^"[!#-~]*"$`.
+    pub etag: String,
+}
 
 /// The same type as [`NotesDeleteParams`].
 pub type NotesUpdateParams = NotesDeleteParams;
@@ -688,6 +721,28 @@ impl streams::Declared for TicksListEvent {
     }
 }
 
+/// A body and the headers that come with it: an answer that declares
+/// headers. A header that is an Option is left out when it is None.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WithHeaders<T, H> {
+    /// The body.
+    pub body: T,
+    /// The headers, a member each.
+    pub headers: H,
+}
+
+/// The success of `GET /api/echo/{+path}`: its response, and the headers it is
+/// answered with.
+pub type EchoRetrieveReply = WithHeaders<EchoRetrieveResponse, EchoRetrieveHeaders200>;
+
+/// The success of `POST /api/notes`: its response, and the headers it is
+/// answered with.
+pub type NotesCreateReply = WithHeaders<Note, NotesCreateHeaders201>;
+
+/// The success of `GET /api/notes/{id}`: its response, and the headers it is
+/// answered with.
+pub type NotesRetrieveReply = WithHeaders<Note, NotesRetrieveHeaders200>;
+
 // -----------------------------------------------------------------------------
 // Handlers
 // -----------------------------------------------------------------------------
@@ -950,12 +1005,13 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for NotesLikesCr
 /// other failure is an [`InternalError`], which every error converts into.
 /// An operation that declares successes besides its response returns
 /// its success type instead, with a variant per status in the same way.
+/// An answer that declares headers is returned with them.
 pub trait Handlers: Send + Sync + 'static {
     /// `GET /api/echo/{+path}`
     fn echo_retrieve(
         &self,
         params: EchoRetrieveParams,
-    ) -> impl Future<Output = Result<EchoRetrieveResponse, InternalError>> + Send;
+    ) -> impl Future<Output = Result<EchoRetrieveReply, InternalError>> + Send;
 
     /// `GET /api/edges`
     fn edges_list(
@@ -979,7 +1035,7 @@ pub trait Handlers: Send + Sync + 'static {
     fn notes_create(
         &self,
         body: NotesCreateBody,
-    ) -> impl Future<Output = Result<Note, NotesCreateError>> + Send;
+    ) -> impl Future<Output = Result<NotesCreateReply, NotesCreateError>> + Send;
 
     /// `DELETE /api/notes/{id}`
     fn notes_delete(
@@ -992,7 +1048,7 @@ pub trait Handlers: Send + Sync + 'static {
     fn notes_retrieve(
         &self,
         params: NotesRetrieveParams,
-    ) -> impl Future<Output = Result<Note, NotesRetrieveError>> + Send;
+    ) -> impl Future<Output = Result<NotesRetrieveReply, NotesRetrieveError>> + Send;
 
     /// `PUT /api/notes/{id}`
     fn notes_update(
@@ -1083,7 +1139,11 @@ async fn echo_retrieve<H: Handlers>(
     let operation = &contract::ECHO_RETRIEVE;
     let params = operation.params(path)?;
     Ok(match handlers.echo_retrieve(params).await {
-        Ok(response) => operation.respond(StatusCode::OK, &response),
+        Ok(reply) => operation.headed(
+            operation.respond(StatusCode::OK, &reply.body),
+            &contract::ECHO_RETRIEVE_HEADERS200,
+            &reply.headers,
+        ),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1133,7 +1193,11 @@ async fn notes_create<H: Handlers>(
     let operation = &contract::NOTES_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.notes_create(body).await {
-        Ok(response) => operation.respond(StatusCode::CREATED, &response),
+        Ok(reply) => operation.headed(
+            operation.respond(StatusCode::CREATED, &reply.body),
+            &contract::NOTES_CREATE_HEADERS201,
+            &reply.headers,
+        ),
         Err(error) => error.respond(operation),
     })
 }
@@ -1160,7 +1224,11 @@ async fn notes_retrieve<H: Handlers>(
     let operation = &contract::NOTES_RETRIEVE;
     let params = operation.params(path)?;
     Ok(match handlers.notes_retrieve(params).await {
-        Ok(response) => operation.respond(StatusCode::OK, &response),
+        Ok(reply) => operation.headed(
+            operation.respond(StatusCode::OK, &reply.body),
+            &contract::NOTES_RETRIEVE_HEADERS200,
+            &reply.headers,
+        ),
         Err(error) => error.respond(operation),
     })
 }
@@ -1379,6 +1447,24 @@ mod contract {
         ..Schema::ANY
     };
 
+    pub(super) static ECHO_RETRIEVE_HEADERS200: Schema = Schema {
+        types: &[Type::Object],
+        properties: Some(&[
+            ("x-segments", Schema {
+                types: &[Type::Integer],
+                minimum: Some(-9_007_199_254_740_991.0),
+                maximum: Some(9_007_199_254_740_991.0),
+                ..Schema::ANY
+            }),
+            ("x-share", Schema { types: &[Type::Number], ..Schema::ANY }),
+            ("x-nested", Schema { types: &[Type::Boolean], ..Schema::ANY }),
+            ("x-said", Schema { types: &[Type::String], ..Schema::ANY }),
+        ]),
+        required: &["x-segments", "x-share", "x-nested"],
+        additional: Additional::Refused,
+        ..Schema::ANY
+    };
+
     pub(super) static EDGES_LIST_QUERY: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
@@ -1588,6 +1674,21 @@ mod contract {
         ..Schema::ANY
     };
 
+    pub(super) static NOTES_CREATE_HEADERS201: Schema = Schema {
+        types: &[Type::Object],
+        properties: Some(&[
+            ("location", Schema {
+                types: &[Type::String],
+                pattern: Some(&PATTERN_7),
+                format: Some("starts_with"),
+                ..Schema::ANY
+            }),
+        ]),
+        required: &["location"],
+        additional: Additional::Refused,
+        ..Schema::ANY
+    };
+
     pub(super) static NOTES_CREATE_ERROR409: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
@@ -1648,6 +1749,16 @@ mod contract {
             ("id", Schema { types: &[Type::String], ..Schema::ANY }),
         ]),
         required: &["error", "id"],
+        additional: Additional::Refused,
+        ..Schema::ANY
+    };
+
+    pub(super) static NOTES_RETRIEVE_HEADERS200: Schema = Schema {
+        types: &[Type::Object],
+        properties: Some(&[
+            ("etag", Schema { types: &[Type::String], pattern: Some(&PATTERN_8), ..Schema::ANY }),
+        ]),
+        required: &["etag"],
         additional: Additional::Refused,
         ..Schema::ANY
     };
@@ -2140,7 +2251,7 @@ mod contract {
     };
 
     /// Every pattern of the contract: compiled when the router is built.
-    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6];
+    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6, &PATTERN_7, &PATTERN_8];
 
     static PATTERN_1: Pattern = Pattern::new(r"^\d+$");
 
@@ -2153,6 +2264,10 @@ mod contract {
     static PATTERN_5: Pattern = Pattern::new("^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$");
 
     static PATTERN_6: Pattern = Pattern::new(r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$");
+
+    static PATTERN_7: Pattern = Pattern::new(r"^\/api\/notes\/.*");
+
+    static PATTERN_8: Pattern = Pattern::new(r#"^"[!#-~]*"$"#);
 }
 
 /// Checks requests and responses against the contract. The module's API is
@@ -2169,7 +2284,7 @@ mod runtime {
 
     use axum::body::Bytes;
     use axum::extract::rejection::{BytesRejection, PathRejection};
-    use axum::http::{HeaderMap, StatusCode};
+    use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
     use axum::middleware::Next;
     use axum::response::{IntoResponse, Response};
     use serde::de::DeserializeOwned;
@@ -2449,7 +2564,21 @@ mod runtime {
 
     /// A number as JavaScript writes it: an integer has no fraction.
     fn js_number(number: f64) -> String {
-        whole(number).map_or_else(|| number.to_string(), |integer| integer.to_string())
+        if let Some(integer) = whole(number) {
+            return integer.to_string();
+        }
+        let magnitude = number.abs();
+        if !(1e-6..1e21).contains(&magnitude) {
+            // JavaScript writes an exponent there, with its sign: 1e-7, 1e+21.
+            let text = format!("{number:e}");
+            return match text.split_once('e') {
+                Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+                    format!("{mantissa}e+{exponent}")
+                }
+                _ => text,
+            };
+        }
+        number.to_string()
     }
 
     /// A JavaScript pattern as one this engine reads the same way.
@@ -3142,8 +3271,15 @@ mod runtime {
         (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
     }
 
+    /// Marks the 500 this module answers with: an answer that is one is not
+    /// given the headers a handler declared for its own answer.
+    #[derive(Debug, Clone, Copy)]
+    struct Failed;
+
     fn internal_error() -> Response {
-        error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        let mut response = error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        response.extensions_mut().insert(Failed);
+        response
     }
 
     /// The answer to a request that does not reach its handler. In a box:
@@ -3396,6 +3532,91 @@ mod runtime {
             // Written from the value itself: its members in the order of
             // the type.
             (status, axum::Json(value)).into_response()
+        }
+
+        /// An answer with the headers a handler gave for it, checked against
+        /// the schema the operation declares for them and each written as
+        /// text. Headers the schema rejects are a 500 and are logged, never
+        /// sent; so is an answer whose body its schema rejects, which has
+        /// none of them.
+        pub(super) fn headed<H: Serialize>(
+            &self,
+            mut answer: Response,
+            schema: &'static Schema,
+            headers: &H,
+        ) -> Response {
+            if answer.extensions().get::<Failed>().is_some() {
+                return answer;
+            }
+            let Some(written) = self.written_headers(answer.status(), schema, headers) else {
+                return internal_error();
+            };
+            for (name, value) in written {
+                // The answer's own headers stay: a body is JSON, whatever a
+                // header says.
+                answer.headers_mut().entry(name).or_insert(value);
+            }
+            answer
+        }
+
+        /// Headers a handler gave, as they are sent; nothing, and the reason
+        /// logged, if they do not fit their schema or cannot be sent.
+        fn written_headers<H: Serialize>(
+            &self,
+            status: StatusCode,
+            schema: &'static Schema,
+            headers: &H,
+        ) -> Option<Vec<(HeaderName, HeaderValue)>> {
+            let operation = self.name;
+            let json = match serde_json::to_value(headers) {
+                Ok(json) => json,
+                Err(error) => {
+                    tracing::error!(operation, %error, "the returned headers cannot be written as JSON");
+                    return None;
+                }
+            };
+            if let Some(issues) = rejected(schema, &json) {
+                tracing::error!(operation, %status, issues, "the returned headers do not match their schema");
+                return None;
+            }
+            let Value::Object(members) = json else {
+                tracing::error!(operation, %status, "the returned headers are not an object");
+                return None;
+            };
+            let mut written = Vec::with_capacity(members.len());
+            for (name, value) in members {
+                // As the TypeScript handlers write a value: as text.
+                let text = match value {
+                    Value::String(text) => text,
+                    Value::Number(number) => match number.as_f64() {
+                        Some(amount) if number.is_f64() => js_number(amount),
+                        _ => number.to_string(),
+                    },
+                    Value::Bool(flag) => flag.to_string(),
+                    Value::Null | Value::Array(_) | Value::Object(_) => {
+                        tracing::error!(operation, %status, header = name, "a returned header is not a string, a number or a boolean");
+                        return None;
+                    }
+                };
+                // Visible ASCII, with tab and space between, as the
+                // TypeScript handlers send (RFC 9110, 5.5: no leading or
+                // trailing whitespace, and the bytes 0x80 to 0xFF are opaque
+                // data a client cannot read as text). HeaderValue::from_str
+                // takes those bytes, and UTF-8 with them.
+                let ascii = text.chars().all(|c| c == '\t' || (' '..='~').contains(&c))
+                    && !text.starts_with([' ', '\t'])
+                    && !text.ends_with([' ', '\t']);
+                let (true, Ok(header), Ok(value)) = (
+                    ascii,
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(&text),
+                ) else {
+                    tracing::error!(operation, %status, header = name, "a returned header cannot be sent");
+                    return None;
+                };
+                written.push((header, value));
+            }
+            Some(written)
         }
     }
 

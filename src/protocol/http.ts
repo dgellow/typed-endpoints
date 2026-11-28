@@ -190,9 +190,14 @@ export function createHttpExecutor<
       const response = await fetchFn(url, requestInit);
 
       // A step whose response is an outcome gets the status with the
-      // body, and its declared error statuses as responses.
+      // body, and its declared error statuses as responses; an answer
+      // that declares headers, with the headers.
       const outcome = step.outcome;
       const { status } = response;
+      const headersOf = (answered: number) =>
+        outcome?.headers?.includes(answered)
+          ? { headers: Object.fromEntries(response.headers) }
+          : {};
 
       if (!response.ok) {
         const text = await response.text();
@@ -203,13 +208,13 @@ export function createHttpExecutor<
           } catch {
             // Not JSON: the text is the body.
           }
-          return { ok: false, status, body };
+          return { ok: false, status, body, ...headersOf(status) };
         }
         throw new HttpError(status, response.statusText, text);
       }
 
       const wrap = (body: unknown) =>
-        outcome ? { ok: true, status, body } : body;
+        outcome ? { ok: true, status, body, ...headersOf(status) } : body;
 
       // Parse response
       const contentType = response.headers.get("content-type") ?? "";

@@ -124,6 +124,42 @@ const WATCH: ContractOperation = {
   events: { changed: NOTE },
 };
 
+// Headers: on the success of the response, required; on a declared error,
+// none of them required; on every kind of answer, and on a 204.
+const LOCATION = {
+  type: "object",
+  properties: { location: { type: "string", pattern: "^/notes/" } },
+  required: ["location"],
+};
+const RETRY = {
+  type: "object",
+  properties: {
+    "retry-after": { type: "integer", minimum: 0 },
+    "x-reason": { type: "string" },
+  },
+};
+const LOCATED: ContractOperation = {
+  ...CREATE,
+  status: 201,
+  headers: { 201: LOCATION },
+};
+const RETRIED: ContractOperation = { ...READ, headers: { 404: RETRY } };
+const TOUCH: ContractOperation = {
+  operationId: "notesTouch",
+  method: "POST",
+  path: "/notes/{id}/touch",
+  pathParams: [{ name: "id", catchAll: false }],
+  headers: { 204: LOCATION },
+};
+const HEADED: ContractOperation = {
+  ...PUT,
+  headers: {
+    200: { type: "object", properties: { etag: { type: "string" } } },
+    201: LOCATION,
+    404: RETRY,
+  },
+};
+
 function contract(...operations: ContractOperation[]): Contract {
   return { version: 1, operations };
 }
@@ -140,6 +176,9 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
   paginated: contract(PAGES),
   successes_only: contract({ ...PUT, errors: undefined }),
   successes_and_errors: contract(PUT),
+  headers_on_success: contract(LOCATED),
+  headers_on_error: contract(RETRIED),
+  headers_on_every_answer: contract(HEADED, TOUCH, LIST),
   every_kind: contract(
     LIST,
     SEARCH,

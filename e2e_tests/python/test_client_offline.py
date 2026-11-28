@@ -12,11 +12,17 @@ import httpx
 import client_generated as api
 
 
-def client(status: int, body: bytes, kind: str = "application/json") -> api.Client:
+def client(
+    status: int,
+    body: bytes,
+    kind: str = "application/json",
+    headers: dict[str, str] | None = None,
+) -> api.Client:
     """Make a client whose every request gets the same answer."""
 
     def answer(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(status, content=body, headers={"content-type": kind})
+        sent = {"content-type": kind, **(headers or {})}
+        return httpx.Response(status, content=body, headers=sent)
 
     return api.Client(
         "http://api", http=httpx.Client(transport=httpx.MockTransport(answer))
@@ -46,6 +52,23 @@ class Answers(unittest.TestCase):
         # An `ApiError`, so one `except` covers every answer that is not
         # the response.
         self.assertIsInstance(raised.exception, api.ApiError)
+
+    def test_headers_that_are_not_the_declared_ones_are_a_response_error(self) -> None:
+        note = b'{"id": "n1", "likes": 0, "title": "t", "tags": []}'
+        # A header's name is in any case on the wire.
+        tagged = client(200, note, headers={"ETag": '"7"'})
+        result = tagged.notes_retrieve_result("n1")
+        assert isinstance(result, api.Reply)
+        self.assertEqual(result.headers.etag, '"7"')
+
+        # Left out, or not quoted.
+        for headers in ({}, {"etag": "7"}):
+            wrong = client(200, note, headers=headers)
+            with self.assertRaises(api.ResponseError) as raised:
+                wrong.notes_retrieve_result("n1")
+            self.assertEqual(raised.exception.status, 200)
+            # A plain call does not read them.
+            self.assertEqual(wrong.notes_retrieve("n1").id, "n1")
 
     def test_a_member_the_client_does_not_know_is_ignored(self) -> None:
         # A server that is ahead of the client: the response has a member

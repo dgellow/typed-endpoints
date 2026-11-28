@@ -40,6 +40,28 @@ export function zodType(schema: unknown): string | undefined {
 }
 
 /**
+ * The keys of an object schema, in their order; `undefined` for a schema
+ * that is not an object.
+ */
+export function objectKeys(schema: unknown): string[] | undefined {
+  return objectFields(schema)?.map(([key]) => key);
+}
+
+/**
+ * The fields of an object schema, each with its schema, in their order;
+ * `undefined` for a schema that is not an object.
+ */
+export function objectFields(
+  schema: unknown,
+): [string, unknown][] | undefined {
+  if (zodType(schema) !== "object") return undefined;
+  const shape = zodDef(schema).shape;
+  return typeof shape === "object" && shape !== null
+    ? Object.entries(shape)
+    : [];
+}
+
+/**
  * The definitions of the checks on a schema (`min_length`, `greater_than`,
  * `string_format`, ...), in the order they were added. A format schema such
  * as `z.email()` is its own check and comes first.

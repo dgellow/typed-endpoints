@@ -1,17 +1,30 @@
 import { z } from "zod";
-import { fail, ok } from "@/core/handlers.ts";
+import { fail, ok, withHeaders } from "@/core/handlers.ts";
 import { createApiHandlers, endpoint } from "@/integrations/fetch.ts";
-import { Note, NoteBody, notes, NotFound } from "../../../model.ts";
+import {
+  ETag,
+  etagOf,
+  Note,
+  NoteBody,
+  notes,
+  NotFound,
+  save,
+} from "../../../model.ts";
 
 const Params = z.object({ id: z.string() });
 
 export const handler = createApiHandlers({
+  // The note, and its ETag, which changes when the note does.
   GET: endpoint({
     params: Params,
     response: Note,
+    responseHeaders: ETag,
     responses: { 404: NotFound },
-    handler: (_request, { params }) =>
-      notes.get(params.id) ?? fail(404, { error: "not_found", id: params.id }),
+    handler: (_request, { params }) => {
+      const note = notes.get(params.id);
+      if (!note) return fail(404, { error: "not_found", id: params.id });
+      return withHeaders(note, { etag: etagOf(params.id) });
+    },
   }),
   // Replaces what the body speaks about; keeps `likes`: 200. Creates the
   // note if there is none: 201.
@@ -23,7 +36,7 @@ export const handler = createApiHandlers({
     handler: (_request, { params, body }) => {
       const current = notes.get(params.id);
       const note = { id: params.id, likes: current?.likes ?? 0, ...body };
-      notes.set(params.id, note);
+      save(note);
       return current ? note : ok(201, note);
     },
   }),
