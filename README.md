@@ -608,14 +608,18 @@ made with `outcome: true` has a variant per declared success.
 An answer can declare its headers: `responseHeaders` for the success of
 `response`, and `{ schema, headers }` for an entry of `responses`. A header
 schema is an object of lower-case names (`createApiHandlers()` refuses another).
-The handler gives them with the answer, and they are checked as a body is: a
-required header is a compile error when it is missing, an undeclared one is one
-too, and both are parsed before they are sent. A string is sent as it is, a
-number or a boolean as JavaScript writes it. Headers the schema rejects are a
-500 and are logged, and so are a value of another kind and text a header cannot
-carry: a header value is visible ASCII, with tab and space between (RFC 9110,
-5.5). A value that needs other characters is encoded by the handler, a URI by
-percent encoding, a parameter by RFC 8187.
+Wrappers (`.readonly()`, `.optional()`, `.default()`) and pipes are looked
+through to the object the headers are once parsed, whose names are the ones
+sent; a `.transform()` says what it sends once it is piped into an object
+(`.transform(...).pipe(z.object({ etag: z.string() }))`). The handler gives them
+with the answer, and they are checked as a body is: a required header is a
+compile error when it is missing, an undeclared one is one too, and both are
+parsed before they are sent. A string is sent as it is, a number or a boolean as
+JavaScript writes it. Headers the schema rejects are a 500 and are logged, and
+so are a value of another kind and text a header cannot carry: a header value is
+visible ASCII, with tab and space between (RFC 9110, 5.5). A value that needs
+other characters is encoded by the handler, a URI by percent encoding, a
+parameter by RFC 8187.
 
 ```typescript
 import { endpoint, fail, withHeaders } from "@dgellow/typed-endpoints/fresh";

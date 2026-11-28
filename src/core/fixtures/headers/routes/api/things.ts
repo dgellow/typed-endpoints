@@ -13,9 +13,20 @@ export const handler = createApiHandlers({
     responses: {
       503: {
         schema: z.object({ error: z.string() }),
-        headers: z.object({ "retry-after": z.string().optional() }),
+        // Wrapped: the headers are the object inside.
+        headers: z.object({ "retry-after": z.string().optional() }).readonly(),
       },
     },
     handler: () => withHeaders({ id: "1" }, { location: "/api/things/1" }),
+  }),
+  // Headers given in one shape and sent in another: the ones sent are the
+  // output of the pipe.
+  GET: endpoint({
+    public: true,
+    response: z.object({ count: z.number() }),
+    responseHeaders: z.object({ count: z.number().int() })
+      .transform(({ count }) => ({ "x-count": count }))
+      .pipe(z.object({ "x-count": z.number() })),
+    handler: () => withHeaders({ count: 2 }, { count: 2 }),
   }),
 });

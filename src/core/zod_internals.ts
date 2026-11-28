@@ -49,13 +49,17 @@ export function objectKeys(schema: unknown): string[] | undefined {
 
 /**
  * The fields of an object schema, each with its schema, in their order;
- * `undefined` for a schema that is not an object.
+ * `undefined` for a schema that is not an object. Wrappers, pipes and lazy
+ * getters are looked through (`unwrapSchema()`), to the side `side` names:
+ * by default the output, the object a value is once it is parsed.
  */
 export function objectFields(
   schema: unknown,
+  side: "input" | "output" = "output",
 ): [string, unknown][] | undefined {
-  if (zodType(schema) !== "object") return undefined;
-  const shape = zodDef(schema).shape;
+  const object = unwrapSchema(schema, side);
+  if (zodType(object) !== "object") return undefined;
+  const shape = zodDef(object).shape;
   return typeof shape === "object" && shape !== null
     ? Object.entries(shape)
     : [];
