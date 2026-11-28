@@ -821,3 +821,69 @@ Deno.test("ok(): the status and the body are checked at compile time", () => {
     });
   }
 });
+
+// =============================================================================
+// noImplicitReturns: a handler without a response may fall off its end
+// =============================================================================
+
+Deno.test("noImplicitReturns: a handler without a response needs no return after an answer", async () => {
+  // deno.json compiles every check with `noImplicitReturns`: these compile
+  // without `return;` on the path that answers nothing.
+  let found = true;
+  const { DELETE, POST } = createApiHandlers({
+    DELETE: endpoint({
+      status: 204,
+      responses: { 404: NotFound },
+      handler: () => {
+        if (!found) return fail(404, { error: "not_found", id: "1" });
+      },
+    }),
+    POST: endpoint({
+      responses: { 200: Team, 404: NotFound },
+      handler: async () => {
+        await Promise.resolve();
+        if (!found) return fail(404, { error: "not_found", id: "1" });
+        if (found) return ok(200, { id: "t", title: "Core" });
+      },
+    }),
+  });
+  const request = (method: string) => new Request("http://x/t", { method });
+  assertEquals((await DELETE(request("DELETE"))).status, 204);
+  assertEquals((await POST(request("POST"))).status, 200);
+  found = false;
+  assertEquals((await DELETE(request("DELETE"))).status, 404);
+});
+
+Deno.test("noImplicitReturns: the answers of such a handler are still checked", () => {
+  const never = false as boolean;
+  if (never) {
+    endpoint({ handler: () => {} });
+    endpoint({ handler: async () => {} });
+    // An answer the endpoint does not declare: the call misses the argument
+    // `answerTheEndpointDoesNotDeclare`, which hovering it shows.
+    // @ts-expect-error 500 is not a status the endpoint declares
+    endpoint({
+      responses: { 404: NotFound },
+      handler: () => {
+        if (never) return fail(500, { error: "boom" });
+      },
+    });
+    // @ts-expect-error the body declared for 404 has `error: "not_found"`
+    endpoint({
+      responses: { 404: NotFound },
+      handler: async () => {
+        await Promise.resolve();
+        if (never) return fail(404, { error: "gone", id: "1" });
+      },
+    });
+    // @ts-expect-error 201 is not a success the endpoint declares
+    endpoint({
+      responses: { 200: Team },
+      handler: () => {
+        if (never) return ok(201, { id: "t", title: "Core" });
+      },
+    });
+    // @ts-expect-error without a response, a value is not an answer
+    endpoint({ handler: () => ({ id: "1" }) });
+  }
+});

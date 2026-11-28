@@ -142,6 +142,10 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   that a caller under `exactOptionalPropertyTypes` can forward a value it may
   not have. `deno.json` turns that option on for every check;
   `src/exact_optional_test.ts` scans the published sources for the rule
+- `deno.json` also sets `noImplicitReturns`. `ok()` and `fail()` return
+  `Answer<…>` (`& void`) so that a handler may fall off its end after one; an
+  endpoint without `response` then checks its answers through the rest parameter
+  of `endpoint()` (`CheckAnswers`), since `void` would admit any
 - Step types use `__kind` discriminant for tagged unions
 - Type parameters preserve literal types (use `const` generic modifier)
 - `// deno-lint-ignore no-explicit-any` where variance compatibility requires it

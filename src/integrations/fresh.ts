@@ -20,6 +20,7 @@ import type { z } from "zod";
 import type { ResponsesDef, SseEventDef } from "../core/types.ts";
 import {
   buildHandlers,
+  type CheckAnswers,
   defineIntegration,
   type HandlerMethodDef,
   type Handlers,
@@ -80,15 +81,23 @@ export function endpoint<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TResponseSchema extends z.ZodType | undefined = undefined,
   const TResponses extends ResponsesDef | undefined = undefined,
+  THandler = unknown,
 >(
-  def: FreshApiMethodDef<
-    TState,
-    TBodySchema,
-    TQuerySchema,
-    TParamsSchema,
+  def:
+    & FreshApiMethodDef<
+      TState,
+      TBodySchema,
+      TQuerySchema,
+      TParamsSchema,
+      TResponseSchema,
+      TResponses
+    >
+    & { readonly handler: THandler },
+  ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+    THandler,
     TResponseSchema,
     TResponses
-  >,
+  >
 ): FreshApiMethodDef<
   TState,
   TBodySchema,
@@ -96,7 +105,8 @@ export function endpoint<
   TParamsSchema,
   TResponseSchema,
   TResponses
-> {
+>;
+export function endpoint(def: unknown): unknown {
   return def;
 }
 

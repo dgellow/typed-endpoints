@@ -136,6 +136,13 @@ POST: endpoint({
 }),
 ```
 
+A handler may fall off its end after it returned `fail()` or `ok()` on another
+path, also under `noImplicitReturns`: those two are typed so that TypeScript
+does not ask for a `return;` (TS7030). An endpoint without `response` checks
+them on the call to `endpoint()`: an answer it does not declare is reported as
+the missing argument `answerTheEndpointDoesNotDeclare`, which hovering the call
+shows.
+
 This holds for every integration below.
 
 ### Bun
