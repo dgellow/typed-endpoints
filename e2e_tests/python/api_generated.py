@@ -1092,6 +1092,7 @@ def _add_notes_likes_create(router: APIRouter, handlers: Handlers) -> None:
         "/api/notes/{id}/likes",
         operation_id="notesLikesCreate",
         response_model=None,
+        status_code=204,
         responses={400: {"model": InvalidRequest}, 404: {"model": NotFound}},
         openapi_extra=_described(params=_NOTES_LIKES_CREATE_PARAMS),
     )

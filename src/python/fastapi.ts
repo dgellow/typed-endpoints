@@ -856,9 +856,11 @@ function route(item: Rendered): string[] {
     JSON.stringify(fastApiPath(operation.path)),
     `operation_id=${JSON.stringify(operation.operationId)}`,
     item.stream ? "response_class=_EventStream" : "response_model=None",
-    ...(operation.status !== undefined && !item.stream
-      ? [`status_code=${operation.status}`]
-      : []),
+    // The status of a success, as FastAPI describes it: the one the
+    // operation sets, or 204 for an operation without a response.
+    ...(item.stream || operation.status === undefined && item.response
+      ? []
+      : [`status_code=${operation.status ?? 204}`]),
     ...(operation.summary
       ? [`summary=${JSON.stringify(operation.summary)}`]
       : []),
