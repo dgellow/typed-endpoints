@@ -23,49 +23,49 @@ export interface RouteSource {
   /** URL path in file-route notation, e.g. `/api/users/[id]`. */
   readonly apiPath: string;
   /** HTTP method, when the file name states it (Nitro). */
-  readonly method?: string;
+  readonly method?: string | undefined;
 }
 
 /** One HTTP method of a route, with its schemas rendered as type text. */
 export interface ExtractedMethod {
   /** Request body, input side, as JSON carries it. */
-  readonly body?: string;
+  readonly body?: string | undefined;
   /** Query parameters, input side. */
-  readonly query?: string;
+  readonly query?: string | undefined;
   /** Path parameters, input side. */
-  readonly params?: string;
+  readonly params?: string | undefined;
   /** Response body, output side, as JSON carries it. */
-  readonly response?: string;
+  readonly response?: string | undefined;
   /**
    * The response body with its request-dependent places written as
    * `Dependent<...>`. Present only when the response has such places.
    */
-  readonly dependentResponse?: string;
+  readonly dependentResponse?: string | undefined;
   /** SSE events by name, output side, as JSON carries them. */
-  readonly events?: Readonly<Record<string, string>>;
+  readonly events?: Readonly<Record<string, string>> | undefined;
   /**
    * Bodies of the error responses the method declares (`responses` with a
    * status of 400 or above), by status, output side, as JSON carries them.
    */
-  readonly errors?: Readonly<Record<string, string>>;
+  readonly errors?: Readonly<Record<string, string>> | undefined;
   /** Pagination metadata set by the pagination helpers. */
   readonly pagination?: unknown;
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /**
    * The same parts as JSON Schema, for generators that do not write
    * TypeScript. Present when the extraction was asked for it.
    */
-  readonly schemas?: MethodSchemas;
+  readonly schemas?: MethodSchemas | undefined;
   /** One-line summary of the operation. */
-  readonly summary?: string;
+  readonly summary?: string | undefined;
   /** Description of the operation. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Tags of the operation. */
-  readonly tags?: readonly string[];
+  readonly tags?: readonly string[] | undefined;
   /** For an event stream: milliseconds of silence before a keep-alive. */
-  readonly keepAlive?: number;
+  readonly keepAlive?: number | undefined;
   /** The status of a success, when the endpoint sets one. */
-  readonly status?: number;
+  readonly status?: number | undefined;
 }
 
 /** A JSON Schema document (draft 2020-12). */
@@ -79,20 +79,20 @@ export type JsonSchema = Readonly<Record<string, unknown>>;
  * which accepts anything.
  */
 export interface MethodSchemas {
-  readonly body?: JsonSchema;
-  readonly query?: JsonSchema;
-  readonly params?: JsonSchema;
-  readonly response?: JsonSchema;
+  readonly body?: JsonSchema | undefined;
+  readonly query?: JsonSchema | undefined;
+  readonly params?: JsonSchema | undefined;
+  readonly response?: JsonSchema | undefined;
   /** Declared error bodies, by status. */
-  readonly errors?: Readonly<Record<string, JsonSchema>>;
+  readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** SSE events, by name. */
-  readonly events?: Readonly<Record<string, JsonSchema>>;
+  readonly events?: Readonly<Record<string, JsonSchema>> | undefined;
 }
 
 /** Options of `extractRoutes()`. */
 export interface ExtractOptions {
   /** Also describe every schema as JSON Schema (`ExtractedMethod.schemas`). */
-  readonly jsonSchema?: boolean;
+  readonly jsonSchema?: boolean | undefined;
 }
 
 export interface ExtractedRoute {
@@ -117,22 +117,24 @@ export interface Extraction {
 }
 
 interface MethodDefLike {
-  readonly body?: ZodType;
-  readonly query?: ZodType;
-  readonly params?: ZodType;
-  readonly response?: ZodType;
-  readonly events?: Record<string, ZodType>;
-  readonly responses?: Record<
-    string,
-    ZodType | { readonly schema: ZodType; readonly name?: string }
-  >;
+  readonly body?: ZodType | undefined;
+  readonly query?: ZodType | undefined;
+  readonly params?: ZodType | undefined;
+  readonly response?: ZodType | undefined;
+  readonly events?: Record<string, ZodType> | undefined;
+  readonly responses?:
+    | Record<
+      string,
+      ZodType | { readonly schema: ZodType; readonly name?: string | undefined }
+    >
+    | undefined;
   readonly __pagination?: unknown;
-  readonly operationId?: string;
-  readonly summary?: string;
-  readonly description?: string;
-  readonly tags?: readonly string[];
-  readonly keepAlive?: number;
-  readonly status?: number;
+  readonly operationId?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly description?: string | undefined;
+  readonly tags?: readonly string[] | undefined;
+  readonly keepAlive?: number | undefined;
+  readonly status?: number | undefined;
 }
 
 /**
@@ -143,11 +145,13 @@ interface MethodDefLike {
 function jsonSchemaOf(schema: ZodType, io: "input" | "output"): JsonSchema {
   const standard = (schema as unknown as {
     "~standard"?: {
-      jsonSchema?: Record<
-        "input" | "output",
-        (options: Record<string, unknown>) => JsonSchema
-      >;
-    };
+      jsonSchema?:
+        | Record<
+          "input" | "output",
+          (options: Record<string, unknown>) => JsonSchema
+        >
+        | undefined;
+    } | undefined;
   })["~standard"]?.jsonSchema;
   if (!standard) {
     throw new Error(

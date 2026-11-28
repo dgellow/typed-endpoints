@@ -85,7 +85,8 @@ Deno.test("createClient.retrieve makes GET request with id", async () => {
 
 Deno.test("createClient.create makes POST request with body", async () => {
   const mockUser = { id: "456", name: "Charlie" };
-  const requests: { url: string; method: string; body?: string }[] = [];
+  const requests: { url: string; method: string; body?: string | undefined }[] =
+    [];
 
   const mockFetch = createMockFetch(async (url, init) => {
     const body = init?.body ? await new Response(init.body).text() : undefined;
@@ -367,7 +368,9 @@ Deno.test("createClient.subscribe parses event IDs", async () => {
     fetch: mockFetch,
   });
 
-  const events: Array<{ event: string; data: unknown; id?: string }> = [];
+  const events: Array<
+    { event: string; data: unknown; id?: string | undefined }
+  > = [];
   for await (const event of client.stream.subscribe()) {
     events.push({
       event: event.event as string,
@@ -847,7 +850,11 @@ Deno.test("createClient.update sends PUT with id and body", async () => {
       update: { body: { name: string }; response: { id: string } };
     };
   };
-  const requests: { url: string; method?: string; body?: string }[] = [];
+  const requests: {
+    url: string;
+    method?: string | undefined;
+    body?: string | undefined;
+  }[] = [];
   const client = createClient<Api>({
     baseUrl: "http://localhost:3000",
     fetch: createMockFetch((url, init) => {

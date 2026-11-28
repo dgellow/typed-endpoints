@@ -21,7 +21,7 @@ export interface RawSseEvent {
   /** Data lines joined with LF. */
   readonly data: string;
   /** Value of the `id` field of this event, if it has one. */
-  readonly id?: string;
+  readonly id?: string | undefined;
 }
 
 /** Incremental parser. Feed it decoded text, get complete events back. */

@@ -109,7 +109,7 @@ Deno.test("pagination: cursor style", async () => {
 
     const pages = await collect(client.users.list.pages());
     assertType<
-      Equal<typeof pages, { data: Item[]; nextCursor?: string }[]>
+      Equal<typeof pages, { data: Item[]; nextCursor?: string | undefined }[]>
     >();
     assertEquals(pages.map((page) => page.data.length), [3, 3, 1]);
     assertEquals(pages.map((page) => page.nextCursor), ["3", "6", undefined]);

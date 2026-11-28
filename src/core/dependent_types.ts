@@ -57,14 +57,15 @@ export type Apply<F extends ResponseFamily, R> =
  * family's answer.
  */
 export type Dependent<F extends ResponseFamily, TFallback> = TFallback & {
-  readonly "~responseFamily"?: F;
+  readonly "~responseFamily"?: F | undefined;
 };
 
 /**
  * `T` with every `Dependent` place replaced by what its family gives for
  * request type `R`. Looks inside arrays and objects.
  */
-export type Resolve<T, R> = T extends { readonly "~responseFamily"?: infer F }
+export type Resolve<T, R> = T extends
+  { readonly "~responseFamily"?: (infer F) | undefined }
   ? [F] extends [ResponseFamily] ? Apply<F, R>
   : ResolveIn<T, R>
   : ResolveIn<T, R>;
@@ -78,7 +79,8 @@ export type ResolveIn<T, R> = T extends readonly (infer E)[] ? Resolve<E, R>[]
  * What the families in `T` require of request type `R`: the intersection
  * of their `requires`, `unknown` when none asks for anything.
  */
-export type Requires<T, R> = T extends { readonly "~responseFamily"?: infer F }
+export type Requires<T, R> = T extends
+  { readonly "~responseFamily"?: (infer F) | undefined }
   ? [F] extends [ResponseFamily] ? (F & { readonly request: R })["requires"]
   : RequiresIn<T, R>
   : RequiresIn<T, R>;
@@ -230,7 +232,7 @@ export interface DependentDescriptor {
   /** Schema of the value before the rule is applied. */
   readonly base: unknown;
   /** Expansion: schema of each relation, by name. */
-  readonly relations?: Readonly<Record<string, unknown>>;
+  readonly relations?: Readonly<Record<string, unknown>> | undefined;
 }
 
 /** The descriptor a schema carries, if it is a dependent place. */
@@ -238,5 +240,7 @@ export function dependentDescriptor(
   schema: unknown,
 ): DependentDescriptor | undefined {
   if (typeof schema !== "object" || schema === null) return undefined;
-  return (schema as { [DEPENDENT]?: DependentDescriptor })[DEPENDENT];
+  return (schema as { [DEPENDENT]?: DependentDescriptor | undefined })[
+    DEPENDENT
+  ];
 }

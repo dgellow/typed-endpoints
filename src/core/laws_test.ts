@@ -391,7 +391,13 @@ Deno.test("laws: a request the server refuses is reported, not compared", async 
 
 function patched() {
   const Patch = Body.partial();
-  let note = { id: "1", title: "First", tags: ["a"] as string[], likes: 3 };
+  // What a PATCH sends is merged in as it was parsed.
+  let note: Readonly<Record<string, unknown>> = {
+    id: "1",
+    title: "First",
+    tags: ["a"],
+    likes: 3,
+  };
   const handler = createApiHandlers({
     GET: endpoint({ handler: () => Response.json(note) }),
     PATCH: endpoint({

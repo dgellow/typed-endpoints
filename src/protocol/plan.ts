@@ -489,12 +489,12 @@ export function each<TItem, TPlan>(
 /** Options of `runPlan()`. */
 export interface RunPlanOptions {
   /** Name of the run, for error messages. Default: `"plan"`. */
-  readonly name?: string;
+  readonly name?: string | undefined;
   /**
    * A bound on the runs of one repetition, against a plan that never
    * stops. Default: 10000.
    */
-  readonly maxRepetitions?: number;
+  readonly maxRepetitions?: number | undefined;
 }
 
 interface Run {

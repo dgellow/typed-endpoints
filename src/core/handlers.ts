@@ -233,7 +233,7 @@ export interface BuildHandlersOptions {
    * Attach `__apiDef` as a non-enumerable property. For routers that
    * reject or iterate unknown keys of a route object. Default: false.
    */
-  readonly hiddenApiDef?: boolean;
+  readonly hiddenApiDef?: boolean | undefined;
 }
 
 function isFailure(value: unknown): value is Failure {
@@ -247,7 +247,7 @@ function isFailure(value: unknown): value is Failure {
 function respondWithFailure(
   method: string,
   request: Request,
-  def: { readonly responses?: ResponsesDef },
+  def: { readonly responses?: ResponsesDef | undefined },
   failure: Failure,
 ): Response {
   const where = `${method} ${new URL(request.url).pathname}`;
@@ -322,7 +322,7 @@ interface SseStreamOptions {
   /** Data schema of each event, by event name. */
   readonly events: SseEventDef;
   /** Milliseconds without an event after which a comment is sent. */
-  readonly keepAlive?: number;
+  readonly keepAlive?: number | undefined;
   /** Method and path, for the log. */
   readonly where: string;
 }
@@ -485,7 +485,10 @@ function isSseEndpoint(def: unknown): boolean {
 function respondWith(
   method: string,
   request: Request,
-  def: { readonly response?: z.ZodType; readonly status?: SuccessStatus },
+  def: {
+    readonly response?: z.ZodType | undefined;
+    readonly status?: SuccessStatus | undefined;
+  },
   value: unknown,
   validated: { readonly query: unknown },
 ): Response {

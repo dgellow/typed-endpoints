@@ -435,7 +435,11 @@ Deno.test("a request that fails validation is a 400 that names the part and each
   });
   const post = (body: string, query = "", headers?: HeadersInit) =>
     POST(
-      new Request(`http://x/users${query}`, { method: "POST", body, headers }),
+      new Request(`http://x/users${query}`, {
+        method: "POST",
+        body,
+        ...(headers && { headers }),
+      }),
     );
 
   const invalid = await post(JSON.stringify({ name: 1, age: 1.5 }));

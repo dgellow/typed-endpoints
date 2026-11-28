@@ -56,9 +56,9 @@ export interface StepConfig<
   /** Response schema. */
   readonly response: TResponse;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
 }
 
 /**
@@ -109,9 +109,9 @@ export interface DependentStepConfig<
   /** Response schema. */
   readonly response: TResponse;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
 }
 
 /** A step that another step can name as its dependency by reference. */
@@ -149,15 +149,17 @@ export interface DependentStepAfterConfig<
    * to be of that type (see `ProtocolSession.narrow()`), and refuses it at
    * runtime when the guard returns false.
    */
-  readonly when?: (prev: StepRefResponse<TDep>) => prev is TNarrow;
+  readonly when?:
+    | ((prev: StepRefResponse<TDep>) => prev is TNarrow)
+    | undefined;
   /** Request schema derived from the (narrowed) previous response. */
   readonly request: (prev: TNarrow) => TRequest;
   /** Response schema. */
   readonly response: TResponse;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
 }
 
 /**
@@ -275,9 +277,9 @@ export interface MappedStepConfig<
   /** Response schema. */
   readonly response: TResponse;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
 }
 
 /**
@@ -363,7 +365,7 @@ export function sequence<const TSteps extends readonly ProtocolNode[]>(
  */
 export function repeat<TStep extends ProtocolNode>(
   step: TStep,
-  options?: { min?: number; max?: number },
+  options?: { min?: number | undefined; max?: number | undefined },
 ): Repeat<TStep> {
   return {
     __kind: "repeat",
@@ -383,7 +385,7 @@ export function repeat<TStep extends ProtocolNode>(
  */
 export function repeat1<TStep extends ProtocolNode>(
   step: TStep,
-  options?: { max?: number },
+  options?: { max?: number | undefined },
 ): Repeat<TStep> {
   return {
     __kind: "repeat",
@@ -851,7 +853,7 @@ export interface ProtocolConfig<
    * Steps that end the protocol. `session.isTerminal()` reports whether
    * the last executed step is one of them; a session does not stop there.
    */
-  readonly terminal?: readonly (keyof TSteps)[];
+  readonly terminal?: readonly (keyof TSteps)[] | undefined;
   /**
    * The step that releases what a session holds. A session that is ended
    * before a terminal step (`await using`, `session.abandon()`) runs it
@@ -861,9 +863,9 @@ export interface ProtocolConfig<
    * fill in (`AbandonStep`): a mapped step whose required fields are all
    * forwarded, or a step without required fields.
    */
-  readonly onAbandon?: keyof TSteps;
+  readonly onAbandon?: keyof TSteps | undefined;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /**
@@ -898,7 +900,7 @@ export function protocol<
       & RevokesKnown<TSteps>
       & RenewsKnown<TSteps>
     >;
-    readonly onAbandon?: NoInfer<AbandonStep<TSteps>>;
+    readonly onAbandon?: NoInfer<AbandonStep<TSteps>> | undefined;
   },
 ): Protocol<TName, TSteps> {
   return {
@@ -927,9 +929,9 @@ export interface ProtocolLike {
   /** Name of the entry step. */
   readonly initial: string;
   /** Names of the steps that end the protocol. */
-  readonly terminal?: readonly string[];
+  readonly terminal?: readonly string[] | undefined;
   /** Name of the step a session runs when it is ended early. */
-  readonly onAbandon?: string;
+  readonly onAbandon?: string | undefined;
 }
 
 /** Why a session could not run this step by itself, if it could not. */
@@ -1114,7 +1116,8 @@ export function validateProtocol<T extends ProtocolLike>(proto: T): {
     }
 
     // Check revoked steps exist
-    const revokes = (step as { revokes?: readonly string[] }).revokes ?? [];
+    const revokes =
+      (step as { revokes?: readonly string[] | undefined }).revokes ?? [];
     for (const revoked of revokes) {
       if (!(revoked in proto.steps)) {
         errors.push(`Step "${name}" revokes "${revoked}" which doesn't exist`);
@@ -1122,7 +1125,7 @@ export function validateProtocol<T extends ProtocolLike>(proto: T): {
     }
 
     // Check the renewed step exists
-    const renews = (step as { renews?: Renewal }).renews;
+    const renews = (step as { renews?: Renewal | undefined }).renews;
     if (renews && !(renews.step in proto.steps)) {
       errors.push(`Step "${name}" renews "${renews.step}" which doesn't exist`);
     }

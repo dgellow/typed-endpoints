@@ -69,28 +69,28 @@ export interface XProtocolStep {
    */
   readonly kind: "step" | "dependent" | "mapped";
   /** `operationId` of the operation in the same document, when known. */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** The step whose response this one follows. */
-  readonly dependsOn?: string;
+  readonly dependsOn?: string | undefined;
   /**
    * Every step whose response this one reads, when there is one besides
    * `dependsOn`: the sources of its mappings.
    */
-  readonly sources?: readonly string[];
+  readonly sources?: readonly string[] | undefined;
   /** For a mapped step: where each forwarded request field comes from. */
-  readonly mappings?: Readonly<Record<string, XProtocolMapping>>;
+  readonly mappings?: Readonly<Record<string, XProtocolMapping>> | undefined;
   /** Steps whose responses are no longer usable after this one. */
-  readonly revokes?: readonly string[];
+  readonly revokes?: readonly string[] | undefined;
   /** The step whose response this step's response takes the place of. */
-  readonly renews?: string;
+  readonly renews?: string | undefined;
   /**
    * Steps that read this one's response: the reverse of `dependsOn` and
    * `sources`. Not a transition relation; a step without dependencies can
    * run at any time and is not listed.
    */
-  readonly next?: readonly string[];
+  readonly next?: readonly string[] | undefined;
   /** Step description */
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /**
@@ -100,13 +100,13 @@ export interface XProtocol {
   /** Protocol name */
   readonly name: string;
   /** Protocol description */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Initial step name */
   readonly initial: string;
   /** Terminal step names */
-  readonly terminal?: readonly string[];
+  readonly terminal?: readonly string[] | undefined;
   /** The step a client runs when it gives up before a terminal step */
-  readonly onAbandon?: string;
+  readonly onAbandon?: string | undefined;
   /** Protocol steps with dependencies and transitions */
   readonly steps: readonly XProtocolStep[];
 }
@@ -121,9 +121,9 @@ interface ProtocolLike {
   readonly name: string;
   readonly steps: Record<string, AnyStep | AnyComposition>;
   readonly initial: string;
-  readonly terminal?: readonly string[];
-  readonly onAbandon?: string;
-  readonly description?: string;
+  readonly terminal?: readonly string[] | undefined;
+  readonly onAbandon?: string | undefined;
+  readonly description?: string | undefined;
 }
 
 // =============================================================================
@@ -206,8 +206,8 @@ export function protocolToOpenApi<
     }
 
     const { revokes, renews } = step as {
-      revokes?: readonly string[];
-      renews?: { readonly step: string };
+      revokes?: readonly string[] | undefined;
+      renews?: { readonly step: string } | undefined;
     };
 
     const stepDef: XProtocolStep = {

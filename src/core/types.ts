@@ -43,7 +43,10 @@ export interface ValidatedRequest<
 export type ResponsesDef = Readonly<
   Record<
     number,
-    z.ZodType | { readonly schema: z.ZodType; readonly name?: string }
+    z.ZodType | {
+      readonly schema: z.ZodType;
+      readonly name?: string | undefined;
+    }
   >
 >;
 
@@ -82,14 +85,14 @@ export interface ApiMethodDef<
    * Schema of the JSON request body. Read for every method except GET and
    * HEAD, whose requests carry none.
    */
-  readonly body?: TBodySchema;
+  readonly body?: TBodySchema | undefined;
   /**
    * Schema of the query string. A field declared as an array or set
    * receives a list for zero, one or several occurrences of its key.
    */
-  readonly query?: TQuerySchema;
+  readonly query?: TQuerySchema | undefined;
   /** Schema of the path parameters. */
-  readonly params?: TParamsSchema;
+  readonly params?: TParamsSchema | undefined;
   /**
    * Schema of the body of a success (`status`, 200 by default). A value
    * the handler returns is typed by its input type and parsed with it
@@ -97,20 +100,21 @@ export interface ApiMethodDef<
    * A `Response` the handler returns is sent as it is. Also the response of
    * the generated types and the OpenAPI spec.
    */
-  readonly response?: TResponseSchema;
+  readonly response?: TResponseSchema | undefined;
   /**
    * The status of the answer when the handler returns a value. Default:
    * 200 with a `response` schema, 204 without one. 201 for a resource the
    * request created, 202 for work that was accepted and is not done yet.
    * 204 has no body and is refused with a `response` schema.
    */
-  readonly status?: TResponseSchema extends z.ZodType
-    ? Exclude<SuccessStatus, 204>
-    : SuccessStatus;
+  readonly status?:
+    | (TResponseSchema extends z.ZodType ? Exclude<SuccessStatus, 204>
+      : SuccessStatus)
+    | undefined;
   /** Component name of the response schema in the OpenAPI spec. */
-  readonly responseName?: string;
+  readonly responseName?: string | undefined;
   /** Component name of the body schema in the OpenAPI spec. */
-  readonly bodyName?: string;
+  readonly bodyName?: string | undefined;
   /**
    * Response schemas by status code. `{ schema, name }` registers the
    * schema as a named component of the OpenAPI spec.
@@ -120,19 +124,19 @@ export interface ApiMethodDef<
    * from `method.result()`, and a protocol step made from the endpoint
    * with `outcome: true` has them as variants of its response.
    */
-  readonly responses?: TResponses;
+  readonly responses?: TResponses | undefined;
   /** Include this method in the OpenAPI spec. Default: false. */
-  readonly public?: boolean;
+  readonly public?: boolean | undefined;
   /** Summary of the OpenAPI operation. */
-  readonly summary?: string;
+  readonly summary?: string | undefined;
   /** Description of the OpenAPI operation. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Tags of the OpenAPI operation. */
-  readonly tags?: readonly string[];
+  readonly tags?: readonly string[] | undefined;
   /** Operation ID for protocol step mapping and route generation */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Pagination metadata (set by pagination helpers) */
-  readonly __pagination?: AnyPaginationMeta;
+  readonly __pagination?: AnyPaginationMeta | undefined;
 }
 
 /** The method definitions of one route, by HTTP method. */
@@ -173,9 +177,9 @@ export interface SseMethodDef<
   TEvents extends SseEventDef = SseEventDef,
 > {
   /** Schema of the query string. */
-  readonly query?: TQuerySchema;
+  readonly query?: TQuerySchema | undefined;
   /** Schema of the path parameters. */
-  readonly params?: TParamsSchema;
+  readonly params?: TParamsSchema | undefined;
   /**
    * Data schema of each event, by event name. What the handler yields is
    * parsed with it before it is sent.
@@ -186,17 +190,17 @@ export interface SseMethodDef<
    * that an intermediary with an idle timeout keeps the connection open.
    * Clients ignore comments. Default: none.
    */
-  readonly keepAlive?: number;
+  readonly keepAlive?: number | undefined;
   /** Include this method in the OpenAPI spec. Default: false. */
-  readonly public?: boolean;
+  readonly public?: boolean | undefined;
   /** Summary of the OpenAPI operation. */
-  readonly summary?: string;
+  readonly summary?: string | undefined;
   /** Description of the OpenAPI operation. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Tags of the OpenAPI operation. */
-  readonly tags?: readonly string[];
+  readonly tags?: readonly string[] | undefined;
   /** Operation ID for protocol step mapping and route generation */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
 }
 
 /** Typed SSE event for handlers - discriminated union of all event types */
@@ -205,8 +209,8 @@ export type SseEvent<TEvents extends SseEventDef> = {
     event: K;
     // The input side: the data is parsed by the event's schema.
     data: z.input<TEvents[K]>;
-    id?: string;
-    retry?: number;
+    id?: string | undefined;
+    retry?: number | undefined;
   };
 }[keyof TEvents];
 

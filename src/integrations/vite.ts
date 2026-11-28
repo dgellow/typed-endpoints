@@ -18,13 +18,13 @@ import { generateProtocolTypesFromModule } from "../protocol/typegen.ts";
 /** Options of `openApiPlugin()`. */
 export interface OpenApiPluginOptions extends GeneratorOptions {
   /** Output path for the spec file. Default: static/openapi.json */
-  readonly outputPath?: string;
+  readonly outputPath?: string | undefined;
   /**
    * Fail the build when the spec cannot be generated. Default: false, which
    * logs the error and lets the build finish without (or with a stale) spec.
    * Enabling it also enables `strict`.
    */
-  readonly failOnError?: boolean;
+  readonly failOnError?: boolean | undefined;
 }
 
 /** Options of `protocolTypesPlugin()`. */
@@ -32,14 +32,14 @@ export interface ProtocolTypesPluginOptions {
   /** Path to the protocol module file */
   readonly protocolModule: string;
   /** Output path for the generated types. Default: src/protocol-types.ts */
-  readonly outputPath?: string;
+  readonly outputPath?: string | undefined;
   /** Path to deno.json config (for import map resolution) */
-  readonly config?: string;
+  readonly config?: string | undefined;
   /**
    * Fail the build when the types cannot be generated. Default: false, which
    * logs the error and lets the build finish without (or with stale) types.
    */
-  readonly failOnError?: boolean;
+  readonly failOnError?: boolean | undefined;
 }
 
 /**

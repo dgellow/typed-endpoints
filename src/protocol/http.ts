@@ -32,16 +32,16 @@ export interface HttpExecutorConfig<
    * Route metadata by operationId, as the route generators write it. Not
    * needed when every step knows its route (`fromEndpoint()` with `path`).
    */
-  readonly routes?: TRoutes;
+  readonly routes?: TRoutes | undefined;
   /**
    * Steps this executor is not asked to perform, by name: they are handled
    * by another executor. They need no route.
    */
-  readonly except?: readonly string[];
+  readonly except?: readonly string[] | undefined;
   /** Default headers to include with every request */
-  readonly headers?: Record<string, string>;
+  readonly headers?: Record<string, string> | undefined;
   /** Custom fetch implementation (defaults to global fetch) */
-  readonly fetch?: typeof fetch;
+  readonly fetch?: typeof fetch | undefined;
   /** Auth token propagation from previous step responses */
   readonly auth?: {
     /** Step name to extract token from */
@@ -49,10 +49,10 @@ export interface HttpExecutorConfig<
     /** Path to token in response (e.g., "accessToken" or "data.token") */
     tokenPath: string;
     /** Header name (defaults to "Authorization") */
-    headerName?: string;
+    headerName?: string | undefined;
     /** Header prefix (defaults to "Bearer ") */
-    headerPrefix?: string;
-  };
+    headerPrefix?: string | undefined;
+  } | undefined;
 }
 
 // =============================================================================

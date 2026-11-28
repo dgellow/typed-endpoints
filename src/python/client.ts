@@ -47,7 +47,7 @@ import {
 /** What the generated module needs to be told. */
 export interface PythonClientOptions {
   /** Where the routes came from, for the module's docstring. */
-  readonly source?: string;
+  readonly source?: string | undefined;
 }
 
 /** What the module may import: the names its source uses are imported. */
@@ -349,14 +349,14 @@ interface Rendered {
   /** `GET /notes/{id}`. */
   readonly label: string;
   readonly method: string;
-  readonly query?: string;
-  readonly body?: string;
-  readonly response?: string;
+  readonly query?: string | undefined;
+  readonly body?: string | undefined;
+  readonly response?: string | undefined;
   readonly errors: ReadonlyMap<string, string>;
   /** What `_result` returns, when the operation declares errors. */
-  readonly result?: string;
+  readonly result?: string | undefined;
   /** Type of one item of a paginated list. */
-  readonly item?: string;
+  readonly item?: string | undefined;
 }
 
 /** A banner between the parts of the module. */

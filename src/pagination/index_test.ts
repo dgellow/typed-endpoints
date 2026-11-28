@@ -1033,7 +1033,7 @@ Deno.test("a dotted field name nests the response, in every style", async () => 
   assertSame<
     Same<
       z.infer<typeof byCursor.response>,
-      { data: { items: Item[]; next?: string; took: number } }
+      { data: { items: Item[]; next?: string | undefined; took: number } }
     >
   >();
   assertEquals(Object.keys(byCursor.response.shape), ["data"]);
@@ -1096,7 +1096,10 @@ Deno.test("a dotted field name nests the response, in every style", async () => 
   assertSame<
     Same<
       z.infer<typeof byUrl.response>,
-      { data: Item[]; links: { next?: string; prev?: string } }
+      {
+        data: Item[];
+        links: { next?: string | undefined; prev?: string | undefined };
+      }
     >
   >();
   // The URL style's response is an object schema like the others.
@@ -1152,7 +1155,7 @@ Deno.test("names without dots give the flat shapes they always did", () => {
   assertSame<
     Same<
       z.infer<typeof flat.response>,
-      { data: Item[]; next?: string; took: number }
+      { data: Item[]; next?: string | undefined; took: number }
     >
   >();
   assertEquals(Object.keys(flat.response.shape), ["data", "next", "took"]);

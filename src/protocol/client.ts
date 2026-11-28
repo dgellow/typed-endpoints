@@ -376,7 +376,7 @@ export function responsesAfter(
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...responses, [stepName]: response };
 
-  const renews = (step as { renews?: Renewal }).renews;
+  const renews = (step as { renews?: Renewal | undefined }).renews;
   if (renews) {
     const replacement = renews.combine
       ? renews.combine(response, responses[renews.step])
@@ -396,7 +396,8 @@ export function responsesAfter(
     }
   }
 
-  const revoked = (step as { revokes?: readonly string[] }).revokes ?? [];
+  const revoked =
+    (step as { revokes?: readonly string[] | undefined }).revokes ?? [];
   for (const name of revoked) delete next[name];
   return next;
 }
@@ -507,8 +508,8 @@ export class ProtocolSession<
       readonly __kind: "protocol";
       readonly name: string;
       readonly steps: TSteps;
-      readonly terminal?: readonly (string | keyof TSteps)[];
-      readonly onAbandon?: string | keyof TSteps;
+      readonly terminal?: readonly (string | keyof TSteps)[] | undefined;
+      readonly onAbandon?: string | keyof TSteps | undefined;
     },
     readonly executor: StepExecutor,
     readonly responses: SessionState<TSteps, TDone, TSeen>,
@@ -987,7 +988,7 @@ export interface SessionOptions {
    * rejects further steps with `SessionSpentError`. A failed `execute()`
    * does not spend the session.
    */
-  readonly singleUse?: boolean;
+  readonly singleUse?: boolean | undefined;
   /**
    * The session has to reach a terminal step. Default: false.
    *
@@ -998,7 +999,7 @@ export interface SessionOptions {
    * an error). A session on which no step ran holds nothing and is not
    * abandoned.
    */
-  readonly linear?: boolean;
+  readonly linear?: boolean | undefined;
 }
 
 /**
@@ -1027,8 +1028,8 @@ export function createSession<TSteps extends Record<string, AnyStep>>(
       readonly __kind: "protocol";
       readonly name: string;
       readonly steps: TSteps;
-      readonly terminal?: readonly (string | keyof TSteps)[];
-      readonly onAbandon?: string | keyof TSteps;
+      readonly terminal?: readonly (string | keyof TSteps)[] | undefined;
+      readonly onAbandon?: string | keyof TSteps | undefined;
     },
     executor,
     {} as SessionState<TSteps, never>,

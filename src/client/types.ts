@@ -35,11 +35,11 @@ export interface MethodDef {
    * Path template, e.g. `/api/users/{id}/posts`. Written by the type
    * generator; it says which path parameters a call has to supply.
    */
-  readonly path?: string;
+  readonly path?: string | undefined;
   /** Path parameter types. */
-  readonly params?: Record<string, string>;
+  readonly params?: Record<string, string> | undefined;
   /** Query parameter types. */
-  readonly query?: Record<string, unknown>;
+  readonly query?: Record<string, unknown> | undefined;
   /** Request body type. */
   readonly body?: unknown;
   /** Response body type. */
@@ -48,18 +48,20 @@ export interface MethodDef {
    * Set by the type generator when `response` contains `Dependent` places:
    * the response type of a call is computed from its options.
    */
-  readonly dependent?: true;
+  readonly dependent?: true | undefined;
   /**
    * Bodies of the error responses the endpoint declares, by status code.
    * Written by the type generator from the endpoint's `responses`.
    */
-  readonly errors?: Record<number, unknown>;
+  readonly errors?: Record<number, unknown> | undefined;
   /**
    * Pagination metadata, written by the type generator for an endpoint
    * built with a pagination helper: the style, and the names of the
    * fields and parameters it uses.
    */
-  readonly pagination?: { readonly style: string; readonly items: string };
+  readonly pagination?:
+    | { readonly style: string; readonly items: string }
+    | undefined;
 }
 
 /** A resource can have methods and/or nested resources */
@@ -83,15 +85,15 @@ import type {
 /** Options that can be passed to any method */
 export interface RequestOptions {
   /** Query parameters, serialised into the URL. */
-  readonly query?: Record<string, unknown>;
+  readonly query?: Record<string, unknown> | undefined;
   /** Aborts the request. */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /**
    * Values for the path parameters that are not the trailing id, e.g.
    * `{ id }` for `/users/{id}/posts`. Needs the generated route table
    * (`createClient({ routes })`).
    */
-  readonly params?: Readonly<Record<string, string>>;
+  readonly params?: Readonly<Record<string, string>> | undefined;
 }
 
 // -----------------------------------------------------------------------------
@@ -168,7 +170,8 @@ export type ParamsOption<M, TNames extends string> = [TNames] extends [never]
 export type MethodOptions<M, TNames extends string = never> =
   & (M extends { query: infer Q } ?
       & Omit<RequestOptions, "query" | "params">
-      & (Record<never, never> extends Q ? { query?: Q } : { query: Q })
+      & (Record<never, never> extends Q ? { query?: Q | undefined }
+        : { query: Q })
     : Omit<RequestOptions, "params">)
   & ParamsOption<M, TNames>;
 
@@ -379,11 +382,11 @@ export interface SseEventsDef {
 /** SSE method definition in generated Api interface */
 export interface SseMethodDef {
   /** Path template, e.g. `/api/tasks/{id}/events`. */
-  readonly path?: string;
+  readonly path?: string | undefined;
   /** Path parameter types. */
-  readonly params?: Record<string, string>;
+  readonly params?: Record<string, string> | undefined;
   /** Query parameter types. */
-  readonly query?: Record<string, unknown>;
+  readonly query?: Record<string, unknown> | undefined;
   /** Event data types, by event name. */
   readonly events: SseEventsDef;
 }
@@ -391,28 +394,28 @@ export interface SseMethodDef {
 /** Options for SSE subscription */
 export interface SubscribeOptions {
   /** Query parameters, serialised into the URL. */
-  readonly query?: Record<string, unknown>;
+  readonly query?: Record<string, unknown> | undefined;
   /**
    * Values for the path parameters that are not the trailing id. Needs the
    * generated route table (`createClient({ routes })`).
    */
-  readonly params?: Readonly<Record<string, string>>;
+  readonly params?: Readonly<Record<string, string>> | undefined;
   /** Ends the subscription and closes the connection. */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /**
    * Reconnect after a network failure or a 5xx response. Default: true.
    *
    * Not retried: 4xx responses and events whose data is not valid JSON.
    * A stream that the server closes normally ends the iteration.
    */
-  readonly reconnect?: boolean;
+  readonly reconnect?: boolean | undefined;
   /**
    * Reconnect delay in ms, multiplied by the attempt number. Default: 1000.
    * A `retry` field sent by the server replaces it.
    */
-  readonly reconnectDelay?: number;
+  readonly reconnectDelay?: number | undefined;
   /** Max reconnect attempts. Default: 5 */
-  readonly maxReconnectAttempts?: number;
+  readonly maxReconnectAttempts?: number | undefined;
 }
 
 /** Typed SSE event from subscription */
@@ -420,7 +423,7 @@ export type TypedSseEvent<TEvents extends SseEventsDef> = {
   [K in keyof TEvents]: {
     event: K;
     data: TEvents[K];
-    id?: string;
+    id?: string | undefined;
   };
 }[keyof TEvents];
 

@@ -238,7 +238,10 @@ Deno.test("select: the selected type is what the selected value has", () => {
 
   const b = pick("body,reviewer(name)");
   assertType<
-    Equal<typeof b, { body?: string; reviewer: { name: string } | null }>
+    Equal<
+      typeof b,
+      { body?: string | undefined; reviewer: { name: string } | null }
+    >
   >();
   assertEquals(b, { body: "B", reviewer: null });
 

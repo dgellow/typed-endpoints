@@ -56,7 +56,7 @@ export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 /** The second argument of a Next.js route handler. */
 export interface NextRouteContext {
   /** The dynamic segments of the route. A promise since Next.js 15. */
-  readonly params?: Promise<RawParams> | RawParams;
+  readonly params?: Promise<RawParams> | RawParams | undefined;
 }
 
 /**

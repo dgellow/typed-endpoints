@@ -126,7 +126,7 @@ export interface RouteOfFile {
   /** URL path in file-route notation, e.g. `/api/users/[id]`. */
   readonly apiPath: string;
   /** HTTP method, when the file name states it (Nitro). */
-  readonly method?: HttpMethod;
+  readonly method?: HttpMethod | undefined;
 }
 
 /** The part of `path` after the last directory named `marker`. */

@@ -46,19 +46,19 @@ export function seededRandom(seed: number): Random {
 /** Options of `arbitrary()`. */
 export interface ArbitraryOptions {
   /** Seed of the generator. Default: 0. Ignored when `random` is given. */
-  readonly seed?: number;
+  readonly seed?: number | undefined;
   /** The generator to draw from, to continue a sequence across calls. */
-  readonly random?: Random;
+  readonly random?: Random | undefined;
   /**
    * How many values to try before giving up on a schema with constraints
    * the generator cannot read. Default: 100.
    */
-  readonly attempts?: number;
+  readonly attempts?: number | undefined;
   /**
    * Nesting depth after which optional parts are left out and lists are
    * empty, so a recursive schema ends. Default: 4.
    */
-  readonly maxDepth?: number;
+  readonly maxDepth?: number | undefined;
 }
 
 /** No value could be generated for a schema. */
@@ -239,7 +239,7 @@ class Generator {
       case "pipe": {
         // `z.stringbool()` is a pipe from the strings it lists.
         const bag = zodInternals(schema).bag as
-          | { truthy?: unknown[]; falsy?: unknown[] }
+          | { truthy?: unknown[] | undefined; falsy?: unknown[] | undefined }
           | undefined;
         if (bag?.truthy && bag.falsy) {
           return this.pick([...bag.truthy, ...bag.falsy]);

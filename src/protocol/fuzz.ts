@@ -179,11 +179,11 @@ export interface RequestContext {
 /** Options of `fuzzProtocol()`. */
 export interface FuzzOptions<TSteps> {
   /** Seed of the run. Default: 0. */
-  readonly seed?: number;
+  readonly seed?: number | undefined;
   /** Number of walks, each from a fresh state. Default: 20. */
-  readonly runs?: number;
+  readonly runs?: number | undefined;
   /** Allowed calls per walk. Default: three times the number of steps. */
-  readonly maxSteps?: number;
+  readonly maxSteps?: number | undefined;
   /**
    * Which forbidden calls to send: a list of reasons, or a function of the
    * step and the reason. Default: all of them.
@@ -194,21 +194,26 @@ export interface FuzzOptions<TSteps> {
    */
   readonly probes?:
     | readonly ForbiddenReason[]
-    | ((step: string, reason: ForbiddenReason) => boolean);
+    | ((step: string, reason: ForbiddenReason) => boolean)
+    | undefined;
   /**
    * Whether a response refuses the call, for a server that answers a
    * refusal with a response of its own (an error variant) and not with an
    * error. Default: only an error the executor throws is a refusal.
    */
-  readonly isRefusal?: (step: string, response: unknown) => boolean;
+  readonly isRefusal?:
+    | ((step: string, response: unknown) => boolean)
+    | undefined;
   /**
    * Requests for the allowed calls of a step, where a generated value is
    * not good enough: real credentials, an id that exists. Default:
    * `arbitrary(schema)`.
    */
-  readonly requests?: {
-    readonly [K in keyof TSteps]?: (context: RequestContext) => unknown;
-  };
+  readonly requests?:
+    | {
+      readonly [K in keyof TSteps]?: (context: RequestContext) => unknown;
+    }
+    | undefined;
 }
 
 // =============================================================================

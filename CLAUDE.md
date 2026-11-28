@@ -138,6 +138,10 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
 
 - Import map aliases: `@/` maps to `./src/`
 - All interfaces use `readonly` properties
+- An optional property accepts `undefined` (`readonly a?: T | undefined`), so
+  that a caller under `exactOptionalPropertyTypes` can forward a value it may
+  not have. `deno.json` turns that option on for every check;
+  `src/exact_optional_test.ts` scans the published sources for the rule
 - Step types use `__kind` discriminant for tagged unions
 - Type parameters preserve literal types (use `const` generic modifier)
 - `// deno-lint-ignore no-explicit-any` where variance compatibility requires it

@@ -22,11 +22,11 @@ export type Scalar = string | number | boolean | null;
 
 /** Bounds of a number. */
 export interface NumberBounds {
-  readonly minimum?: number;
-  readonly maximum?: number;
-  readonly exclusiveMinimum?: number;
-  readonly exclusiveMaximum?: number;
-  readonly multipleOf?: number;
+  readonly minimum?: number | undefined;
+  readonly maximum?: number | undefined;
+  readonly exclusiveMinimum?: number | undefined;
+  readonly exclusiveMaximum?: number | undefined;
+  readonly multipleOf?: number | undefined;
 }
 
 /** A type, as a generator sees it. */
@@ -37,11 +37,11 @@ export type TypeNode =
   | { readonly kind: "boolean" }
   | {
     readonly kind: "string";
-    readonly minLength?: number;
-    readonly maxLength?: number;
+    readonly minLength?: number | undefined;
+    readonly maxLength?: number | undefined;
     /** A regular expression in JavaScript syntax. */
-    readonly pattern?: string;
-    readonly format?: string;
+    readonly pattern?: string | undefined;
+    readonly format?: string | undefined;
   }
   | ({ readonly kind: "integer" | "number" } & NumberBounds)
   /** One of a set of values. `name` is free for a generator to use. */
@@ -53,8 +53,8 @@ export type TypeNode =
   | {
     readonly kind: "array";
     readonly items: TypeNode;
-    readonly minItems?: number;
-    readonly maxItems?: number;
+    readonly minItems?: number | undefined;
+    readonly maxItems?: number | undefined;
   }
   | { readonly kind: "tuple"; readonly items: readonly TypeNode[] }
   /** An object with any keys, whose values have one type. */
@@ -69,8 +69,8 @@ export type TypeNode =
     readonly kind: "union";
     readonly name: string;
     readonly variants: readonly TypeNode[];
-    readonly tag?: string;
-    readonly discriminator?: string;
+    readonly tag?: string | undefined;
+    readonly discriminator?: string | undefined;
   }
   /**
    * A definition, by name. `cyclic` when the definition is the one being
@@ -87,15 +87,15 @@ export interface FieldNode {
   /** Whether the field has to be present. */
   readonly required: boolean;
   /** The value a missing field takes, if the schema gives one. */
-  readonly default?: { readonly value: unknown };
-  readonly description?: string;
+  readonly default?: { readonly value: unknown } | undefined;
+  readonly description?: string | undefined;
 }
 
 /** An object type. */
 export interface ObjectDefinition {
   readonly kind: "object";
   readonly name: string;
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Whether members the schema does not name are refused. */
   readonly closed: boolean;
   /**
@@ -210,7 +210,7 @@ function isObject(schema: Schema): boolean {
 interface Open {
   readonly hint: string;
   /** Set when the schema turns out to refer to itself. */
-  name?: string;
+  name?: string | undefined;
 }
 
 /** The types of a set of schemas, named and shared. */
@@ -225,7 +225,7 @@ export interface TypeGraphOptions {
    * same definition on both sides: a member with a default is not
    * required, and no object is closed.
    */
-  readonly mergeSides?: boolean;
+  readonly mergeSides?: boolean | undefined;
 }
 
 export class TypeGraph {
@@ -268,7 +268,7 @@ export class TypeGraph {
    */
   define(name: string, schema: JsonSchema, text: boolean): TypeNode {
     const { $defs, $schema: _dialect, ...root } = schema as Schema & {
-      $defs?: Record<string, Schema>;
+      $defs?: Record<string, Schema> | undefined;
     };
     const document: Document = { root, rootName: name, defs: $defs ?? {} };
     return isObject(root)
@@ -712,7 +712,7 @@ export function discriminatorOf(
 function tagOf(
   alternatives: readonly Schema[],
   document: Document,
-): { tag?: string; decides: boolean } {
+): { tag?: string | undefined; decides: boolean } {
   const members = alternatives.map((member) => resolve(member, document));
   const objects = members.filter((member) => member.type === "object");
   const decides = objects.length === members.length && members.length > 1;

@@ -36,7 +36,7 @@ export interface TypeStringOptions {
    *   described by its target type, not `unknown`, because a client
    *   serialises the value and the server coerces it back.
    */
-  readonly io?: "input" | "output";
+  readonly io?: "input" | "output" | undefined;
   /**
    * Describe the value as it exists after a JSON round trip. Default: off.
    *
@@ -44,12 +44,12 @@ export interface TypeStringOptions {
    * cannot carry (bigint, symbol, map, set, function, promise) are rejected
    * with an error that names the path.
    */
-  readonly wire?: "json";
+  readonly wire?: "json" | undefined;
   /**
    * Collects named declarations. Required for recursive schemas, which
    * cannot be written as one inline type.
    */
-  readonly declarations?: TypeDeclarations;
+  readonly declarations?: TypeDeclarations | undefined;
   /**
    * How to describe a schema whose type depends on the request
    * (`projection()`, `expansion()`). Default: `"fallback"`.
@@ -59,7 +59,7 @@ export interface TypeStringOptions {
    *   request with `Resolve`. The helper types used are recorded in
    *   `declarations.helpers`; the output has to import them.
    */
-  readonly dependent?: "fallback" | "families";
+  readonly dependent?: "fallback" | "families" | undefined;
 }
 
 /**
@@ -122,7 +122,7 @@ interface Node {
   readonly text: string;
   readonly prec: Prec;
   /** The members of a union node, each already parenthesised as needed. */
-  readonly members?: readonly string[];
+  readonly members?: readonly string[] | undefined;
 }
 
 interface State {
@@ -193,7 +193,8 @@ function description(schema: unknown): string | undefined {
 function preferredName(schema: unknown, state: State): string {
   let id: unknown;
   try {
-    id = (schema as { meta?: () => { id?: unknown } | undefined }).meta?.()?.id;
+    id = (schema as { meta?: (() => { id?: unknown } | undefined) | undefined })
+      .meta?.()?.id;
   } catch {
     // Not a schema with a registry; fall through to the generated name.
   }

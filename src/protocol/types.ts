@@ -68,24 +68,24 @@ export interface Step<
   /** Response schema. */
   readonly response: TResponse;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Where each request field is sent over HTTP */
-  readonly requestLocations?: RequestLocations;
+  readonly requestLocations?: RequestLocations | undefined;
   /**
    * The route the step is served at, when the step knows it (a step made
    * with `fromEndpoint()` and a `path`). The HTTP executor then needs no
    * route table for it.
    */
-  readonly route?: StepRoute;
+  readonly route?: StepRoute | undefined;
   /**
    * Set when the step's response is an outcome, `{ ok, status, body }`
    * (`fromEndpoint()` with `outcome: true`): the error statuses the
    * endpoint declares. The HTTP executor answers those as a response and
    * does not throw for them.
    */
-  readonly outcome?: StepOutcome;
+  readonly outcome?: StepOutcome | undefined;
 }
 
 /**
@@ -115,30 +115,30 @@ export interface DependentStep<
    * narrows to, which a session requires at compile time.
    */
   // deno-lint-ignore no-explicit-any
-  readonly when?: (prev: any) => boolean;
+  readonly when?: ((prev: any) => boolean) | undefined;
   /** Response schema. */
   readonly response: TResponse;
   /** The step whose response the request function receives. */
   readonly dependsOn: TDependsOn;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Where each request field is sent over HTTP */
-  readonly requestLocations?: RequestLocations;
+  readonly requestLocations?: RequestLocations | undefined;
   /**
    * The route the step is served at, when the step knows it (a step made
    * with `fromEndpoint()` and a `path`). The HTTP executor then needs no
    * route table for it.
    */
-  readonly route?: StepRoute;
+  readonly route?: StepRoute | undefined;
   /**
    * Set when the step's response is an outcome, `{ ok, status, body }`
    * (`fromEndpoint()` with `outcome: true`): the error statuses the
    * endpoint declares. The HTTP executor answers those as a response and
    * does not throw for them.
    */
-  readonly outcome?: StepOutcome;
+  readonly outcome?: StepOutcome | undefined;
 }
 
 /**
@@ -171,24 +171,24 @@ export interface MappedStep<
   /** Primary dependency */
   readonly dependsOn: TDependsOn;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Operation ID for mapping to HTTP routes */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Where each request field is sent over HTTP */
-  readonly requestLocations?: RequestLocations;
+  readonly requestLocations?: RequestLocations | undefined;
   /**
    * The route the step is served at, when the step knows it (a step made
    * with `fromEndpoint()` and a `path`). The HTTP executor then needs no
    * route table for it.
    */
-  readonly route?: StepRoute;
+  readonly route?: StepRoute | undefined;
   /**
    * Set when the step's response is an outcome, `{ ok, status, body }`
    * (`fromEndpoint()` with `outcome: true`): the error statuses the
    * endpoint declares. The HTTP executor answers those as a response and
    * does not throw for them.
    */
-  readonly outcome?: StepOutcome;
+  readonly outcome?: StepOutcome | undefined;
 }
 
 // =============================================================================
@@ -238,9 +238,9 @@ export interface Repeat<TStep extends ProtocolNode = ProtocolNode> {
   /** The repeated step. */
   readonly step: TStep;
   /** Minimum number of repetitions. */
-  readonly min?: number;
+  readonly min?: number | undefined;
   /** Maximum number of repetitions. Unbounded when omitted. */
-  readonly max?: number;
+  readonly max?: number | undefined;
 }
 
 /**
@@ -288,7 +288,9 @@ export interface Branch<
   /** Node run otherwise. */
   readonly else: TElse;
   /** Type-level only, never set: the response type on each side. */
-  readonly "~sides"?: { readonly then: TTrue; readonly else: TFalse };
+  readonly "~sides"?:
+    | { readonly then: TTrue; readonly else: TFalse }
+    | undefined;
 }
 
 /**
@@ -334,11 +336,11 @@ export interface Renewal<
    * response is the replacement.
    */
   // deno-lint-ignore no-explicit-any
-  readonly combine?: (response: any, previous: any) => unknown;
+  readonly combine?: ((response: any, previous: any) => unknown) | undefined;
   /** Type-level only, never set: the type of the replacement. */
-  readonly "~new"?: TNew;
+  readonly "~new"?: TNew | undefined;
   /** Type-level only, never set: whether every response renews. */
-  readonly "~always"?: TAlways;
+  readonly "~always"?: TAlways | undefined;
 }
 
 // =============================================================================
@@ -368,14 +370,14 @@ export interface Protocol<
   /** The entry step. A session does not require it to run first. */
   readonly initial: keyof TSteps;
   /** Steps that end the protocol. A session does not stop there. */
-  readonly terminal?: readonly (keyof TSteps)[];
+  readonly terminal?: readonly (keyof TSteps)[] | undefined;
   /**
    * The step a session runs when it is ended before a terminal step
    * (`await using`, `session.abandon()`).
    */
-  readonly onAbandon?: AbandonStep<TSteps>;
+  readonly onAbandon?: AbandonStep<TSteps> | undefined;
   /** Human-readable description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /** The keys of an object type that have to be present. */

@@ -65,7 +65,7 @@ export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
  */
 export type BunRequest = Request & {
   /** Path parameters of the matched route. */
-  readonly params?: Readonly<Record<string, string>>;
+  readonly params?: Readonly<Record<string, string>> | undefined;
 };
 
 /** Method definition whose handler receives Bun's request. */

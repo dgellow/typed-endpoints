@@ -99,7 +99,9 @@ export type RouteHandlers =
 /** Options of `createRouter()`. */
 export interface RouterOptions {
   /** Answers a request no route matches. Default: 404 with a JSON body. */
-  readonly notFound?: (request: Request) => Response | Promise<Response>;
+  readonly notFound?:
+    | ((request: Request) => Response | Promise<Response>)
+    | undefined;
 }
 
 function jsonError(error: string, status: number, headers?: HeadersInit) {

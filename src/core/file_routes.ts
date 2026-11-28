@@ -34,7 +34,7 @@ export async function loadFileRoutes<THandlers extends object>(
 
   for (const filePath of await listRouteFiles(dir)) {
     const mod = await import(await fileUrlOf(filePath)) as {
-      handler?: THandlers;
+      handler?: THandlers | undefined;
     };
     if (!mod.handler || typeof mod.handler !== "object") continue;
 

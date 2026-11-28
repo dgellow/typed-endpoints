@@ -329,7 +329,8 @@ function ended(text: string): string {
 export function docstring(
   indent: number,
   text: string,
-  options: { summary?: string; verbatim?: boolean } = {},
+  options: { summary?: string | undefined; verbatim?: boolean | undefined } =
+    {},
 ): string[] {
   const pad = " ".repeat(indent);
   const width = WIDTH - indent;

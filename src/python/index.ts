@@ -35,7 +35,7 @@ export {
 /** Options of `generateFastApi()`. */
 export interface GenerateFastApiOptions extends RouteOptions {
   /** File to write the Python module to. */
-  readonly output?: string;
+  readonly output?: string | undefined;
 }
 
 /**
@@ -62,7 +62,7 @@ export async function generateFastApi(
 /** Options of `generatePythonClient()`. */
 export interface GeneratePythonClientOptions extends RouteOptions {
   /** File to write the Python module to. */
-  readonly output?: string;
+  readonly output?: string | undefined;
 }
 
 /**

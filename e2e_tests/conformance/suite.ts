@@ -47,9 +47,9 @@ export type Difference =
 export interface Refusal {
   readonly method: string;
   readonly path: string;
-  readonly body?: string;
+  readonly body?: string | undefined;
   /** Content type of the body; JSON when left out. */
-  readonly type?: string;
+  readonly type?: string | undefined;
 }
 
 const ODD = {
@@ -183,13 +183,13 @@ export const RECORDED_REFUSALS = new URL("./refusals.json", import.meta.url);
 /** What a server under test does not implement, with the reason. */
 export interface ConformanceOptions {
   /** The known differences of the server, each with its reason. */
-  readonly differences?: Partial<Record<Difference, string>>;
+  readonly differences?: Partial<Record<Difference, string>> | undefined;
   /**
    * Set when the generator for the server's language does not generate
    * event streams yet: the three stream tests are not registered. The
    * reason is printed, so a run says what it left out.
    */
-  readonly withoutEventStreams?: string;
+  readonly withoutEventStreams?: string | undefined;
 }
 
 /**
@@ -234,7 +234,7 @@ export function conformance(
         {
           title: string;
           tags: string[];
-          pinned?: boolean;
+          pinned?: boolean | undefined;
           id: string;
           likes: number;
         }
@@ -671,7 +671,11 @@ export function conformance(
     );
     const answer = await response.json() as
       & Invalid
-      & { received?: string[]; maybe?: string | null; count?: number };
+      & {
+        received?: string[] | undefined;
+        maybe?: string | null | undefined;
+        count?: number | undefined;
+      };
     return {
       status: response.status,
       answer,
