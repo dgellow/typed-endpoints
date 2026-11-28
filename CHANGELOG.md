@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.2
+
+### Chores
+
+- Response headers: declared, typed and checked, in TypeScript, FastAPI and axum
+- OpenAPI, FastAPI: an endpoint without a response is described as the 204 it answers
+
+### core
+
+- a handler without a response may fall off its end after ok() or fail()
+- ok(status, body) answers with a success declared besides the response
+
 ## 0.2.1
 
 ### Chores
@@ -8,7 +20,7 @@
 
 ### core
 
-- an endpoint's `status` is the status of its success (201, 202, …)
+- an endpoint's `status` is the status of its success (201, 202, â¦)
 - the doc of `response` says that a returned value is parsed with it
 
 ### fresh
@@ -215,7 +227,7 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
 - add protocol schema DSL inspired by container morphisms <details><summary>Details</summary>
   Implements a type-safe DSL for defining multi-step protocols where each
   step's request type can depend on the previous step's response. This is
-  a direct implementation of AndrÃÂ© Videla's Sequential Product (&gt;&gt;) from
+  a direct implementation of AndrÃÂÃÂ© Videla's Sequential Product (&gt;&gt;) from
   his container morphisms research (APLAS 2024).<br>
   Core primitives:
   - step() - independent request/response (Container)
@@ -224,7 +236,7 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
   - repeat()/repeat1() - Kleene star/plus (*)
   - choice() - coproduct (+)
   - branch() - conditional
-  - parallel() - tensor (Ã¢ÂÂ)<br>
+  - parallel() - tensor (ÃÂ¢ÃÂÃÂ)<br>
   Includes OAuth 2.0 Authorization Code Flow as reference implementation
   demonstrating how dependentStep() enforces that exchange.code must be
   the exact value from authorize.response.code at compile time.<br>
@@ -322,8 +334,8 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
 
 ### Documentation
 
-- add AndrÃÂ© Videla's container morphisms research <details><summary>Details</summary>
-  Add section on AndrÃÂ© Videla's theoretical work that provides the
+- add AndrÃÂÃÂ© Videla's container morphisms research <details><summary>Details</summary>
+  Add section on AndrÃÂÃÂ© Videla's theoretical work that provides the
   categorical foundation for type-safe client-server communication:<br>
   - Container Morphisms for Composable Interactive Systems (2024)
   - Lenses for Composable Servers (2022)
