@@ -134,6 +134,8 @@ export interface EndpointType {
   /** The response with request-dependent places as `Dependent<...>`. */
   readonly dependentResponse?: string | undefined;
   readonly events?: Readonly<Record<string, string>> | undefined;
+  /** Bodies of the successes declared besides `response`, by status. */
+  readonly successes?: Readonly<Record<string, string>> | undefined;
   /** Bodies of the declared error responses, by status. */
   readonly errors?: Readonly<Record<string, string>> | undefined;
   readonly pagination?: AnyPaginationMeta | undefined;
@@ -220,6 +222,7 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         response: def.response,
         dependentResponse: def.dependentResponse,
         events: def.events,
+        successes: def.successes,
         errors: def.errors,
         pagination: def.pagination as AnyPaginationMeta | undefined,
         operationId: def.operationId,
@@ -403,6 +406,9 @@ function generateTypesFormat(
       lines.push(
         `export type ${name}Events = ${renderEvents(endpoint.events)};`,
       );
+    }
+    for (const [status, type] of Object.entries(endpoint.successes ?? {})) {
+      lines.push(`export type ${name}Response${status} = ${type};`);
     }
     for (const [status, type] of Object.entries(endpoint.errors ?? {})) {
       lines.push(`export type ${name}Error${status} = ${type};`);
@@ -624,6 +630,23 @@ function generateClientFormat(
         lines.push(`${indent}  dependent: true;`);
       } else if (endpoint.response) {
         lines.push(`${indent}  response: ${endpoint.response};`);
+      } else if (endpoint.status === 204) {
+        // A 204 has no body: the call resolves with nothing.
+        lines.push(`${indent}  response: undefined;`);
+      }
+      if (endpoint.successes) {
+        // The status of the success of `response`, and the other successes
+        // `method.result()` tells apart by status.
+        lines.push(
+          `${indent}  status: ${
+            endpoint.status ?? (endpoint.response ? 200 : 204)
+          };`,
+          `${indent}  successes: { ${
+            Object.entries(endpoint.successes).map(([status, type]) =>
+              `${status}: ${type};`
+            ).join(" ")
+          } };`,
+        );
       }
       if (endpoint.events) {
         lines.push(`${indent}  events: {`);

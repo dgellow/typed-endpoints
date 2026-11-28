@@ -105,6 +105,17 @@ const PAGES: ContractOperation = {
     cursorParam: "cursor",
   },
 };
+// An upsert that can also fail: a second success and an error.
+const PUT: ContractOperation = {
+  operationId: "notesReplace",
+  method: "PUT",
+  path: "/notes/{id}",
+  pathParams: [{ name: "id", catchAll: false }],
+  body: CREATE.body!,
+  response: NOTE,
+  successes: { 201: NOTE },
+  errors: { 404: MISSING },
+};
 const WATCH: ContractOperation = {
   operationId: "notesWatch",
   method: "GET",
@@ -127,7 +138,18 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
   stream_with_query: contract({ ...WATCH, query: SEARCH.query! }),
   catch_all_and_error: contract(READ),
   paginated: contract(PAGES),
-  every_kind: contract(LIST, SEARCH, RETRIEVE, CREATE, READ, PAGES, WATCH),
+  successes_only: contract({ ...PUT, errors: undefined }),
+  successes_and_errors: contract(PUT),
+  every_kind: contract(
+    LIST,
+    SEARCH,
+    RETRIEVE,
+    CREATE,
+    READ,
+    PAGES,
+    PUT,
+    WATCH,
+  ),
 };
 
 // What the tests of the generators ask of the text of a module. A type

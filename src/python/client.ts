@@ -8,9 +8,10 @@
  * - `<operation>(...)`: the response, parsed by its model. Any status
  *   outside 200-299 raises `ApiError`
  * - `<operation>_result(...)`, when the operation declares error
- *   responses: the response, or a `Fail` with the status and the parsed
- *   body of a declared error. A status the operation does not declare
- *   still raises
+ *   responses or successes besides its response: the response, an `Ok`
+ *   with the status and the parsed body of a declared success, or a
+ *   `Fail` with those of a declared error. A status the operation does not
+ *   declare still raises
  * - `<operation>_pages(...)` and `<operation>_items(...)`, when the
  *   operation is paginated: every page, or every item, asking for the next
  *   page the way the endpoint's pagination style says
@@ -188,6 +189,48 @@ def _expect[T](response: httpx.Response, adapter: TypeAdapter[T]) -> T:
     return _parse(response.status_code, _content(response), adapter)
 `.trim();
 
+/** What a declared success other than the response is, in a module with one. */
+const OK = `
+@dataclass(frozen=True)
+class Ok[StatusT: int, BodyT]:
+    """A success the operation declares besides its response.
+
+    Its status, and its body.
+    """
+
+    status: StatusT
+    body: BodyT
+`.trim();
+
+/** Reading a response of an operation that declares successes. */
+const ANSWER = `
+def _answer[T](
+    response: httpx.Response,
+    adapter: TypeAdapter[T],
+    successes: Mapping[int, TypeAdapter[Any]],
+) -> T | Ok[Any, Any]:
+    """Parse the body of a success, a declared one by the model of its status."""
+    declared = successes.get(response.status_code)
+    if declared is None:
+        return _expect(response, adapter)
+    status = response.status_code
+    return Ok(status, _parse(status, _content(response), declared))
+`.trim();
+
+/** Reading a response of an operation that declares successes and errors. */
+const OUTCOME = `
+def _outcome[T](
+    response: httpx.Response,
+    adapter: TypeAdapter[T],
+    successes: Mapping[int, TypeAdapter[Any]],
+    errors: Mapping[int, TypeAdapter[Any]],
+) -> T | Ok[Any, Any] | Fail[Any, Any]:
+    """Parse the body of a success, or a declared success or error as a value."""
+    if response.status_code in errors:
+        return _result(response, adapter, errors)
+    return _answer(response, adapter, successes)
+`.trim();
+
 /** Reading a response of an operation that declares errors. */
 const RESULT = `
 def _result[T](
@@ -353,6 +396,8 @@ interface Rendered {
   readonly body?: string | undefined;
   readonly response?: string | undefined;
   readonly errors: ReadonlyMap<string, string>;
+  /** Successes declared besides the response, by status: their types. */
+  readonly successes: ReadonlyMap<string, string>;
   /** What `_result` returns, when the operation declares errors. */
   readonly result?: string | undefined;
   /** Type of one item of a paginated list. */
@@ -408,6 +453,12 @@ export function renderPythonClient(
     const itemSchema = operation.pagination && operation.response
       ? itemsSchema(operation.response, operation.pagination.items)
       : undefined;
+    const successes = new Map(
+      Object.entries(operation.successes ?? {}).map(([status, schema]) => [
+        status,
+        part(`Response${status}`, `${status} body`, schema, true)!,
+      ]),
+    );
     const errors = new Map(
       Object.entries(operation.errors ?? {}).map(([status, schema]) => [
         status,
@@ -416,8 +467,11 @@ export function renderPythonClient(
     );
     const item = part("Item", "items", itemSchema, true);
 
-    // What a call that takes errors as values returns has a name.
-    const result = errors.size > 0 ? `${base}Result` : undefined;
+    // What a call that takes the declared answers as values returns has a
+    // name.
+    const result = errors.size > 0 || successes.size > 0
+      ? `${base}Result`
+      : undefined;
     if (result) {
       results.push(
         ...assignment(
@@ -426,6 +480,9 @@ export function renderPythonClient(
           undefined,
           [
             response ?? "object",
+            ...[...successes].map(([status, type]) =>
+              `Ok[Literal[${status}], ${type}]`
+            ),
             ...[...errors].map(([status, type]) =>
               `Fail[Literal[${status}], ${type}]`
             ),
@@ -442,6 +499,7 @@ export function renderPythonClient(
       ...(body && { body }),
       ...(response && { response }),
       errors,
+      successes,
       ...(result && { result }),
       ...(item && { item }),
     });
@@ -458,7 +516,11 @@ export function renderPythonClient(
     ...(rendered.some((item) => item.query) ? [QUERY] : []),
     ...(rendered.some((item) => item.body) ? [BODY] : []),
     ...(rendered.length > 0 ? [RESPONSES] : []),
-    ...(rendered.some((item) => item.result) ? [RESULT] : []),
+    ...(rendered.some((item) => item.errors.size > 0) ? [RESULT] : []),
+    ...(rendered.some((item) => item.successes.size > 0) ? [ANSWER] : []),
+    ...(rendered.some((item) => item.successes.size > 0 && item.errors.size > 0)
+      ? [OUTCOME]
+      : []),
     ...(paginated ? [PAGINATION] : []),
   ];
 
@@ -468,17 +530,22 @@ export function renderPythonClient(
   const head = [
     ...(results.length > 0
       ? [
-        "# What a call returns that takes the declared errors as values.",
+        "# What a call returns that takes the declared answers as values.",
         ...results,
         ...(adapterLines.length > 0 ? [""] : []),
       ]
       : []),
     ...adapterLines,
   ];
-  const features = { result: results.length > 0, paginated };
+  const features = {
+    result: results.length > 0,
+    succeeds: rendered.some((item) => item.successes.size > 0),
+    paginated,
+  };
   const modelLines = models.render();
   const body: string[] = [
     PRELUDE,
+    ...(rendered.some((item) => item.successes.size > 0) ? ["", "", OK] : []),
     "",
     "",
     ...(modelLines.length > 0 ? [...banner("Models"), ...modelLines] : []),
@@ -548,6 +615,20 @@ function adapters(item: Rendered): string[] {
       `TypeAdapter(${item.response ?? "object"})`,
     ),
   );
+  if (item.successes.size > 0) {
+    lines.push(
+      ...assignment(
+        0,
+        `_${name}_SUCCESSES`,
+        "dict[int, TypeAdapter[Any]]",
+        `{${
+          [...item.successes].map(([status, type]) =>
+            `${status}: TypeAdapter(${type})`
+          ).join(", ")
+        }}`,
+      ),
+    );
+  }
   if (item.errors.size > 0) {
     lines.push(
       ...assignment(
@@ -598,7 +679,11 @@ function pathExpression(operation: ContractOperation): string {
 function clientClass(
   rendered: readonly Rendered[],
   isAsync: boolean,
-  features: { readonly result: boolean; readonly paginated: boolean },
+  features: {
+    readonly result: boolean;
+    readonly succeeds: boolean;
+    readonly paginated: boolean;
+  },
 ): string[] {
   const name = isAsync ? "AsyncClient" : "Client";
   const http = isAsync ? "httpx.AsyncClient" : "httpx.Client";
@@ -618,7 +703,11 @@ function clientClass(
           "A plain call returns the parsed response and raises `ApiError` " +
           "for a status outside 200-299.",
           ...(features.result
-            ? ["`_result` returns a declared error as a `Fail`."]
+            ? [
+              features.succeeds
+                ? "`_result` returns a declared success as an `Ok` and a declared error as a `Fail`."
+                : "`_result` returns a declared error as a `Fail`.",
+            ]
             : []),
           ...(features.paginated
             ? ["`_pages` and `_items` follow a paginated list to its end."]
@@ -729,7 +818,10 @@ function operationMethods(
   const { operation, label } = item;
   const { def, wait, iterator, loop } = words;
   const constant = item.method.toUpperCase();
-  const response = item.response ?? "object";
+  // A plain call resolves with the body of any success.
+  const response = [
+    ...new Set([item.response ?? "object", ...item.successes.values()]),
+  ].join(" | ");
 
   const parameters = [
     "self",
@@ -751,7 +843,16 @@ function operationMethods(
     ...signature(4, `${def} ${item.method}`, parameters, response),
     ...docstring(8, `Call \`${label}\`.${summary ? `\n\n${summary}` : ""}`),
     ...fit(8, "response = ", send),
-    ...fit(8, "return ", `_expect(response, _${constant}_RESPONSE)`),
+    ...(item.successes.size > 0
+      ? [
+        ...fit(
+          8,
+          "answer = ",
+          `_answer(response, _${constant}_RESPONSE, _${constant}_SUCCESSES)`,
+        ),
+        "        return answer.body if isinstance(answer, Ok) else answer",
+      ]
+      : fit(8, "return ", `_expect(response, _${constant}_RESPONSE)`)),
   ];
 
   if (item.result) {
@@ -760,13 +861,23 @@ function operationMethods(
       ...signature(4, `${def} ${item.method}_result`, parameters, item.result),
       ...docstring(
         8,
-        `Call \`${label}\`, with the declared errors as values.`,
+        `Call \`${label}\`, with the declared ${
+          item.successes.size > 0 && item.errors.size > 0
+            ? "successes and errors"
+            : item.successes.size > 0
+            ? "successes"
+            : "errors"
+        } as values.`,
       ),
       ...fit(8, "response = ", send),
       ...fit(
         8,
         "return ",
-        `_result(response, _${constant}_RESPONSE, _${constant}_ERRORS)`,
+        item.successes.size > 0 && item.errors.size > 0
+          ? `_outcome(response, _${constant}_RESPONSE, _${constant}_SUCCESSES, _${constant}_ERRORS)`
+          : item.successes.size > 0
+          ? `_answer(response, _${constant}_RESPONSE, _${constant}_SUCCESSES)`
+          : `_result(response, _${constant}_RESPONSE, _${constant}_ERRORS)`,
       ),
     );
   }

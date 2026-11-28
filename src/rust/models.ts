@@ -301,7 +301,7 @@ export function documentation(text: string, indent = 0): string[] {
 }
 
 /** `a`, `a and b`, `a, b and c`. */
-function listed(items: readonly string[]): string {
+export function listed(items: readonly string[]): string {
   return items.length <= 1
     ? items.join("")
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;

@@ -3,11 +3,13 @@
  *
  * The generated module holds, in this order:
  *
- * - a serde type for every request part, response and declared error body
- * - an error enum per operation that declares errors, one variant per
- *   status, named as the status is: a handler returns
- *   `Result<Response, Error>`, and a status the operation does not
- *   declare cannot be written
+ * - a serde type for every request part, response, declared success and
+ *   declared error body
+ * - a success enum per operation that declares successes besides its
+ *   response, and an error enum per operation that declares errors: one
+ *   variant per status, named as the status is. A handler returns
+ *   `Result<Response, Error>`, or `Result<Success, Error>`, and a status
+ *   the operation does not declare cannot be written
  * - `Handlers`: a trait with one method per operation. The application
  *   implements it in a module of its own; a method that is missing or no
  *   longer fits the routes does not compile
@@ -118,6 +120,31 @@ interface DeclaredError {
 }
 
 /**
+ * A success of an operation that declares successes besides its
+ * response: that response, or one of the others.
+ */
+interface DeclaredSuccess {
+  readonly status: string;
+  /** The type of its body; none for an operation without a response. */
+  readonly type?: string | undefined;
+  /** The variant of the operation's success enum: the status by name. */
+  readonly variant: string;
+  /** The status as a `StatusCode` expression. */
+  readonly code: string;
+  /**
+   * The static that holds the schema of its body, for a success declared
+   * besides the response: the response is checked as the operation's own.
+   */
+  readonly schema?: string | undefined;
+}
+
+/** The variant that stands for a status in an enum of statuses. */
+export function variantOf(status: string): string {
+  const name = STATUS_NAMES[status];
+  return name ? pascalCase(name.toLowerCase()) : `Status${status}`;
+}
+
+/**
  * A status as a `StatusCode` expression: its constant, or `status(code)`,
  * a function of the module, for a status `http` has no constant for.
  */
@@ -144,6 +171,13 @@ interface Rendered {
    * operation sets, else 200 with a response and 204 without.
    */
   readonly success: string;
+  /**
+   * Every success, by status, when the operation declares successes
+   * besides its response; else none.
+   */
+  readonly successes: readonly DeclaredSuccess[];
+  /** Name of the success enum, when the operation declares successes. */
+  readonly successEnum?: string | undefined;
   readonly errors: readonly DeclaredError[];
   /** Name of the error enum, when the operation declares errors. */
   readonly errorEnum?: string | undefined;
@@ -228,16 +262,32 @@ export function renderAxum(
     const body = part("Body", "body", operation.body, false);
     const response = part("Response", "response", operation.response, false);
     const errors = Object.entries(operation.errors ?? {}).map(
-      ([status, schema]) => {
-        const name = STATUS_NAMES[status];
-        return {
-          status,
-          ...part(`Error${status}`, `${status} body`, schema, false)!,
-          variant: name ? pascalCase(name.toLowerCase()) : `Status${status}`,
-          code: statusCode(Number(status)),
-        };
-      },
+      ([status, schema]) => ({
+        status,
+        ...part(`Error${status}`, `${status} body`, schema, false)!,
+        variant: variantOf(status),
+        code: statusCode(Number(status)),
+      }),
     );
+    // The operation's own success and the ones declared besides it, by
+    // status: a handler returns one of them.
+    const own = operation.status ?? (response ? 200 : 204);
+    const successes: DeclaredSuccess[] = operation.successes
+      ? [
+        {
+          status: String(own),
+          ...(response && { type: response.type }),
+          variant: variantOf(String(own)),
+          code: statusCode(own),
+        },
+        ...Object.entries(operation.successes).map(([status, schema]) => ({
+          status,
+          ...part(`Response${status}`, `${status} body`, schema, false)!,
+          variant: variantOf(status),
+          code: statusCode(Number(status)),
+        })),
+      ].sort((a, b) => Number(a.status) - Number(b.status))
+      : [];
 
     // An event stream: an enum with a variant per event, each with the
     // type of that event's data.
@@ -278,7 +328,9 @@ export function renderAxum(
       ...(query && { query: query.type }),
       ...(body && { body: body.type }),
       ...(response && { response: response.type }),
-      success: statusCode(operation.status ?? (response ? 200 : 204)),
+      success: statusCode(own),
+      successes,
+      ...(successes.length > 0 && { successEnum: `${base}Success` }),
       errors,
       ...(errors.length > 0 && { errorEnum: `${base}Error` }),
       ...(stream && { stream }),
@@ -287,10 +339,13 @@ export function renderAxum(
 
   // Rendered first: what the types use decides what is imported.
   const types = models.render();
+  const succeeding = rendered.filter((item) => item.successEnum);
   const failing = rendered.filter((item) => item.errorEnum);
   const streaming = rendered.filter((item) => item.stream);
-  const unnamed = failing.some((item) =>
-    item.errors.some((error) => error.code.startsWith("status("))
+  const unnamed = rendered.some((item) =>
+    [...item.successes, ...item.errors].some((declared) =>
+      declared.code.startsWith("status(")
+    )
   );
 
   const lines: string[] = [
@@ -328,6 +383,11 @@ export function renderAxum(
     "//! | --- | --- | --- |",
     "//! | 200, or the operation's own | the handler returned a response | the response |",
     "//! | 204, or the operation's own | the operation has no response | none |",
+    ...(succeeding.length > 0
+      ? [
+        "//! | another declared success | the handler returned that success | its body |",
+      ]
+      : []),
     "//! | a declared status | the handler returned that error | its body |",
     "//! | 400 | the request does not fit the contract | see below |",
     '//! | 415 | the body is not JSON | `{"error": "..."}` |',
@@ -374,12 +434,19 @@ export function renderAxum(
     ...banner("Handlers"),
     INTERNAL_ERROR,
     "",
+    ...succeeding.flatMap((item) => successEnum(item)),
     ...failing.flatMap((item) => errorEnum(item, graph)),
     "/// The operations of the API, one method each.",
     "///",
     "/// A method returns the response, or fails. What an operation declares as",
     "/// an error is a variant of its error type, named as the status is; any",
     "/// other failure is an [`InternalError`], which every error converts into.",
+    ...(succeeding.length > 0
+      ? [
+        "/// An operation that declares successes besides its response returns",
+        "/// its success type instead, with a variant per status in the same way.",
+      ]
+      : []),
     "pub trait Handlers: Send + Sync + 'static {",
   ];
   rendered.forEach((item, i) => {
@@ -460,11 +527,72 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
   ];
 }
 
-/** What a handler returns: the response, or how it failed. */
+/** What a handler returns: the response or the success, or how it failed. */
 function returns(item: Rendered): string {
-  return `Result<${item.response ?? "()"}, ${
+  return `Result<${item.successEnum ?? item.response ?? "()"}, ${
     item.errorEnum ?? "InternalError"
   }>`;
+}
+
+function successEnum(item: Rendered): string[] {
+  const name = item.successEnum!;
+  return [
+    ...documentation(
+      `How \`${item.label}\` succeeds: with its response, or with a ` +
+        "success it declares besides. Each is answered with its status, " +
+        "its body checked against the schema of that status.",
+    ),
+    "#[derive(Debug, Clone, PartialEq)]",
+    `pub enum ${name} {`,
+    ...item.successes.flatMap((success) =>
+      success.type
+        ? [
+          `    /// ${success.status}, with its body.`,
+          `    ${success.variant}(${success.type}),`,
+        ]
+        : [
+          `    /// ${success.status}, without a body.`,
+          `    ${success.variant},`,
+        ]
+    ),
+    "}",
+    "",
+    `impl ${name} {`,
+    "    /// The status the success is answered with.",
+    "    #[must_use]",
+    "    pub fn status(&self) -> StatusCode {",
+    "        match self {",
+    ...item.successes.map((success) =>
+      `            Self::${success.variant}${
+        success.type ? "(_)" : ""
+      } => ${success.code},`
+    ),
+    "        }",
+    "    }",
+    "",
+    "    fn respond(&self, operation: &runtime::Operation) -> Response {",
+    "        match self {",
+    ...item.successes.flatMap((success) =>
+      !success.type
+        ? [
+          `            Self::${success.variant} => ${success.code}.into_response(),`,
+        ]
+        : success.schema
+        ? arm(12, `Self::${success.variant}(body)`, "operation.succeed(", [
+          success.code,
+          `&contract::${success.schema}`,
+          "body",
+        ])
+        : arm(12, `Self::${success.variant}(body)`, "operation.respond(", [
+          success.code,
+          "body",
+        ])
+    ),
+    "        }",
+    "    }",
+    "}",
+    "",
+  ];
 }
 
 function errorEnum(item: Rendered, graph: TypeGraph): string[] {
@@ -549,7 +677,7 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
  * when the arguments are wider than rustfmt's `fn_call_width`; otherwise
  * on one line, or the call in a block when the line is too long.
  */
-function arm(
+export function arm(
   indent: number,
   pattern: string,
   open: string,
@@ -706,7 +834,9 @@ function route(item: Rendered): string[] {
           : `Some(Duration::from_millis(${keepAlive}))`,
       ])
       : [
-        item.response
+        item.successEnum
+          ? "        Ok(success) => success.respond(operation),"
+          : item.response
           ? `        Ok(response) => operation.respond(${item.success}, &response),`
           : `        Ok(()) => ${item.success}.into_response(),`,
       ]),

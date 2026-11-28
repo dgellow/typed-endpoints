@@ -6,7 +6,7 @@
  * module brings a small router.
  *
  * - endpoint() / sseEndpoint() — define typed API methods
- * - fail() — answer with an error response the endpoint declares
+ * - ok() / fail() — answer with a success or an error the endpoint declares
  * - createApiHandlers() — handlers `(request, params) => Response`
  * - createRouter() — one fetch handler from a table of routes
  * - fileRouter() — the same from a directory of route files
@@ -51,7 +51,14 @@ export type {
   HandlerSseMethodDef,
   Integration,
 } from "../core/handlers.ts";
-export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
+export {
+  type DeclaredFailure,
+  type DeclaredSuccess,
+  fail,
+  Failure,
+  ok,
+  Success,
+} from "../core/handlers.ts";
 
 /** Path parameters of a matched route. */
 export type RouteParams = Readonly<Record<string, string>>;

@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import { applyDependentResponse, expansion, projection } from "./dependent.ts";
 import { createApiHandlers, endpoint } from "../integrations/fetch.ts";
-import { fail } from "./handlers.ts";
+import { fail, ok } from "./handlers.ts";
 
 const User = z.object({
   id: z.string(),
@@ -685,5 +685,139 @@ Deno.test("status: what a handler may return follows the status, at compile time
     // Without a response: nothing, or a Response.
     endpoint({ status: 202, handler: () => {} });
     endpoint({ handler: () => new Response(null, { status: 202 }) });
+  }
+});
+
+// =============================================================================
+// Declared successes: ok()
+// =============================================================================
+
+Deno.test("ok(): a declared success is parsed by its schema and sent with its status", async () => {
+  const stored = new Map<string, z.input<typeof User>>([["1", ada]]);
+  const { PUT } = createApiHandlers({
+    PUT: endpoint({
+      body: User,
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      handler: (_request, { body }) => {
+        const created = !stored.has(body.id);
+        stored.set(body.id, body);
+        return created ? ok(201, { ...body, extra: "not sent" }) : body;
+      },
+    }),
+  });
+  const put = (user: unknown) =>
+    PUT(
+      new Request("http://x/users", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(user),
+      }),
+    );
+
+  const created = await put({ id: "2", name: "Grace", email: "g@x.test" });
+  assertEquals(created.status, 201);
+  assertEquals(created.headers.get("Content-Type"), "application/json");
+  // Parsed with the schema declared for 201: default applied, key stripped.
+  assertEquals(await created.json(), {
+    id: "2",
+    name: "Grace",
+    email: "g@x.test",
+    role: "member",
+  });
+  const replaced = await put({ id: "2", name: "Grace", email: "g@x.test" });
+  assertEquals(replaced.status, 200);
+});
+
+Deno.test("ok(): a status the endpoint does not declare as a success is not sent", async () => {
+  const { GET } = createApiHandlers({
+    GET: endpoint({
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      handler: (request) => {
+        const kind = new URL(request.url).searchParams.get("kind");
+        // Handlers that bypass their types.
+        if (kind === "undeclared") return ok(202, ada) as never;
+        if (kind === "error") return ok(404, { error: "not_found" }) as never;
+        if (kind === "body") return ok(201, { id: "1" }) as never;
+        return fail(201, ada) as never;
+      },
+    }),
+  });
+  for (const kind of ["undeclared", "error", "body", "fail"]) {
+    const { result, errors } = await captureErrors(() =>
+      GET(new Request(`http://x/users?kind=${kind}`))
+    );
+    assertEquals(result.status, 500, kind);
+    assertEquals(errors.length, 1, kind);
+  }
+});
+
+Deno.test("ok(): a success in responses that cannot be one is refused when the handlers are made", () => {
+  const refused = (def: Record<string, unknown>) => {
+    try {
+      createApiHandlers({ POST: { handler: () => {}, ...def } });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return undefined;
+  };
+  assertEquals(
+    refused({ response: User, responses: { 200: User } }),
+    "POST: `responses` declares 200, the status a returned value is answered with; that one is `response`",
+  );
+  assertEquals(
+    refused({ response: User, status: 201, responses: { 201: User } }),
+    "POST: `responses` declares 201, the status a returned value is answered with; that one is `response`",
+  );
+  assertEquals(
+    refused({ responses: { 204: User } }),
+    "POST: `responses` declares 204, which has no body; a success in `responses` is one of 200, 201, 202, 203",
+  );
+  // Without a response, a returned nothing is a 204: a 200 can be declared.
+  assertEquals(refused({ responses: { 200: User } }), undefined);
+  assertEquals(
+    refused({ response: User, status: 201, responses: { 200: User } }),
+    undefined,
+  );
+});
+
+Deno.test("ok(): the status and the body are checked at compile time", () => {
+  const never = false as boolean;
+  if (never) {
+    endpoint({
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      handler: () => ok(201, ada),
+    });
+    endpoint({
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      // @ts-expect-error 202 is not a success the endpoint declares
+      handler: () => ok(202, ada),
+    });
+    endpoint({
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      // @ts-expect-error 404 is an error: fail(), not ok()
+      handler: () => ok(404, { error: "not_found", id: "1" }),
+    });
+    endpoint({
+      response: User,
+      responses: { 201: Team },
+      // @ts-expect-error the body declared for 201 is a team
+      handler: () => ok(201, ada),
+    });
+    endpoint({
+      response: User,
+      responses: { 201: User },
+      // @ts-expect-error a success is not a failure
+      handler: () => fail(201, ada),
+    });
+    // Without a response: a declared success, or nothing.
+    endpoint({
+      responses: { 200: Team },
+      handler: () => ok(200, { id: "t", title: "Core" }),
+    });
   }
 });

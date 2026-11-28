@@ -3,8 +3,10 @@
  *
  * The generated module holds:
  *
- * - a serde type for every request part, response and declared error
- *   body: the types the axum module has
+ * - a serde type for every request part, response, declared success and
+ *   declared error body: the types the axum module has
+ * - a success enum per operation that declares successes besides its
+ *   response, one variant per status: what a call to it returns
  * - `Error`: why a call did not return what its operation declares
  * - an error enum per operation that declares errors, one variant per
  *   status, and `Other` for everything else: a declared error is a value
@@ -31,7 +33,7 @@ import {
   type JsonSchema,
 } from "../contract/index.ts";
 import { pascalCase, TypeGraph } from "../contract/types.ts";
-import { STATUS_NAMES } from "./axum.ts";
+import { arm, variantOf } from "./axum.ts";
 import {
   CLIENT_ERROR,
   CLIENT_PAGES,
@@ -42,6 +44,7 @@ import {
   constantCase,
   documentation,
   identifier,
+  listed,
   RustModels,
   snakeCase,
   wrapped,
@@ -63,6 +66,18 @@ interface DeclaredError {
   readonly variant: string;
 }
 
+/**
+ * A success of an operation that declares successes besides its
+ * response: that response, or one of the others.
+ */
+interface DeclaredSuccess {
+  readonly status: string;
+  /** The type of its body; none for an operation without a response. */
+  readonly type?: string | undefined;
+  /** The variant of the operation's success enum: the status by name. */
+  readonly variant: string;
+}
+
 /** One operation, with the Rust names the module gives its parts. */
 interface Rendered {
   readonly operation: ContractOperation;
@@ -73,6 +88,13 @@ interface Rendered {
   readonly query?: string | undefined;
   readonly body?: string | undefined;
   readonly response?: string | undefined;
+  /**
+   * Every success, by status, when the operation declares successes
+   * besides its response; else none.
+   */
+  readonly successes: readonly DeclaredSuccess[];
+  /** Name of the success enum, when the operation declares successes. */
+  readonly successEnum?: string | undefined;
   readonly errors: readonly DeclaredError[];
   /** Name of the error enum, when the operation declares errors. */
   readonly errorEnum?: string | undefined;
@@ -131,15 +153,29 @@ export function renderRustClient(
     const body = part("Body", "body", operation.body, false);
     const response = part("Response", "response", operation.response, false);
     const errors = Object.entries(operation.errors ?? {}).map(
-      ([status, schema]) => {
-        const name = STATUS_NAMES[status];
-        return {
-          status,
-          type: part(`Error${status}`, `${status} body`, schema, false)!,
-          variant: name ? pascalCase(name.toLowerCase()) : `Status${status}`,
-        };
-      },
+      ([status, schema]) => ({
+        status,
+        type: part(`Error${status}`, `${status} body`, schema, false)!,
+        variant: variantOf(status),
+      }),
     );
+    // The operation's own success and the ones declared besides it, by
+    // status: a call returns one of them.
+    const own = String(operation.status ?? (response ? 200 : 204));
+    const successes: DeclaredSuccess[] = operation.successes
+      ? [
+        {
+          status: own,
+          ...(response && { type: response }),
+          variant: variantOf(own),
+        },
+        ...Object.entries(operation.successes).map(([status, schema]) => ({
+          status,
+          type: part(`Response${status}`, `${status} body`, schema, false)!,
+          variant: variantOf(status),
+        })),
+      ].sort((a, b) => Number(a.status) - Number(b.status))
+      : [];
 
     let pages: Rendered["pages"];
     if (operation.pagination && operation.response) {
@@ -161,6 +197,8 @@ export function renderRustClient(
       ...(query && { query }),
       ...(body && { body }),
       ...(response && { response }),
+      successes,
+      ...(successes.length > 0 && { successEnum: `${base}Success` }),
       errors,
       ...(errors.length > 0 && { errorEnum: `${base}Error` }),
       ...(pages && { pages }),
@@ -170,6 +208,7 @@ export function renderRustClient(
   // Rendered first: what the types use decides what is imported.
   const types = models.render();
   const paginated = rendered.some((item) => item.pages);
+  const succeeding = rendered.filter((item) => item.successEnum);
   const failing = rendered.filter((item) => item.errorEnum);
 
   const lines: string[] = [
@@ -183,6 +222,13 @@ export function renderRustClient(
     "//! returns its response as the type the contract declares. An error the",
     "//! operation declares is a variant of its error type; anything else is",
     "//! an [`Error`].",
+    ...(succeeding.length > 0
+      ? [
+        "//!",
+        "//! An operation that declares successes besides its response has a",
+        "//! success type, with a variant per status: a call returns that.",
+      ]
+      : []),
     "//!",
     "//! # Crates",
     "//!",
@@ -212,6 +258,7 @@ export function renderRustClient(
     ...banner("Types"),
     ...types,
     ...(models.usesMaybeAbsent ? [MAYBE_ABSENT, ""] : []),
+    ...succeeding.flatMap(successEnum),
     ...banner("Errors"),
     CLIENT_ERROR,
     "",
@@ -320,9 +367,35 @@ function paginationStatic(
   ];
 }
 
-/** What a call returns: the response, or how it failed. */
+/** What a call returns: the response or the success, or how it failed. */
 function returns(item: Rendered): string {
-  return `Result<${item.response ?? "()"}, ${item.errorEnum ?? "Error"}>`;
+  return `Result<${item.successEnum ?? item.response ?? "()"}, ${
+    item.errorEnum ?? "Error"
+  }>`;
+}
+
+function successEnum(item: Rendered): string[] {
+  return [
+    ...documentation(
+      `How \`${item.label}\` succeeds: with its response, or with a ` +
+        "success it declares besides, told apart by status.",
+    ),
+    "#[derive(Debug, Clone, PartialEq)]",
+    `pub enum ${item.successEnum} {`,
+    ...item.successes.flatMap((success) =>
+      success.type
+        ? [
+          `    /// ${success.status}, with its body.`,
+          `    ${success.variant}(${success.type}),`,
+        ]
+        : [
+          `    /// ${success.status}, without a body.`,
+          `    ${success.variant},`,
+        ]
+    ),
+    "}",
+    "",
+  ];
 }
 
 function errorEnum(item: Rendered): string[] {
@@ -444,13 +517,24 @@ function methods(item: Rendered): string[] {
     ? `${
       declared.join(", ")
     }; any other failure is [\`${item.errorEnum}::Other\`].`
+    : item.successEnum
+    ? "If the request cannot be sent, or the answer is not a success the operation declares."
     : "If the request cannot be sent, or the answer is not the response of the operation.";
+  const successesDoc = item.successEnum
+    ? `\n\nReturns ${
+      listed(
+        item.successes.map((success) =>
+          `[\`${item.successEnum}::${success.variant}\`] for a ${success.status}`
+        ),
+      )
+    }.`
+    : "";
 
   const lines: string[] = [
     ...documentation(
       `\`${label}\`${
         summary ? `: ${summary}` : ""
-      }\n\n# Errors\n\n${errorsDoc}`,
+      }${successesDoc}\n\n# Errors\n\n${errorsDoc}`,
       4,
     ),
     ...wrapped(
@@ -461,13 +545,30 @@ function methods(item: Rendered): string[] {
     ),
     ...path,
     ...send,
-    ...(item.errorEnum
+    ...(item.successEnum || item.errorEnum
       ? [
         "        match answer.status() {",
-        ...item.errors.map((error) =>
-          `            ${error.status} => Err(${item.errorEnum}::${error.variant}(answer.declared()?)),`
+        // A success is told by its status: one the operation does not
+        // declare is not read as another.
+        ...item.successes.flatMap((declared) =>
+          declared.type
+            ? arm(12, declared.status, "Ok(", [
+              `${item.successEnum}::${declared.variant}(answer.success()?)`,
+            ])
+            : [
+              `            ${declared.status} => Ok(${item.successEnum}::${declared.variant}),`,
+            ]
         ),
-        `            _ => Ok(${success}?),`,
+        ...item.errors.flatMap((error) =>
+          arm(12, error.status, "Err(", [
+            `${item.errorEnum}::${error.variant}(answer.declared()?)`,
+          ])
+        ),
+        item.successEnum
+          ? `            _ => Err(answer.unexpected()${
+            item.errorEnum ? ".into()" : ""
+          }),`
+          : `            _ => Ok(${success}?),`,
         "        }",
       ]
       : [`        ${success}`]),

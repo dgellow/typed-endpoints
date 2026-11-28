@@ -262,6 +262,24 @@ export function conformance(
     assertEquals(await api.notes.retrieve(created.id), replaced);
   });
 
+  test("an upsert answers 201 when it creates and 200 when it replaces", async () => {
+    const api = client();
+    const id = `upsert-${label}`;
+    const body = { title: "first", tags: [] };
+    const created = await api.notes.update.result(id, body);
+    assertType<Equal<typeof created.status, 200 | 201>>();
+    assertEquals(created.ok && created.status, 201);
+    const replaced = await api.notes.update.result(id, {
+      ...body,
+      tags: ["b"],
+    });
+    assertEquals(replaced.ok && replaced.status, 200);
+    if (!replaced.ok) throw new Error("the replace failed");
+    assertEquals(replaced.data, { id, likes: 0, title: "first", tags: ["b"] });
+    // A plain call resolves with the body of either success.
+    assertEquals((await api.notes.update(id, body)).tags, []);
+  });
+
   test("a success has the status the operation sets", async () => {
     const api = client();
     const created = await api.notes.create.result({
@@ -1032,7 +1050,8 @@ export function conformance(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: "lawful", tags: ["x"] }),
     });
-    assertEquals(created.status, 200);
+    // A PUT that creates the note is a 201, one that replaces it a 200.
+    assertEquals(created.status, 201);
     await created.body?.cancel();
 
     // Generated bodies, GET and PUT: the four lens laws hold.

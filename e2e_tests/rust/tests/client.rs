@@ -53,10 +53,10 @@ async fn a_note_is_created_read_replaced_and_deleted() {
     assert_eq!(read, created);
 
     let title = unique("replaced");
-    let replaced = client
-        .notes_update(&created.id, &note(&title, &[]))
-        .await
-        .expect("it is replaced");
+    let replaced = match client.notes_update(&created.id, &note(&title, &[])).await {
+        Ok(api::NotesUpdateSuccess::Ok(replaced)) => replaced,
+        other => panic!("expected the 200 of a replace, got {other:?}"),
+    };
     assert_eq!(replaced.title, title);
     assert_eq!(replaced.tags, Vec::<String>::new());
 
@@ -91,6 +91,33 @@ async fn a_declared_error_is_a_variant_with_its_body() {
         Err(api::NotesCreateError::Conflict(body)) => assert_eq!(body.title, title),
         other => panic!("expected the declared 409, got {other:?}"),
     }
+}
+
+#[tokio::test]
+#[ignore = "needs a server: run by ./scripts/test-rust"]
+async fn a_declared_success_is_a_variant_of_its_own() {
+    let client = client();
+    // A PUT to an id that has no note creates it: the declared 201.
+    let id = unique("upsert");
+    let body = note("upserted", &["a"]);
+    let created = client
+        .notes_update(&id, &body)
+        .await
+        .expect("the note is created");
+    let expected = api::Note {
+        id: id.clone(),
+        likes: 0,
+        title: "upserted".to_owned(),
+        tags: vec!["a".to_owned()],
+        pinned: None,
+    };
+    assert_eq!(created, api::NotesUpdateSuccess::Created(expected.clone()));
+    // The same PUT again replaces it: the 200 of the response.
+    let replaced = client
+        .notes_update(&id, &body)
+        .await
+        .expect("the note is replaced");
+    assert_eq!(replaced, api::NotesUpdateSuccess::Ok(expected));
 }
 
 #[tokio::test]

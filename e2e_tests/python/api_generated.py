@@ -63,6 +63,17 @@ class InvalidRequest(BaseModel):
     issues: list[InvalidRequestIssue]
 
 
+@dataclass(frozen=True)
+class Ok[StatusT: int, BodyT]:
+    """A success the operation declares besides its response.
+
+    Its status, and its body.
+    """
+
+    status: StatusT
+    body: BodyT
+
+
 # =============================================================================
 # Models
 # =============================================================================
@@ -488,7 +499,7 @@ type NotesListResult = NotesListResponse | Response
 type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409] | Response
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound] | Response
 type NotesRetrieveResult = Note | Fail[Literal[404], NotFound] | Response
-type NotesUpdateResult = Note | Response
+type NotesUpdateResult = Note | Ok[Literal[201], Note] | Response
 type NotesLikesCreateResult = Fail[Literal[404], NotFound] | Response | None
 type OddCreateResult = OddCreateResponse | Response
 type ShapesCreateResult = ShapesCreateResponse | Response
@@ -900,6 +911,7 @@ _NOTES_DELETE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_RETRIEVE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
 _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
+_NOTES_UPDATE_SUCCESSES: dict[int, TypeAdapter[Any]] = {201: TypeAdapter(Note)}
 _NOTES_UPDATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
 _NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _ODD_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(OddCreateResponse)
@@ -1071,6 +1083,7 @@ def _add_notes_update(router: APIRouter, handlers: Handlers) -> None:
         response_model=None,
         responses={
             200: {"model": Note},
+            201: {"model": Note},
             400: {"model": InvalidRequest},
             415: {"model": InvalidRequest},
         },
@@ -1083,7 +1096,7 @@ def _add_notes_update(router: APIRouter, handlers: Handlers) -> None:
             "PUT /api/notes/{id}",
             handlers.notes_update(params=params, body=body),
             _NOTES_UPDATE_RESPONSE,
-            _NOTES_UPDATE_ERRORS,
+            _NOTES_UPDATE_SUCCESSES | _NOTES_UPDATE_ERRORS,
         )
 
 
@@ -1937,26 +1950,38 @@ def _dump(adapter: TypeAdapter[Any], value: object) -> object:
     )
 
 
-def _failure(
-    where: str, failure: Fail[int, object], errors: dict[int, TypeAdapter[Any]]
+def _declared(
+    where: str,
+    answer: Ok[int, object] | Fail[int, object],
+    declared: dict[int, TypeAdapter[Any]],
 ) -> Response:
-    """Turn a failure a handler returned into the response of its status."""
-    declared = errors.get(failure.status)
-    if declared is None:
+    """Turn a declared success or failure into the response of its status.
+
+    A success has a status from 200 to 299, a failure one from 400 up: an
+    answer of the other kind is not declared, whatever its status.
+    """
+    if isinstance(answer, Ok):
+        kind = "answered"
+        fits = HTTPStatus.OK <= answer.status < HTTPStatus.MULTIPLE_CHOICES
+    else:
+        kind = "failed"
+        fits = answer.status >= HTTPStatus.BAD_REQUEST
+    adapter = declared.get(answer.status) if fits else None
+    if adapter is None:
         logger.error(
-            "%s: the handler failed with status %s, which the operation "
-            "does not declare",
+            "%s: the handler %s with status %s, which the operation does not declare",
             where,
-            failure.status,
+            kind,
+            answer.status,
         )
         return _internal_error()
     try:
-        return JSONResponse(_dump(declared, failure.body), status_code=failure.status)
+        return JSONResponse(_dump(adapter, answer.body), status_code=answer.status)
     except ValidationError:
         logger.exception(
-            "%s: the body of the %s failure does not match its schema",
+            "%s: the body of the %s answer does not match its schema",
             where,
-            failure.status,
+            answer.status,
         )
         return _internal_error()
 
@@ -1965,18 +1990,21 @@ async def _respond(
     where: str,
     pending: Awaitable[object],
     response: TypeAdapter[Any] | None,
-    errors: dict[int, TypeAdapter[Any]],
+    declared: dict[int, TypeAdapter[Any]],
     status: int | None = None,
 ) -> Response:
     """Turn what a handler returned into the response of the operation.
 
     The status of a success is the one the operation sets, if it sets one.
+    The other successes and the failures it declares are by status in
+    declared.
     """
     result = await pending
     if isinstance(result, Response):
         return result
-    if isinstance(result, Fail):
-        return _failure(where, cast("Fail[int, object]", result), errors)
+    if isinstance(result, Ok | Fail):
+        answer = cast("Ok[int, object] | Fail[int, object]", result)
+        return _declared(where, answer, declared)
     if response is None and result is None:
         return Response(status_code=status or HTTPStatus.NO_CONTENT)
     if status == HTTPStatus.NO_CONTENT:

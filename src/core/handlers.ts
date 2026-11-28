@@ -15,6 +15,7 @@ import type { z } from "zod";
 import type {
   ApiMethodDef,
   DeclaredResponse,
+  DeclaredSuccessStatus,
   ErrorStatus,
   HttpMethod,
   ResponsesDef,
@@ -31,6 +32,9 @@ import { validateRequest, type ValidationError } from "./validation.ts";
 
 /** Property that marks a `Failure`, shared by every copy of this module. */
 const FAILURE: unique symbol = Symbol.for("typed-endpoints.failure") as never;
+
+/** Property that marks a `Success`, shared by every copy of this module. */
+const SUCCESS: unique symbol = Symbol.for("typed-endpoints.success") as never;
 
 /** Path parameters as a router hands them over. */
 export type RawParams = Readonly<
@@ -83,6 +87,9 @@ export interface HandlerMethodDef<
    *   server error: the client gets 500 and the issues are logged.
    * - nothing, when the method has no `response` schema: the answer is
    *   the method's `status` without a body, 204 by default.
+   * - `ok(status, body)` for a success the method declares in `responses`
+   *   besides its own: a 201 next to the 200 of `response`, for an
+   *   upsert. Typed, parsed and sent as `fail()` below.
    * - `fail(status, body)` for an error response the method declares in
    *   `responses`. The body is typed by the schema declared for that
    *   status, parsed with it, and sent as JSON with that status. A body
@@ -105,13 +112,79 @@ export interface HandlerMethodDef<
 /**
  * What a handler may return: a `Response`; when the method declares a
  * `response` schema, a value of that schema's input type, else nothing;
- * and, for each error status it declares in `responses`, a `fail()` with a
- * body of that status's schema.
+ * for each success it declares in `responses`, an `ok()` with a body of
+ * that status's schema; and, for each error status it declares there, a
+ * `fail()` with a body of that status's schema.
  */
 export type HandlerResult<TResponseSchema, TResponses = undefined> =
   | (TResponseSchema extends z.ZodType ? Response | z.input<TResponseSchema>
     : Response | void)
+  | DeclaredSuccess<TResponses>
   | DeclaredFailure<TResponses>;
+
+/**
+ * A declared success other than the method's own, as a handler returns
+ * it. Made by `ok()`.
+ */
+export class Success<TStatus extends number = number, TBody = unknown> {
+  /** Marks the value across copies of this module. */
+  readonly [SUCCESS] = true;
+
+  /**
+   * Create the success. Use `ok()`.
+   *
+   * @param status The HTTP status.
+   * @param body The response body.
+   */
+  constructor(
+    /** The HTTP status. */
+    readonly status: TStatus,
+    /** The response body. */
+    readonly body: TBody,
+  ) {}
+}
+
+/**
+ * Answer with a success the endpoint declares in `responses`, besides the
+ * one a returned value is answered with.
+ *
+ * ```ts
+ * PUT: endpoint({
+ *   params: z.object({ id: z.string() }),
+ *   body: NoteBody,
+ *   response: Note,               // 200: the note was replaced
+ *   responses: { 201: Note },     // 201: the note was created
+ *   handler: (_ctx, { params, body }) => {
+ *     const created = !notes.has(params.id);
+ *     const note = save(params.id, body);
+ *     return created ? ok(201, note) : note;
+ *   },
+ * })
+ * ```
+ *
+ * The status has to be a success (200 to 203) the endpoint declares in
+ * `responses`, and the body has to fit the schema declared for it: both
+ * are compile errors otherwise. The body is parsed with that schema before
+ * it is sent.
+ *
+ * @param status A success status the endpoint declares in `responses`.
+ * @param body The body, of the schema declared for the status.
+ */
+export function ok<const TStatus extends number, const TBody>(
+  status: TStatus,
+  body: TBody,
+): Success<TStatus, TBody> {
+  return new Success(status, body);
+}
+
+/** The `ok()` values a handler may return, given its `responses`. */
+export type DeclaredSuccess<TResponses> = TResponses extends ResponsesDef ? {
+    [S in DeclaredSuccessStatus<TResponses>]: Success<
+      S,
+      ReadonlyDeep<z.input<DeclaredResponse<TResponses, S>>>
+    >;
+  }[DeclaredSuccessStatus<TResponses>]
+  : never;
 
 /** A declared error response, as a handler returns it. Made by `fail()`. */
 export class Failure<TStatus extends number = number, TBody = unknown> {
@@ -240,37 +313,52 @@ function isFailure(value: unknown): value is Failure {
   return typeof value === "object" && value !== null && FAILURE in value;
 }
 
+function isSuccess(value: unknown): value is Success {
+  return typeof value === "object" && value !== null && SUCCESS in value;
+}
+
 /**
- * The response for a `fail()` a handler returned: the body parsed by the
- * schema declared for the status, as JSON with that status.
+ * The response for an `ok()` or a `fail()` a handler returned: the body
+ * parsed by the schema declared for the status, as JSON with that status.
+ * A status the endpoint does not declare for its kind (a success from
+ * `ok()`, an error from `fail()`) is a server error, as is a body the
+ * schema rejects.
  */
-function respondWithFailure(
+function respondWithDeclared(
   method: string,
   request: Request,
   def: { readonly responses?: ResponsesDef | undefined },
-  failure: Failure,
+  answer: Success | Failure,
 ): Response {
   const where = `${method} ${new URL(request.url).pathname}`;
-  const declared = def.responses?.[failure.status];
+  const [verb, fits] = isSuccess(answer)
+    ? ["answered", isBodySuccess(answer.status)]
+    : ["failed", answer.status >= 400];
+  const declared = fits ? def.responses?.[answer.status] : undefined;
   if (!declared) {
     console.error(
-      `${where}: the handler failed with status ${failure.status}, which the endpoint does not declare in \`responses\``,
+      `${where}: the handler ${verb} with status ${answer.status}, which the endpoint does not declare in \`responses\``,
     );
     return jsonError("Internal Server Error", 500);
   }
   const schema = "schema" in declared ? declared.schema : declared;
-  const parsed = schema.safeParse(failure.body);
+  const parsed = schema.safeParse(answer.body);
   if (!parsed.success) {
     console.error(
-      `${where}: the handler failed with a body that does not match the schema declared for ${failure.status}:`,
+      `${where}: the handler ${verb} with a body that does not match the schema declared for ${answer.status}:`,
       parsed.error.issues,
     );
     return jsonError("Internal Server Error", 500);
   }
   return new Response(JSON.stringify(parsed.data), {
-    status: failure.status,
+    status: answer.status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+/** Whether a status is a success with a body: 200 to 203. */
+function isBodySuccess(status: number): boolean {
+  return status >= 200 && status <= 203;
 }
 
 /** JSON error response */
@@ -536,8 +624,30 @@ const SUCCESS_STATUSES: readonly number[] = [
  */
 function checkStatus(
   method: string,
-  def: { readonly response?: unknown; readonly status?: unknown },
+  def: {
+    readonly response?: unknown;
+    readonly status?: unknown;
+    readonly responses?: ResponsesDef | undefined;
+  },
 ): void {
+  // A success in `responses` is answered with `ok()` and needs a body; the
+  // one a returned value is answered with is `response`.
+  const own = (def.status as number | undefined) ??
+    (def.response === undefined ? 204 : 200);
+  for (const key of Object.keys(def.responses ?? {})) {
+    const status = Number(key);
+    if (status < 200 || status > 299) continue;
+    if (!isBodySuccess(status)) {
+      throw new Error(
+        `${method}: \`responses\` declares ${status}, which has no body; a success in \`responses\` is one of 200, 201, 202, 203`,
+      );
+    }
+    if (status === own) {
+      throw new Error(
+        `${method}: \`responses\` declares ${status}, the status a returned value is answered with; that one is \`response\``,
+      );
+    }
+  }
   if (def.status === undefined) return;
   if (!SUCCESS_STATUSES.includes(def.status as number)) {
     throw new Error(
@@ -661,8 +771,8 @@ export function buildHandlers<
 
         const returned = await methodDef.handler(context, result.data);
         if (returned instanceof Response) return returned;
-        if (isFailure(returned)) {
-          return respondWithFailure(method, request, methodDef, returned);
+        if (isFailure(returned) || isSuccess(returned)) {
+          return respondWithDeclared(method, request, methodDef, returned);
         }
         return respondWith(method, request, methodDef, returned, result.data);
       };

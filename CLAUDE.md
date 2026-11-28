@@ -203,6 +203,13 @@ step's response `{ ok, status, body }` with one variant per declared status
 End to end: `e2e_tests/error_responses_test.ts`,
 `e2e_tests/protocol_outcome_test.ts`.
 
+A success besides `response` is declared the same way (`responses: { 201 }`, 200
+to 203) and answered with `ok(status, body)`, the `Success` twin of `Failure`.
+The client format writes the declared successes as `successes` and the status of
+`response` as `status`, which `result()` tells apart; the contract has
+`successes`; FastAPI answers an `Ok`, axum a success enum per operation. The
+conformance fixture's `PUT /api/notes/{id}` is an upsert.
+
 ## Key Concepts (Pagination)
 
 A pagination helper (`cursor.paginated()` and four more) returns the query

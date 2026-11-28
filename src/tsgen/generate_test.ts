@@ -154,3 +154,26 @@ Deno.test("generateTypes: a route that cannot be imported fails with its path", 
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("generateTypes: declared successes and a 204 in the client and types formats", async () => {
+  const routesDirs = [
+    new URL("./fixtures/statuses/routes/api", import.meta.url).pathname,
+  ];
+  const client = await generateTypes({ routesDirs, format: "client" });
+  const put = client.slice(client.indexOf("update: {"));
+  // The status of `response`, and the other success by status.
+  assertStringIncludes(put, "status: 200;");
+  assertStringIncludes(
+    put,
+    "successes: { 201: { id: string; text: string; created: true; }; };",
+  );
+  // A 204 has no body.
+  const del = client.slice(client.indexOf("delete: {"));
+  assertStringIncludes(del.slice(0, del.indexOf("};")), "response: undefined;");
+
+  const types = await generateTypes({ routesDirs, format: "types" });
+  assertStringIncludes(
+    types,
+    "export type DraftsPutResponse201 = { id: string; text: string; created: true; };",
+  );
+});

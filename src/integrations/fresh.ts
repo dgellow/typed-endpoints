@@ -5,7 +5,7 @@
  * and request handler creation with automatic Zod validation.
  *
  * - endpoint() / sseEndpoint() — define typed API methods
- * - fail() — answer with an error response the endpoint declares
+ * - ok() / fail() — answer with a success or an error the endpoint declares
  * - createApiHandlers() — wrap methods into Fresh route handlers with validation
  * - withState() — the same helpers typed with your app's state
  *
@@ -37,7 +37,14 @@ export type {
   HandlerSseMethodDef,
   Integration,
 } from "../core/handlers.ts";
-export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
+export {
+  type DeclaredFailure,
+  type DeclaredSuccess,
+  fail,
+  Failure,
+  ok,
+  Success,
+} from "../core/handlers.ts";
 
 /** Fresh-specific method definition with handler */
 export type FreshApiMethodDef<

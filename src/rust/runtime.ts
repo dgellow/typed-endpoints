@@ -1358,6 +1358,18 @@ mod runtime {
             self.answer(status, self.response, value)
         }
 
+        /// A success a handler returned that the operation declares besides
+        /// its response, as the response of that status, checked against the
+        /// schema the operation declares for it.
+        pub(super) fn succeed<T: Serialize>(
+            &self,
+            status: StatusCode,
+            schema: &'static Schema,
+            body: &T,
+        ) -> Response {
+            self.answer(status, Some(schema), body)
+        }
+
         /// A failure outside the contract: logged here, answered as a 500
         /// that says nothing about it.
         pub(super) fn internal(&self, error: &super::InternalError) -> Response {

@@ -5,8 +5,8 @@
  * text. A generator for another language needs them as data. A contract
  * lists every operation of the routes with its method, path template and
  * a JSON Schema (draft 2020-12) for each part, plus what JSON Schema does
- * not carry: the status of a success, which error statuses the operation
- * declares, and how its list is paginated.
+ * not carry: the status of a success, which other successes and which
+ * error statuses the operation declares, and how its list is paginated.
  *
  * Request parts (path parameters, query, body) describe what a client
  * sends: the input side of the Zod schema. The response, the declared
@@ -65,6 +65,11 @@ export interface ContractOperation {
    * a `response`, 204 without.
    */
   readonly status?: number | undefined;
+  /**
+   * Schemas of the successes declared besides `response`, by status (200
+   * to 203): a handler answers with one of them by `ok()`.
+   */
+  readonly successes?: Readonly<Record<string, JsonSchema>> | undefined;
   /** Schemas of the declared error bodies, by status (400 and above). */
   readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** For a server-sent event stream: the schema of each event's data. */
@@ -143,6 +148,7 @@ export async function generateContract(
       ...(schemas.body && { body: schemas.body }),
       ...(schemas.response && { response: schemas.response }),
       ...(endpoint.status !== undefined && { status: endpoint.status }),
+      ...(schemas.successes && { successes: schemas.successes }),
       ...(schemas.errors && { errors: schemas.errors }),
       ...(schemas.events && { events: schemas.events }),
       ...(endpoint.keepAlive !== undefined &&

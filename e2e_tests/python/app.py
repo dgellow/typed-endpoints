@@ -65,9 +65,11 @@ class Notes:
     async def notes_update(
         self, params: api.NotesUpdateParams, body: api.NotesUpdateBody
     ) -> api.NotesUpdateResult:
-        """Replace what the body speaks about; keep the likes."""
+        """Replace what the body speaks about, keeping the likes, or create."""
         current = self.notes.get(params.id)
-        return self._store(params.id, current.likes if current else 0, body)
+        if current is None:
+            return api.Ok(201, self._store(params.id, 0, body))
+        return self._store(params.id, current.likes, body)
 
     async def notes_delete(
         self, params: api.NotesDeleteParams, body: api.NotesDeleteBody

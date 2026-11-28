@@ -2,7 +2,7 @@
  * SvelteKit Integration (`+server.ts` endpoints)
  *
  * - endpoint() / sseEndpoint() — define typed API methods
- * - fail() — answer with an error response the endpoint declares
+ * - ok() / fail() — answer with a success or an error the endpoint declares
  * - createApiHandlers() — request handlers `(event) => Response`, to export
  *   by method name
  * - withEvent() — the same helpers typed with your `RequestEvent`
@@ -40,7 +40,14 @@ export type {
   HandlerSseMethodDef,
   Integration,
 } from "../core/handlers.ts";
-export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
+export {
+  type DeclaredFailure,
+  type DeclaredSuccess,
+  fail,
+  Failure,
+  ok,
+  Success,
+} from "../core/handlers.ts";
 
 /** What this module reads from SvelteKit's `RequestEvent`. */
 export interface SvelteKitEvent {

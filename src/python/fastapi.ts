@@ -160,6 +160,97 @@ def _dump(adapter: TypeAdapter[Any], value: object) -> object:
     )
 `.trim();
 
+/**
+ * Fixed part of a module whose operations declare successes besides their
+ * response: what a handler answers them with.
+ */
+const OK = `
+@dataclass(frozen=True)
+class Ok[StatusT: int, BodyT]:
+    """A success the operation declares besides its response.
+
+    Its status, and its body.
+    """
+
+    status: StatusT
+    body: BodyT
+`.trim();
+
+/**
+ * Fixed part of a module whose operations declare successes besides their
+ * response: what a handler returned, as the response.
+ */
+const RESPONSES_WITH_SUCCESSES = `
+def _declared(
+    where: str,
+    answer: Ok[int, object] | Fail[int, object],
+    declared: dict[int, TypeAdapter[Any]],
+) -> Response:
+    """Turn a declared success or failure into the response of its status.
+
+    A success has a status from 200 to 299, a failure one from 400 up: an
+    answer of the other kind is not declared, whatever its status.
+    """
+    if isinstance(answer, Ok):
+        kind = "answered"
+        fits = HTTPStatus.OK <= answer.status < HTTPStatus.MULTIPLE_CHOICES
+    else:
+        kind = "failed"
+        fits = answer.status >= HTTPStatus.BAD_REQUEST
+    adapter = declared.get(answer.status) if fits else None
+    if adapter is None:
+        logger.error(
+            "%s: the handler %s with status %s, which the operation does not declare",
+            where,
+            kind,
+            answer.status,
+        )
+        return _internal_error()
+    try:
+        return JSONResponse(_dump(adapter, answer.body), status_code=answer.status)
+    except ValidationError:
+        logger.exception(
+            "%s: the body of the %s answer does not match its schema",
+            where,
+            answer.status,
+        )
+        return _internal_error()
+
+
+async def _respond(
+    where: str,
+    pending: Awaitable[object],
+    response: TypeAdapter[Any] | None,
+    declared: dict[int, TypeAdapter[Any]],
+    status: int | None = None,
+) -> Response:
+    """Turn what a handler returned into the response of the operation.
+
+    The status of a success is the one the operation sets, if it sets one.
+    The other successes and the failures it declares are by status in
+    declared.
+    """
+    result = await pending
+    if isinstance(result, Response):
+        return result
+    if isinstance(result, Ok | Fail):
+        answer = cast("Ok[int, object] | Fail[int, object]", result)
+        return _declared(where, answer, declared)
+    if response is None and result is None:
+        return Response(status_code=status or HTTPStatus.NO_CONTENT)
+    if status == HTTPStatus.NO_CONTENT:
+        logger.error("%s: the handler returned a value, and a 204 has no body", where)
+        return _internal_error()
+    try:
+        body = result if response is None else _dump(response, result)
+    except ValidationError:
+        logger.exception(
+            "%s: the returned value does not match the response schema", where
+        )
+        return _internal_error()
+    return JSONResponse(body, status_code=status or HTTPStatus.OK)
+`.trim();
+
 /** Fixed part of the module: what a handler returned, as the response. */
 const RESPONSES = `
 def _failure(
@@ -378,6 +469,11 @@ interface Rendered {
     readonly body?: string | undefined;
   };
   readonly response?: string | undefined;
+  /**
+   * Successes declared besides the response, by status: their type
+   * expressions.
+   */
+  readonly successes: ReadonlyMap<string, string>;
   /** Declared error bodies by status: their type expressions. */
   readonly errors: ReadonlyMap<string, string>;
   /** What the handler returns: the name of that type. */
@@ -541,6 +637,12 @@ export function renderFastApi(
       body: constant("BODY", body, operation.body),
     };
     const response = part("Response", "response", operation.response, true);
+    const successes = new Map(
+      Object.entries(operation.successes ?? {}).map(([status, schema]) => [
+        status,
+        part(`Response${status}`, `${status} body`, schema, true)!,
+      ]),
+    );
     const errors = new Map(
       Object.entries(operation.errors ?? {}).map(([status, schema]) => [
         status,
@@ -558,6 +660,9 @@ export function renderFastApi(
           undefined,
           [
             ...(response ? [response] : []),
+            ...[...successes].map(([status, type]) =>
+              `Ok[Literal[${status}], ${type}]`
+            ),
             ...[...errors].map(([status, type]) =>
               `Fail[Literal[${status}], ${type}]`
             ),
@@ -582,6 +687,7 @@ export function renderFastApi(
         ...(constants.body && { body: constants.body }),
       },
       ...(response && { response }),
+      successes,
       errors,
       result,
       ...(stream && { stream }),
@@ -595,6 +701,7 @@ export function renderFastApi(
   const reads = takes("params") || takes("query") || takes("body");
   const streams = rendered.some((item) => item.stream);
   const answers = rendered.some((item) => !item.stream);
+  const succeeds = rendered.some((item) => item.successes.size > 0);
 
   // The checker compiles the patterns of the contract, with what the
   // models compile theirs with.
@@ -602,6 +709,7 @@ export function renderFastApi(
 
   const body: string[] = [
     PRELUDE,
+    ...(succeeds ? ["", "", OK] : []),
     "",
     "",
     ...banner("Models"),
@@ -694,7 +802,7 @@ export function renderFastApi(
   const responses = [
     ...(reads || answers ? [INTERNAL_ERROR] : []),
     DUMP,
-    ...(answers ? [RESPONSES] : []),
+    ...(answers ? [succeeds ? RESPONSES_WITH_SUCCESSES : RESPONSES] : []),
     ...(streams ? [STREAMS] : []),
   ];
   body.push("", "", ...banner("Responses"), responses.join("\n\n\n"));
@@ -797,6 +905,18 @@ function adapters(item: Rendered): string[] {
         `TypeAdapter(${item.response})`,
       )
       : []),
+    ...(item.successes.size > 0
+      ? assignment(
+        0,
+        `_${name}_SUCCESSES`,
+        "dict[int, TypeAdapter[Any]]",
+        `{${
+          [...item.successes].map(([status, type]) =>
+            `${status}: TypeAdapter(${type})`
+          ).join(", ")
+        }}`,
+      )
+      : []),
     ...assignment(
       0,
       `_${name}_ERRORS`,
@@ -842,7 +962,7 @@ function route(item: Rendered): string[] {
     ...(item.response && !item.stream
       ? [[operation.status ?? 200, item.response] as [number, string]]
       : []),
-    ...[...item.errors].map(([status, type]) =>
+    ...[...item.successes, ...item.errors].map(([status, type]) =>
       [Number(status), type] as [number, string]
     ),
     ...(read.length > 0 ? [[400, "InvalidRequest"] as [number, string]] : []),
@@ -910,7 +1030,11 @@ function route(item: Rendered): string[] {
       "return ",
       `await _respond(${where}, handlers.${item.method}(${
         passed.join(", ")
-      }), ${item.response ? `_${name}_RESPONSE` : "None"}, _${name}_ERRORS${
+      }), ${item.response ? `_${name}_RESPONSE` : "None"}, ${
+        item.successes.size > 0
+          ? `_${name}_SUCCESSES | _${name}_ERRORS`
+          : `_${name}_ERRORS`
+      }${
         operation.status === undefined ? "" : `, status=${operation.status}`
       })`,
     ),

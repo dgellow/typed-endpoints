@@ -50,6 +50,17 @@ export interface MethodDef {
    */
   readonly dependent?: true | undefined;
   /**
+   * The status of the success of `response`. Written by the type generator
+   * when the endpoint declares other successes, to tell them apart.
+   */
+  readonly status?: number | undefined;
+  /**
+   * Bodies of the successes the endpoint declares besides `response`, by
+   * status code (`responses` from 200 to 203; a handler answers with one
+   * by `ok()`). Written by the type generator.
+   */
+  readonly successes?: Record<number, unknown> | undefined;
+  /**
    * Bodies of the error responses the endpoint declares, by status code.
    * Written by the type generator from the endpoint's `responses`.
    */
@@ -195,8 +206,9 @@ export type CapturedOptionsArg<M, O, TNames extends string = never> =
   NeedsOptions<M, TNames> extends true ? [options: O] : [options?: O];
 
 /**
- * What a call ended with, as a value: the response, or one of the error
- * responses the endpoint declares, told apart by `ok` and `status`.
+ * What a call ended with, as a value: the response, another success the
+ * endpoint declares, or one of the error responses it declares, told apart
+ * by `ok` and `status`.
  *
  * ```ts
  * const result = await client.users.retrieve.result("42");
@@ -208,11 +220,25 @@ export type Outcome<M, TResponse> =
   | {
     /** The call succeeded. */
     readonly ok: true;
-    /** The HTTP status, 200 to 299. */
-    readonly status: number;
+    /**
+     * The HTTP status: the one of `response` when the endpoint declares
+     * other successes, else 200 to 299.
+     */
+    readonly status: M extends { readonly status: infer S } ? S : number;
     /** The response body. */
     readonly data: TResponse;
   }
+  | (M extends { readonly successes: infer A } ? {
+      [S in keyof A]: {
+        /** The call succeeded with another success the endpoint declares. */
+        readonly ok: true;
+        /** The HTTP status. */
+        readonly status: S;
+        /** The body declared for that status. */
+        readonly data: A[S];
+      };
+    }[keyof A]
+    : never)
   | (M extends { readonly errors: infer E } ? {
       [S in keyof E]: {
         /** The server answered with a declared error status. */
@@ -225,9 +251,20 @@ export type Outcome<M, TResponse> =
     }[keyof E]
     : never);
 
-/** `TResponse`, or the `Outcome` of the call when `TOutcome` is true. */
+/**
+ * The body of any success of a call: `TResponse`, or the body of another
+ * success the endpoint declares.
+ */
+export type SuccessBody<M, TResponse> =
+  | TResponse
+  | (M extends { readonly successes: infer A } ? A[keyof A] : never);
+
+/**
+ * The body of any success, or the `Outcome` of the call when `TOutcome` is
+ * true.
+ */
 export type Returned<M, TResponse, TOutcome extends boolean> = TOutcome extends
-  true ? Outcome<M, TResponse> : TResponse;
+  true ? Outcome<M, TResponse> : SuccessBody<M, TResponse>;
 
 /**
  * The call signature of a client method with leading arguments `TLead`
