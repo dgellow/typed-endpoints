@@ -71,6 +71,7 @@ const IMPORTS: readonly ImportTable[] = [
       ["AsyncIterator", "Awaitable", "Callable", "Coroutine"],
     ],
     ["dataclasses", ["dataclass"]],
+    ["http", ["HTTPStatus"]],
     [
       "typing",
       ["Annotated", "Any", "Final", "Literal", "Protocol", "cast", "override"],
@@ -190,22 +191,30 @@ async def _respond(
     pending: Awaitable[object],
     response: TypeAdapter[Any] | None,
     errors: dict[int, TypeAdapter[Any]],
+    status: int | None = None,
 ) -> Response:
-    """Turn what a handler returned into the response of the operation."""
+    """Turn what a handler returned into the response of the operation.
+
+    The status of a success is the one the operation sets, if it sets one.
+    """
     result = await pending
     if isinstance(result, Response):
         return result
     if isinstance(result, Fail):
         return _failure(where, cast("Fail[int, object]", result), errors)
-    if response is None:
-        return Response(status_code=204) if result is None else JSONResponse(result)
+    if response is None and result is None:
+        return Response(status_code=status or HTTPStatus.NO_CONTENT)
+    if status == HTTPStatus.NO_CONTENT:
+        logger.error("%s: the handler returned a value, and a 204 has no body", where)
+        return _internal_error()
     try:
-        return JSONResponse(_dump(response, result))
+        body = result if response is None else _dump(response, result)
     except ValidationError:
         logger.exception(
             "%s: the returned value does not match the response schema", where
         )
         return _internal_error()
+    return JSONResponse(body, status_code=status or HTTPStatus.OK)
 `.trim();
 
 /** Fixed part of the module: what the handler of a stream yields, as frames. */
@@ -548,11 +557,13 @@ export function renderFastApi(
           `type ${result}`,
           undefined,
           [
-            response ?? "None",
+            ...(response ? [response] : []),
             ...[...errors].map(([status, type]) =>
               `Fail[Literal[${status}], ${type}]`
             ),
             "Response",
+            // Last, as ruff orders a union.
+            ...(response ? [] : ["None"]),
           ].join(" | "),
         ),
       );
@@ -829,7 +840,7 @@ function route(item: Rendered): string[] {
   // success, the declared errors, and the refusals of a request.
   const documented = new Map<number, string>([
     ...(item.response && !item.stream
-      ? [[200, item.response] as [number, string]]
+      ? [[operation.status ?? 200, item.response] as [number, string]]
       : []),
     ...[...item.errors].map(([status, type]) =>
       [Number(status), type] as [number, string]
@@ -845,6 +856,9 @@ function route(item: Rendered): string[] {
     JSON.stringify(fastApiPath(operation.path)),
     `operation_id=${JSON.stringify(operation.operationId)}`,
     item.stream ? "response_class=_EventStream" : "response_model=None",
+    ...(operation.status !== undefined && !item.stream
+      ? [`status_code=${operation.status}`]
+      : []),
     ...(operation.summary
       ? [`summary=${JSON.stringify(operation.summary)}`]
       : []),
@@ -894,7 +908,9 @@ function route(item: Rendered): string[] {
       "return ",
       `await _respond(${where}, handlers.${item.method}(${
         passed.join(", ")
-      }), ${item.response ? `_${name}_RESPONSE` : "None"}, _${name}_ERRORS)`,
+      }), ${item.response ? `_${name}_RESPONSE` : "None"}, _${name}_ERRORS${
+        operation.status === undefined ? "" : `, status=${operation.status}`
+      })`,
     ),
   ];
 }

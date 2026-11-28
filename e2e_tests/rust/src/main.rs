@@ -122,6 +122,19 @@ impl api::Handlers for Notes {
         }
     }
 
+    async fn notes_likes_create(
+        &self,
+        params: api::NotesLikesCreateParams,
+    ) -> Result<(), api::NotesLikesCreateError> {
+        match self.notes().get_mut(&params.id) {
+            Some(note) => {
+                note.likes += 1;
+                Ok(())
+            }
+            None => Err(Self::not_found(params.id).into()),
+        }
+    }
+
     async fn echo_retrieve(
         &self,
         params: api::EchoRetrieveParams,

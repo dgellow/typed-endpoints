@@ -1352,9 +1352,10 @@ mod runtime {
             typed(Part::Body, self.body.unwrap_or(&Schema::ANY), value)
         }
 
-        /// What a handler returned, as the response.
-        pub(super) fn respond<T: Serialize>(&self, value: &T) -> Response {
-            self.answer(StatusCode::OK, self.response, value)
+        /// What a handler returned, as the response of the status of a
+        /// success of the operation.
+        pub(super) fn respond<T: Serialize>(&self, status: StatusCode, value: &T) -> Response {
+            self.answer(status, self.response, value)
         }
 
         /// A failure outside the contract: logged here, answered as a 500

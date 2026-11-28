@@ -31,6 +31,7 @@ Deno.test("contract: every operation, ordered by path and method, with its templ
       "DELETE /api/notes/{id} notesDelete",
       "GET /api/notes/{id} notesRetrieve",
       "PUT /api/notes/{id} notesUpdate",
+      "POST /api/notes/{id}/likes notesLikesCreate",
       "POST /api/odd oddCreate",
       "POST /api/shapes shapesCreate",
       "GET /api/ticks ticksList",
@@ -47,6 +48,11 @@ Deno.test("contract: every operation, ordered by path and method, with its templ
     { name: "path", catchAll: true },
   ]);
   assertEquals(operations.notesList.pathParams, []);
+
+  // The status of a success, where the endpoint sets one.
+  assertEquals(operations.notesCreate.status, 201);
+  assertEquals("status" in operations.notesList, false);
+  assertEquals("status" in operations.notesLikesCreate, false);
 });
 
 Deno.test("contract: operation ids are the ones the route table uses", async () => {

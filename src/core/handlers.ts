@@ -21,6 +21,7 @@ import type {
   SseEvent,
   SseEventDef,
   SseMethodDef,
+  SuccessStatus,
   ValidatedRequest,
 } from "./types.ts";
 import { applyDependentResponse } from "./dependent.ts";
@@ -77,9 +78,11 @@ export interface HandlerMethodDef<
    *
    * - a value of the `response` schema's input type. It is parsed with the
    *   schema, cut down to what the request asked for where the schema has
-   *   `projection()` or `expansion()` places, and sent as JSON with status
-   *   200. A value the schema rejects is a server error: the client gets
-   *   500 and the issues are logged.
+   *   `projection()` or `expansion()` places, and sent as JSON with the
+   *   method's `status`, 200 by default. A value the schema rejects is a
+   *   server error: the client gets 500 and the issues are logged.
+   * - nothing, when the method has no `response` schema: the answer is
+   *   the method's `status` without a body, 204 by default.
    * - `fail(status, body)` for an error response the method declares in
    *   `responses`. The body is typed by the schema declared for that
    *   status, parsed with it, and sent as JSON with that status. A body
@@ -101,13 +104,13 @@ export interface HandlerMethodDef<
 
 /**
  * What a handler may return: a `Response`; when the method declares a
- * `response` schema, a value of that schema's input type; and, for each
- * error status it declares in `responses`, a `fail()` with a body of that
- * status's schema.
+ * `response` schema, a value of that schema's input type, else nothing;
+ * and, for each error status it declares in `responses`, a `fail()` with a
+ * body of that status's schema.
  */
 export type HandlerResult<TResponseSchema, TResponses = undefined> =
   | (TResponseSchema extends z.ZodType ? Response | z.input<TResponseSchema>
-    : Response)
+    : Response | void)
   | DeclaredFailure<TResponses>;
 
 /** A declared error response, as a handler returns it. Made by `fail()`. */
@@ -482,10 +485,11 @@ function isSseEndpoint(def: unknown): boolean {
 function respondWith(
   method: string,
   request: Request,
-  def: { readonly response?: z.ZodType },
+  def: { readonly response?: z.ZodType; readonly status?: SuccessStatus },
   value: unknown,
   validated: { readonly query: unknown },
 ): Response {
+  const where = `${method} ${new URL(request.url).pathname}`;
   let body = value;
   if (def.response) {
     const parsed = def.response.safeParse(value);
@@ -493,20 +497,59 @@ function respondWith(
       // The handler broke the endpoint's contract. That is a bug on the
       // server; the details are for its log, not for the client.
       console.error(
-        `${method} ${
-          new URL(request.url).pathname
-        }: the handler returned a value that does not match the response schema:`,
+        `${where}: the handler returned a value that does not match the response schema:`,
         parsed.error.issues,
       );
       return jsonError("Internal Server Error", 500);
     }
     body = applyDependentResponse(def.response, parsed.data, validated.query);
   }
-  if (body === undefined) return new Response(null, { status: 204 });
+  if (body === undefined) {
+    return new Response(null, { status: def.status ?? 204 });
+  }
+  if (def.status === 204) {
+    console.error(
+      `${where}: the handler returned a value, and a 204 has no body`,
+    );
+    return jsonError("Internal Server Error", 500);
+  }
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status: def.status ?? 200,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+const SUCCESS_STATUSES: readonly number[] = [
+  200,
+  201,
+  202,
+  203,
+  204,
+] satisfies SuccessStatus[];
+
+/**
+ * Refuses a `status` that is not a success a value can be sent with, when
+ * the handlers are made rather than when a request comes.
+ */
+function checkStatus(
+  method: string,
+  def: { readonly response?: unknown; readonly status?: unknown },
+): void {
+  if (def.status === undefined) return;
+  if (!SUCCESS_STATUSES.includes(def.status as number)) {
+    throw new Error(
+      `${method}: \`status\` is ${
+        String(def.status)
+      }; the status of a returned value is one of ${
+        SUCCESS_STATUSES.join(", ")
+      }`,
+    );
+  }
+  if (def.status === 204 && def.response !== undefined) {
+    throw new Error(
+      `${method}: \`status\` is 204, which has no body, and the method has a \`response\` schema`,
+    );
+  }
 }
 
 /**
@@ -596,6 +639,7 @@ export function buildHandlers<
     } else {
       // Handle regular REST endpoints
       const methodDef = def as MethodDef;
+      checkStatus(method, methodDef);
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         const request = access.request(context, ...rest);
         const result = await validateRequest(

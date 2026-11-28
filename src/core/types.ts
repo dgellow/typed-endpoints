@@ -64,6 +64,12 @@ export type DeclaredResponse<TResponses, S> = S extends keyof TResponses
   : never
   : never;
 
+/**
+ * The status of a success a handler answers with a value: 200 to 204. A 204
+ * has no body, so it is the status of an endpoint without `response`.
+ */
+export type SuccessStatus = 200 | 201 | 202 | 203 | 204;
+
 /** Schemas and metadata of one HTTP method of a route. */
 export interface ApiMethodDef<
   TBodySchema extends z.ZodType | undefined = undefined,
@@ -85,13 +91,22 @@ export interface ApiMethodDef<
   /** Schema of the path parameters. */
   readonly params?: TParamsSchema;
   /**
-   * Schema of the 200 response body. A value the handler returns is typed
-   * by its input type and parsed with it before it is sent; a value it
-   * rejects is answered with 500 and logged. A `Response` the handler
-   * returns is sent as it is. Also the response of the generated types and
-   * the OpenAPI spec.
+   * Schema of the body of a success (`status`, 200 by default). A value
+   * the handler returns is typed by its input type and parsed with it
+   * before it is sent; a value it rejects is answered with 500 and logged.
+   * A `Response` the handler returns is sent as it is. Also the response of
+   * the generated types and the OpenAPI spec.
    */
   readonly response?: TResponseSchema;
+  /**
+   * The status of the answer when the handler returns a value. Default:
+   * 200 with a `response` schema, 204 without one. 201 for a resource the
+   * request created, 202 for work that was accepted and is not done yet.
+   * 204 has no body and is refused with a `response` schema.
+   */
+  readonly status?: TResponseSchema extends z.ZodType
+    ? Exclude<SuccessStatus, 204>
+    : SuccessStatus;
   /** Component name of the response schema in the OpenAPI spec. */
   readonly responseName?: string;
   /** Component name of the body schema in the OpenAPI spec. */

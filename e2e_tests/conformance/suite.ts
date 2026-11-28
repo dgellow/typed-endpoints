@@ -262,6 +262,34 @@ export function conformance(
     assertEquals(await api.notes.retrieve(created.id), replaced);
   });
 
+  test("a success has the status the operation sets", async () => {
+    const api = client();
+    const created = await api.notes.create.result({
+      title: `status on ${label}`,
+      tags: [],
+    });
+    assertEquals(created.ok && created.status, 201);
+    const id = created.ok ? created.data.id : "";
+
+    // Without a response: 204, no body.
+    const liked = await send("POST", `/api/notes/${id}/likes`);
+    assertEquals([liked.status, await liked.text()], [204, ""]);
+    const result = await api.notes.likes.create.result(undefined, {
+      params: { id },
+    });
+    assertEquals(result, { ok: true, status: 204, data: undefined });
+    assertEquals((await api.notes.retrieve(id)).likes, 2);
+
+    const missing = await api.notes.likes.create.result(undefined, {
+      params: { id: "no-such-note" },
+    });
+    assertEquals(missing, {
+      ok: false,
+      status: 404,
+      error: { error: "not_found", id: "no-such-note" },
+    });
+  });
+
   test("declared errors come back as values, typed by status", async () => {
     const api = client();
 

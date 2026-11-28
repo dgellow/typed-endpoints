@@ -175,7 +175,8 @@ pub struct NotesDeleteResponse {
     pub reason: String,
 }
 
-/// The 404 body of `DELETE /api/notes/{id}` and `GET /api/notes/{id}`.
+/// The 404 body of `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and
+/// `POST /api/notes/{id}/likes`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "error", rename = "not_found")]
 pub struct NotFound {
@@ -660,6 +661,39 @@ impl From<Error> for NotesRetrieveError {
     }
 }
 
+/// How `POST /api/notes/{id}/likes` fails: with an error it declares, or otherwise.
+#[derive(Debug)]
+pub enum NotesLikesCreateError {
+    /// 404, with its body.
+    NotFound(NotFound),
+    /// Not an error the operation declares.
+    Other(Error),
+}
+
+impl fmt::Display for NotesLikesCreateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(_) => f.write_str("POST /api/notes/{id}/likes answered 404"),
+            Self::Other(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NotesLikesCreateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Other(error) => error.source(),
+            Self::NotFound(_) => None,
+        }
+    }
+}
+
+impl From<Error> for NotesLikesCreateError {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Client
 // -----------------------------------------------------------------------------
@@ -834,6 +868,21 @@ impl Client {
         let body = runtime::body(body)?;
         let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;
         answer.success()
+    }
+
+    /// `POST /api/notes/{id}/likes`
+    ///
+    /// # Errors
+    ///
+    /// [`NotesLikesCreateError::NotFound`] for a 404; any other failure is
+    /// [`NotesLikesCreateError::Other`].
+    pub async fn notes_likes_create(&self, id: &str) -> Result<(), NotesLikesCreateError> {
+        let path = format!("/api/notes/{}/likes", runtime::segment(id)?);
+        let answer = self.send(Method::POST, &path, &[], None).await?;
+        match answer.status() {
+            404 => Err(NotesLikesCreateError::NotFound(answer.declared()?)),
+            _ => Ok(answer.done()?),
+        }
     }
 
     /// `POST /api/odd`

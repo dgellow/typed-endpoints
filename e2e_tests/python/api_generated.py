@@ -15,6 +15,7 @@ import operator
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Annotated, Any, Final, Literal, Protocol, cast, override
 from urllib.parse import unquote_to_bytes
 
@@ -234,9 +235,10 @@ class NotesCreateError409(_Json):
 
 
 class NotesDeleteParams(_Model):
-    """The path parameters of 3 operations.
+    """The path parameters of 4 operations.
 
-    `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and `PUT /api/notes/{id}`.
+    `DELETE /api/notes/{id}`, `GET /api/notes/{id}`, `PUT /api/notes/{id}` and
+    `POST /api/notes/{id}/likes`.
     """
 
     id: str
@@ -256,7 +258,10 @@ class NotesDeleteResponse(_Json):
 
 
 class NotFound(_Json):
-    """The 404 body of `DELETE /api/notes/{id}` and `GET /api/notes/{id}`."""
+    """The 404 body of 3 operations.
+
+    `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and `POST /api/notes/{id}/likes`.
+    """
 
     error: Literal["not_found"]
     id: str
@@ -265,6 +270,7 @@ class NotFound(_Json):
 NotesRetrieveParams = NotesDeleteParams
 NotesUpdateParams = NotesDeleteParams
 NotesUpdateBody = NotesCreateBody
+NotesLikesCreateParams = NotesDeleteParams
 
 
 class OddCreateBodyChain(_Json):
@@ -483,6 +489,7 @@ type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409] | Respon
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound] | Response
 type NotesRetrieveResult = Note | Fail[Literal[404], NotFound] | Response
 type NotesUpdateResult = Note | Response
+type NotesLikesCreateResult = Fail[Literal[404], NotFound] | Response | None
 type OddCreateResult = OddCreateResponse | Response
 type ShapesCreateResult = ShapesCreateResponse | Response
 type TreesCreateResult = TreesCreateResponse | Response
@@ -530,6 +537,12 @@ class Handlers(Protocol):
         self, params: NotesUpdateParams, body: NotesUpdateBody
     ) -> NotesUpdateResult:
         """Answer `PUT /api/notes/{id}`."""
+        ...
+
+    async def notes_likes_create(
+        self, params: NotesLikesCreateParams
+    ) -> NotesLikesCreateResult:
+        """Answer `POST /api/notes/{id}/likes`."""
         ...
 
     async def odd_create(self, body: OddCreateBody) -> OddCreateResult:
@@ -659,6 +672,7 @@ _NOTES_DELETE_BODY: _Part[NotesDeleteBody] = _Part(
 _NOTES_RETRIEVE_PARAMS = _NOTES_DELETE_PARAMS
 _NOTES_UPDATE_PARAMS = _NOTES_DELETE_PARAMS
 _NOTES_UPDATE_BODY = _NOTES_CREATE_BODY
+_NOTES_LIKES_CREATE_PARAMS = _NOTES_DELETE_PARAMS
 _ODD_CREATE_BODY: _Part[OddCreateBody] = _Part(
     {
         "type": "object",
@@ -887,6 +901,7 @@ _NOTES_RETRIEVE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
 _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(Note)
 _NOTES_UPDATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
+_NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _ODD_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(OddCreateResponse)
 _ODD_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {}
 _SHAPES_CREATE_RESPONSE: TypeAdapter[Any] = TypeAdapter(ShapesCreateResponse)
@@ -983,8 +998,9 @@ def _add_notes_create(router: APIRouter, handlers: Handlers) -> None:
         "/api/notes",
         operation_id="notesCreate",
         response_model=None,
+        status_code=201,
         responses={
-            200: {"model": Note},
+            201: {"model": Note},
             400: {"model": InvalidRequest},
             409: {"model": NotesCreateError409},
             415: {"model": InvalidRequest},
@@ -998,6 +1014,7 @@ def _add_notes_create(router: APIRouter, handlers: Handlers) -> None:
             handlers.notes_create(body=body),
             _NOTES_CREATE_RESPONSE,
             _NOTES_CREATE_ERRORS,
+            status=201,
         )
 
 
@@ -1067,6 +1084,24 @@ def _add_notes_update(router: APIRouter, handlers: Handlers) -> None:
             handlers.notes_update(params=params, body=body),
             _NOTES_UPDATE_RESPONSE,
             _NOTES_UPDATE_ERRORS,
+        )
+
+
+def _add_notes_likes_create(router: APIRouter, handlers: Handlers) -> None:
+    @router.post(
+        "/api/notes/{id}/likes",
+        operation_id="notesLikesCreate",
+        response_model=None,
+        responses={400: {"model": InvalidRequest}, 404: {"model": NotFound}},
+        openapi_extra=_described(params=_NOTES_LIKES_CREATE_PARAMS),
+    )
+    async def notes_likes_create(request: Request) -> Response:
+        params = _params(request, _NOTES_LIKES_CREATE_PARAMS)
+        return await _respond(
+            "POST /api/notes/{id}/likes",
+            handlers.notes_likes_create(params=params),
+            None,
+            _NOTES_LIKES_CREATE_ERRORS,
         )
 
 
@@ -1171,6 +1206,7 @@ def create_router(handlers: Handlers) -> APIRouter:
     _add_notes_delete(router, handlers)
     _add_notes_retrieve(router, handlers)
     _add_notes_update(router, handlers)
+    _add_notes_likes_create(router, handlers)
     _add_odd_create(router, handlers)
     _add_shapes_create(router, handlers)
     _add_ticks_list(router, handlers)
@@ -1929,22 +1965,30 @@ async def _respond(
     pending: Awaitable[object],
     response: TypeAdapter[Any] | None,
     errors: dict[int, TypeAdapter[Any]],
+    status: int | None = None,
 ) -> Response:
-    """Turn what a handler returned into the response of the operation."""
+    """Turn what a handler returned into the response of the operation.
+
+    The status of a success is the one the operation sets, if it sets one.
+    """
     result = await pending
     if isinstance(result, Response):
         return result
     if isinstance(result, Fail):
         return _failure(where, cast("Fail[int, object]", result), errors)
-    if response is None:
-        return Response(status_code=204) if result is None else JSONResponse(result)
+    if response is None and result is None:
+        return Response(status_code=status or HTTPStatus.NO_CONTENT)
+    if status == HTTPStatus.NO_CONTENT:
+        logger.error("%s: the handler returned a value, and a 204 has no body", where)
+        return _internal_error()
     try:
-        return JSONResponse(_dump(response, result))
+        body = result if response is None else _dump(response, result)
     except ValidationError:
         logger.exception(
             "%s: the returned value does not match the response schema", where
         )
         return _internal_error()
+    return JSONResponse(body, status_code=status or HTTPStatus.OK)
 
 
 class EventError(ValueError):

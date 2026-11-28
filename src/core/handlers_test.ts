@@ -547,3 +547,139 @@ Deno.test("a body schema that allows no body accepts a request without one", asy
   );
   assertEquals(await withReason.json(), { reason: "spam" });
 });
+
+// =============================================================================
+// The status of a success
+// =============================================================================
+
+Deno.test("status: a value is parsed with the response schema and sent with the status", async () => {
+  const { POST } = createApiHandlers({
+    POST: endpoint({
+      body: User.omit({ id: true }),
+      response: User,
+      status: 201,
+      handler: (_request, { body }) => ({ id: "2", ...body, extra: "x" }),
+    }),
+  });
+  const response = await POST(
+    new Request("http://x/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Grace", email: "grace@example.test" }),
+    }),
+  );
+  assertEquals(response.status, 201);
+  assertEquals(response.headers.get("Content-Type"), "application/json");
+  // Parsed: the default applied, the unknown key stripped.
+  assertEquals(await response.json(), {
+    id: "2",
+    name: "Grace",
+    email: "grace@example.test",
+    role: "member",
+  });
+});
+
+Deno.test("status: a value the schema rejects is still a 500", async () => {
+  const { POST } = createApiHandlers({
+    POST: endpoint({
+      response: User,
+      status: 201,
+      // @ts-expect-error `email` is missing
+      handler: () => ({ id: "2", name: "Grace" }),
+    }),
+  });
+  const { result, errors } = await captureErrors(() =>
+    POST(new Request("http://x/users", { method: "POST" }))
+  );
+  assertEquals(result.status, 500);
+  assertEquals(errors.length, 1);
+});
+
+Deno.test("status: without a response the answer has no body, 204 unless set", async () => {
+  const { POST, DELETE } = createApiHandlers({
+    POST: endpoint({ status: 202, handler: () => {} }),
+    DELETE: endpoint({ handler: () => {} }),
+  });
+  const accepted = await POST(new Request("http://x/jobs", { method: "POST" }));
+  assertEquals([accepted.status, await accepted.text()], [202, ""]);
+  const deleted = await DELETE(
+    new Request("http://x/jobs", { method: "DELETE" }),
+  );
+  assertEquals([deleted.status, await deleted.text()], [204, ""]);
+});
+
+Deno.test("status: a declared error and a Response keep their own status", async () => {
+  const { GET } = createApiHandlers({
+    GET: endpoint({
+      response: User,
+      status: 203,
+      responses: { 404: NotFound },
+      handler: (request) => {
+        const id = new URL(request.url).searchParams.get("id") ?? "";
+        if (id === "raw") return new Response("raw", { status: 299 });
+        return id === "1" ? ada : fail(404, { error: "not_found", id });
+      },
+    }),
+  });
+  assertEquals((await GET(new Request("http://x/u?id=1"))).status, 203);
+  assertEquals((await GET(new Request("http://x/u?id=2"))).status, 404);
+  assertEquals((await GET(new Request("http://x/u?id=raw"))).status, 299);
+});
+
+Deno.test("status: one that is not a success of a value is refused when the handlers are made", () => {
+  const refused = (def: Record<string, unknown>) => {
+    try {
+      createApiHandlers({ POST: { handler: () => {}, ...def } });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return undefined;
+  };
+  assertEquals(
+    refused({ status: 204, response: User }),
+    "POST: `status` is 204, which has no body, and the method has a `response` schema",
+  );
+  assertEquals(
+    refused({ status: 302 }),
+    "POST: `status` is 302; the status of a returned value is one of 200, 201, 202, 203, 204",
+  );
+  assertEquals(refused({ status: 201, response: User }), undefined);
+});
+
+Deno.test("status: a value returned for a 204 is not sent", async () => {
+  const { POST } = createApiHandlers({
+    // A handler that bypasses its type.
+    POST: endpoint({ status: 204, handler: () => ({ id: "1" }) as never }),
+  });
+  const { result, errors } = await captureErrors(() =>
+    POST(new Request("http://x/jobs", { method: "POST" }))
+  );
+  assertEquals(result.status, 500);
+  assertEquals(errors.length, 1);
+});
+
+Deno.test("status: what a handler may return follows the status, at compile time", () => {
+  const never = false as boolean;
+  if (never) {
+    endpoint({
+      response: User,
+      // @ts-expect-error a 204 has no body
+      status: 204,
+      handler: () => ada,
+    });
+    endpoint({
+      response: User,
+      // @ts-expect-error not the status of a success
+      status: 404,
+      handler: () => ada,
+    });
+    endpoint({
+      status: 202,
+      // @ts-expect-error without a response schema there is no value to send
+      handler: () => ada,
+    });
+    // Without a response: nothing, or a Response.
+    endpoint({ status: 202, handler: () => {} });
+    endpoint({ handler: () => new Response(null, { status: 202 }) });
+  }
+});

@@ -307,13 +307,17 @@ function registerEndpoint(
     if (def.responseName) {
       responseSchema = registry.register(def.responseName, def.response);
     }
-    responses["200"] = {
+    responses[String(def.status ?? 200)] = {
       description: "Success",
       content: {
         "application/json": {
           schema: responseSchema,
         },
       },
+    };
+  } else if (def.status !== undefined) {
+    responses[String(def.status)] = {
+      description: def.status === 204 ? "No Content" : "Success",
     };
   }
 

@@ -30,10 +30,11 @@ export const handler = createApiHandlers({
       });
     },
   }),
-  // A title is taken once.
+  // A title is taken once. The note is created: 201.
   POST: endpoint({
     body: NoteBody,
     response: Note,
+    status: 201,
     responses: { 409: Conflict },
     handler: (_request, { body }) => {
       for (const note of notes.values()) {
