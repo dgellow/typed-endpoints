@@ -113,10 +113,28 @@ A handler returns either a value or a `Response`:
 
 - A **value** has to be of the `response` schema's input type. It is parsed with
   the schema (defaults applied, unknown keys stripped), then sent as JSON with
-  status 200. If the schema rejects it, the client gets a 500 and the issues are
-  logged: the handler broke the endpoint's contract, which is a server bug.
-- A **`Response`** is sent as it is and not checked. Use it for other status
-  codes, headers, or bodies that are not JSON.
+  status 200, or the endpoint's `status`. If the schema rejects it, the client
+  gets a 500 and the issues are logged: the handler broke the endpoint's
+  contract, which is a server bug.
+- **Nothing**, for an endpoint without `response`: the answer has no body, with
+  status 204, or the endpoint's `status`.
+- A **`Response`** is sent as it is and not checked. Use it for headers or
+  bodies that are not JSON.
+
+`status` is the status of a success: 200, 201, 202, 203 or 204. A 204 has no
+body, so it cannot go with a `response` schema; both are compile errors
+otherwise, and `createApiHandlers()` refuses them too. The OpenAPI spec, the
+contract, and the FastAPI and axum servers generated from it answer with the
+same status.
+
+```typescript
+POST: endpoint({
+  body: NewProject,
+  response: Project,
+  status: 201,
+  handler: (ctx, { body }) => createProject(body), // sent with 201
+}),
+```
 
 This holds for every integration below.
 
@@ -1448,6 +1466,8 @@ Each method definition can include:
 - `params` - Zod schema for path parameters
 - `response` - Zod schema for the response: types and parses what the handler
   returns
+- `status` - Status of a success: 200, 201, 202, 203 or 204 (default: 200 with
+  `response`, 204 without)
 - `responses` - Additional response schemas by status code
 - `handler` - The request handler function
 - `public` - Include in OpenAPI spec (default: false)

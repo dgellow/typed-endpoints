@@ -425,7 +425,7 @@ export function renderPythonClient(
           `type ${result}`,
           undefined,
           [
-            response ?? "Any",
+            response ?? "object",
             ...[...errors].map(([status, type]) =>
               `Fail[Literal[${status}], ${type}]`
             ),
@@ -538,13 +538,14 @@ function adapters(item: Rendered): string[] {
       ),
     );
   }
-  // Without a response schema the body is returned as it was parsed.
+  // Without a response schema the body is returned as it was parsed, of
+  // a type the caller narrows.
   lines.push(
     ...assignment(
       0,
       `_${name}_RESPONSE`,
-      `TypeAdapter[${item.response ?? "Any"}]`,
-      `TypeAdapter(${item.response ?? "Any"})`,
+      `TypeAdapter[${item.response ?? "object"}]`,
+      `TypeAdapter(${item.response ?? "object"})`,
     ),
   );
   if (item.errors.size > 0) {
@@ -728,7 +729,7 @@ function operationMethods(
   const { operation, label } = item;
   const { def, wait, iterator, loop } = words;
   const constant = item.method.toUpperCase();
-  const response = item.response ?? "Any";
+  const response = item.response ?? "object";
 
   const parameters = [
     "self",

@@ -287,7 +287,14 @@ Deno.test("generateOpenApiSpec registers named bodies and responses as component
   assertEquals(create.requestBody.content["application/json"].schema, {
     $ref: "#/components/schemas/NewReport",
   });
-  assertEquals(create.responses["200"].content["application/json"].schema, {
+  // Under the status the endpoint sets, and no 200.
+  assertEquals(Object.keys(create.responses).sort(), [
+    "201",
+    "400",
+    "409",
+    "422",
+  ]);
+  assertEquals(create.responses["201"].content["application/json"].schema, {
     $ref: "#/components/schemas/Report",
   });
   // A bare schema under `responses` is inlined.

@@ -52,6 +52,11 @@ export interface AxumOptions {
 
 /** The constants `http::StatusCode` has, by status. */
 export const STATUS_NAMES: Readonly<Record<string, string>> = {
+  200: "OK",
+  201: "CREATED",
+  202: "ACCEPTED",
+  203: "NON_AUTHORITATIVE_INFORMATION",
+  204: "NO_CONTENT",
   300: "MULTIPLE_CHOICES",
   301: "MOVED_PERMANENTLY",
   302: "FOUND",
@@ -112,6 +117,15 @@ interface DeclaredError {
   readonly schema: string;
 }
 
+/**
+ * A status as a `StatusCode` expression: its constant, or `status(code)`,
+ * a function of the module, for a status `http` has no constant for.
+ */
+function statusCode(status: number): string {
+  const name = STATUS_NAMES[status];
+  return name ? `StatusCode::${name}` : `status(${status})`;
+}
+
 /** One operation, with the Rust names the module gives its parts. */
 interface Rendered {
   readonly operation: ContractOperation;
@@ -125,6 +139,11 @@ interface Rendered {
   readonly query?: string;
   readonly body?: string;
   readonly response?: string;
+  /**
+   * The status of a success as a `StatusCode` expression: the one the
+   * operation sets, else 200 with a response and 204 without.
+   */
+  readonly success: string;
   readonly errors: readonly DeclaredError[];
   /** Name of the error enum, when the operation declares errors. */
   readonly errorEnum?: string;
@@ -215,7 +234,7 @@ export function renderAxum(
           status,
           ...part(`Error${status}`, `${status} body`, schema, false)!,
           variant: name ? pascalCase(name.toLowerCase()) : `Status${status}`,
-          code: name ? `StatusCode::${name}` : `status(${status})`,
+          code: statusCode(Number(status)),
         };
       },
     );
@@ -259,6 +278,7 @@ export function renderAxum(
       ...(query && { query: query.type }),
       ...(body && { body: body.type }),
       ...(response && { response: response.type }),
+      success: statusCode(operation.status ?? (response ? 200 : 204)),
       errors,
       ...(errors.length > 0 && { errorEnum: `${base}Error` }),
       ...(stream && { stream }),
@@ -306,8 +326,8 @@ export function renderAxum(
     "//!",
     "//! | Status | When | Body |",
     "//! | --- | --- | --- |",
-    "//! | 200 | the handler returned a response | the response |",
-    "//! | 204 | the operation has no response | none |",
+    "//! | 200, or the operation's own | the handler returned a response | the response |",
+    "//! | 204, or the operation's own | the operation has no response | none |",
     "//! | a declared status | the handler returned that error | its body |",
     "//! | 400 | the request does not fit the contract | see below |",
     '//! | 415 | the body is not JSON | `{"error": "..."}` |',
@@ -399,6 +419,7 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
   const failing = any((item) => item.errorEnum !== undefined);
   const streaming = any((item) => item.stream !== undefined);
   const silent = any((item) => !item.response && !item.stream);
+  const responding = any((item) => !!item.response && !item.stream);
   const methods = [
     ...new Set(rendered.map((item) => item.operation.method.toLowerCase())),
   ];
@@ -426,7 +447,7 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
     ]),
     ...group("axum::http", [
       ...(any((item) => !!item.body) || streaming ? ["HeaderMap"] : []),
-      ...(failing || silent ? ["StatusCode"] : []),
+      ...(failing || silent || responding ? ["StatusCode"] : []),
     ]),
     ...group("axum::response", [
       ...(silent ? ["IntoResponse"] : []),
@@ -686,8 +707,8 @@ function route(item: Rendered): string[] {
       ])
       : [
         item.response
-          ? "        Ok(response) => operation.respond(&response),"
-          : "        Ok(()) => StatusCode::NO_CONTENT.into_response(),",
+          ? `        Ok(response) => operation.respond(${item.success}, &response),`
+          : `        Ok(()) => ${item.success}.into_response(),`,
       ]),
     item.errorEnum
       ? "        Err(error) => error.respond(operation),"

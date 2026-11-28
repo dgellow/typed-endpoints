@@ -24,8 +24,8 @@
 //!
 //! | Status | When | Body |
 //! | --- | --- | --- |
-//! | 200 | the handler returned a response | the response |
-//! | 204 | the operation has no response | none |
+//! | 200, or the operation's own | the handler returned a response | the response |
+//! | 204, or the operation's own | the operation has no response | none |
 //! | a declared status | the handler returned that error | its body |
 //! | 400 | the request does not fit the contract | see below |
 //! | 415 | the body is not JSON | `{"error": "..."}` |
@@ -69,7 +69,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
@@ -216,8 +216,8 @@ pub struct NotesCreateError409 {
     pub title: String,
 }
 
-/// The path parameters of `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and
-/// `PUT /api/notes/{id}`.
+/// The path parameters of `DELETE /api/notes/{id}`, `GET /api/notes/{id}`,
+/// `PUT /api/notes/{id}` and `POST /api/notes/{id}/likes`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NotesDeleteParams {
     pub id: String,
@@ -237,7 +237,8 @@ pub struct NotesDeleteResponse {
     pub reason: String,
 }
 
-/// The 404 body of `DELETE /api/notes/{id}` and `GET /api/notes/{id}`.
+/// The 404 body of `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and
+/// `POST /api/notes/{id}/likes`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "error", rename = "not_found")]
 pub struct NotFound {
@@ -252,6 +253,9 @@ pub type NotesUpdateParams = NotesDeleteParams;
 
 /// The same type as [`NotesCreateBody`].
 pub type NotesUpdateBody = NotesCreateBody;
+
+/// The same type as [`NotesDeleteParams`].
+pub type NotesLikesCreateParams = NotesDeleteParams;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OddCreateBodyChain {
@@ -859,6 +863,54 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for NotesRetriev
     }
 }
 
+/// How `POST /api/notes/{id}/likes` fails: the errors it declares, or outside the
+/// contract.
+///
+/// A declared body converts into its variant and any error into
+/// `Internal`, so the question mark works on both. For that the type is
+/// not an error type itself.
+#[derive(Debug)]
+pub enum NotesLikesCreateError {
+    /// 404, with its body.
+    NotFound(NotFound),
+    /// Not part of the contract: a 500.
+    Internal(InternalError),
+}
+
+impl NotesLikesCreateError {
+    /// The status the error is answered with.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn respond(&self, operation: &runtime::Operation) -> Response {
+        match self {
+            Self::NotFound(body) => operation.fail(
+                StatusCode::NOT_FOUND,
+                &contract::NOTES_DELETE_ERROR404,
+                body,
+            ),
+            Self::Internal(error) => operation.internal(error),
+        }
+    }
+}
+
+impl From<NotFound> for NotesLikesCreateError {
+    fn from(body: NotFound) -> Self {
+        Self::NotFound(body)
+    }
+}
+
+impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for NotesLikesCreateError {
+    fn from(error: E) -> Self {
+        Self::Internal(InternalError::from(error))
+    }
+}
+
 /// The operations of the API, one method each.
 ///
 /// A method returns the response, or fails. What an operation declares as
@@ -914,6 +966,12 @@ pub trait Handlers: Send + Sync + 'static {
         params: NotesUpdateParams,
         body: NotesUpdateBody,
     ) -> impl Future<Output = Result<Note, InternalError>> + Send;
+
+    /// `POST /api/notes/{id}/likes`
+    fn notes_likes_create(
+        &self,
+        params: NotesLikesCreateParams,
+    ) -> impl Future<Output = Result<(), NotesLikesCreateError>> + Send;
 
     /// `POST /api/odd`
     fn odd_create(
@@ -975,6 +1033,7 @@ pub fn router_from_arc<H: Handlers>(handlers: Arc<H>) -> axum::Router {
         .route("/api/notes/{id}", delete(notes_delete::<H>))
         .route("/api/notes/{id}", get(notes_retrieve::<H>))
         .route("/api/notes/{id}", put(notes_update::<H>))
+        .route("/api/notes/{id}/likes", post(notes_likes_create::<H>))
         .route("/api/odd", post(odd_create::<H>))
         .route("/api/shapes", post(shapes_create::<H>))
         .route("/api/ticks", get(ticks_list::<H>))
@@ -990,7 +1049,7 @@ async fn echo_retrieve<H: Handlers>(
     let operation = &contract::ECHO_RETRIEVE;
     let params = operation.params(path)?;
     Ok(match handlers.echo_retrieve(params).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1002,7 +1061,7 @@ async fn edges_list<H: Handlers>(
     let operation = &contract::EDGES_LIST;
     let query = operation.query(pairs)?;
     Ok(match handlers.edges_list(query).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1015,7 +1074,7 @@ async fn edges_create<H: Handlers>(
     let operation = &contract::EDGES_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.edges_create(body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1027,7 +1086,7 @@ async fn notes_list<H: Handlers>(
     let operation = &contract::NOTES_LIST;
     let query = operation.query(pairs)?;
     Ok(match handlers.notes_list(query).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1040,7 +1099,7 @@ async fn notes_create<H: Handlers>(
     let operation = &contract::NOTES_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.notes_create(body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::CREATED, &response),
         Err(error) => error.respond(operation),
     })
 }
@@ -1055,7 +1114,7 @@ async fn notes_delete<H: Handlers>(
     let body = operation.body(&headers, bytes)?;
     let params = operation.params(path)?;
     Ok(match handlers.notes_delete(params, body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => error.respond(operation),
     })
 }
@@ -1067,7 +1126,7 @@ async fn notes_retrieve<H: Handlers>(
     let operation = &contract::NOTES_RETRIEVE;
     let params = operation.params(path)?;
     Ok(match handlers.notes_retrieve(params).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => error.respond(operation),
     })
 }
@@ -1082,8 +1141,20 @@ async fn notes_update<H: Handlers>(
     let body = operation.body(&headers, bytes)?;
     let params = operation.params(path)?;
     Ok(match handlers.notes_update(params, body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
+    })
+}
+
+async fn notes_likes_create<H: Handlers>(
+    State(handlers): State<Arc<H>>,
+    path: Result<Path<HashMap<String, String>>, PathRejection>,
+) -> Result<Response, runtime::Refused> {
+    let operation = &contract::NOTES_LIKES_CREATE;
+    let params = operation.params(path)?;
+    Ok(match handlers.notes_likes_create(params).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error.respond(operation),
     })
 }
 
@@ -1095,7 +1166,7 @@ async fn odd_create<H: Handlers>(
     let operation = &contract::ODD_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.odd_create(body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1108,7 +1179,7 @@ async fn shapes_create<H: Handlers>(
     let operation = &contract::SHAPES_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.shapes_create(body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1135,7 +1206,7 @@ async fn trees_create<H: Handlers>(
     let operation = &contract::TREES_CREATE;
     let body = operation.body(&headers, bytes)?;
     Ok(match handlers.trees_create(body).await {
-        Ok(response) => operation.respond(&response),
+        Ok(response) => operation.respond(StatusCode::OK, &response),
         Err(error) => operation.internal(&error),
     })
 }
@@ -1208,6 +1279,14 @@ mod contract {
         query: None,
         body: Some(&NOTES_CREATE_BODY),
         response: Some(&NOTES_CREATE_RESPONSE),
+    };
+
+    pub(super) static NOTES_LIKES_CREATE: Operation = Operation {
+        name: "POST /api/notes/{id}/likes",
+        params: Some(&NOTES_DELETE_PARAMS),
+        query: None,
+        body: None,
+        response: None,
     };
 
     pub(super) static ODD_CREATE: Operation = Operation {
@@ -3223,9 +3302,10 @@ mod runtime {
             typed(Part::Body, self.body.unwrap_or(&Schema::ANY), value)
         }
 
-        /// What a handler returned, as the response.
-        pub(super) fn respond<T: Serialize>(&self, value: &T) -> Response {
-            self.answer(StatusCode::OK, self.response, value)
+        /// What a handler returned, as the response of the status of a
+        /// success of the operation.
+        pub(super) fn respond<T: Serialize>(&self, status: StatusCode, value: &T) -> Response {
+            self.answer(status, self.response, value)
         }
 
         /// A failure outside the contract: logged here, answered as a 500

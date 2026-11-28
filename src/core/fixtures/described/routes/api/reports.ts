@@ -19,13 +19,15 @@ export const handler = createApiHandlers({
     }),
     handler: () => Response.json({ data: [] }),
   }),
-  // Named body and response components, extra status codes.
+  // Named body and response components, extra status codes; the success
+  // is a 201.
   POST: endpoint({
     public: true,
     body: Report.omit({ id: true }),
     bodyName: "NewReport",
     response: Report,
     responseName: "Report",
+    status: 201,
     responses: {
       409: Problem,
       422: { schema: Problem, name: "ValidationProblem" },

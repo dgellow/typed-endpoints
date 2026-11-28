@@ -64,6 +64,8 @@ export interface ExtractedMethod {
   readonly tags?: readonly string[];
   /** For an event stream: milliseconds of silence before a keep-alive. */
   readonly keepAlive?: number;
+  /** The status of a success, when the endpoint sets one. */
+  readonly status?: number;
 }
 
 /** A JSON Schema document (draft 2020-12). */
@@ -130,6 +132,7 @@ interface MethodDefLike {
   readonly description?: string;
   readonly tags?: readonly string[];
   readonly keepAlive?: number;
+  readonly status?: number;
 }
 
 /**
@@ -346,6 +349,8 @@ export async function extractRoutes(
         ...(def.tags && { tags: def.tags }),
         ...(def.events && def.keepAlive !== undefined &&
           { keepAlive: def.keepAlive }),
+        ...(!def.events && def.status !== undefined &&
+          { status: def.status }),
       };
     }
 

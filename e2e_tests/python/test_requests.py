@@ -94,7 +94,7 @@ class Router(unittest.TestCase):
             },
         )
         created = self.client.post("/v1/api/notes", NOTE)
-        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.status_code, 201)
 
     def test_a_malformed_path_is_refused_before_anything_is_read(self) -> None:
         # The body is wrong too: the path is what the answer is about.

@@ -72,7 +72,7 @@ Deno.test("rust axum: every handler can fail; what is not declared is an Interna
   // A route answers a failure as the operation says, or as a 500.
   assertEquals(block(lines, "async fn notes_list<H: Handlers>").slice(-5), [
     "    Ok(match handlers.notes_list().await {",
-    "        Ok(response) => operation.respond(&response),",
+    "        Ok(response) => operation.respond(StatusCode::OK, &response),",
     "        Err(error) => operation.internal(&error),",
     "    })",
     "}",
@@ -87,7 +87,7 @@ Deno.test("rust axum: every handler can fail; what is not declared is an Interna
     "    let operation = &contract::NOTES_RETRIEVE;",
     "    let params = operation.params(path)?;",
     "    Ok(match handlers.notes_retrieve(params).await {",
-    "        Ok(response) => operation.respond(&response),",
+    "        Ok(response) => operation.respond(StatusCode::OK, &response),",
     "        Err(error) => error.respond(operation),",
     "    })",
     "}",
@@ -193,6 +193,7 @@ Deno.test("rust axum: the module imports what its code names, and no more", () =
       "use std::future::Future;",
       "use std::sync::Arc;",
       "use axum::extract::State;",
+      "use axum::http::StatusCode;",
       "use axum::response::Response;",
       "use axum::routing::get;",
       "use serde::{Deserialize, Serialize};",
@@ -399,4 +400,35 @@ Deno.test("rust axum: an event stream is an enum of its events and a handler tha
   for (const heading of ["//! # Crates", "//! # Types", "//! # Answers"]) {
     assertEquals(lines.includes(heading), true, heading);
   }
+});
+
+Deno.test("rust axum: a success is answered with the status the operation sets", () => {
+  const lines = render(
+    operation({
+      operationId: "notesCreate",
+      method: "POST",
+      response: NOTE,
+      status: 201,
+    }),
+    operation({
+      operationId: "notesTouch",
+      method: "POST",
+      path: "/notes/touch",
+      status: 202,
+    }),
+  );
+  assertEquals(block(lines, "async fn notes_create<H: Handlers>").slice(-5), [
+    "    Ok(match handlers.notes_create().await {",
+    "        Ok(response) => operation.respond(StatusCode::CREATED, &response),",
+    "        Err(error) => operation.internal(&error),",
+    "    })",
+    "}",
+  ]);
+  assertEquals(block(lines, "async fn notes_touch<H: Handlers>").slice(-5), [
+    "    Ok(match handlers.notes_touch().await {",
+    "        Ok(()) => StatusCode::ACCEPTED.into_response(),",
+    "        Err(error) => operation.internal(&error),",
+    "    })",
+    "}",
+  ]);
 });

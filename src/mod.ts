@@ -12,6 +12,7 @@ export type {
   SseEvent,
   SseEventDef,
   SseMethodDef,
+  SuccessStatus,
   ValidatedRequest,
 } from "./core/types.ts";
 

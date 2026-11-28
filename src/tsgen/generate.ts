@@ -145,6 +145,8 @@ export interface EndpointType {
   readonly tags?: readonly string[];
   /** For an event stream: milliseconds of silence before a keep-alive. */
   readonly keepAlive?: number;
+  /** The status of a success, when the endpoint sets one. */
+  readonly status?: number;
 }
 
 function describe(endpoint: EndpointType): string {
@@ -226,6 +228,7 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         description: def.description,
         tags: def.tags,
         keepAlive: def.keepAlive,
+        status: def.status,
       });
     }
   }

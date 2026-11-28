@@ -236,7 +236,10 @@ class NotesDeleteResponse(_Json):
 
 
 class NotFound(_Json):
-    """The 404 body of `DELETE /api/notes/{id}` and `GET /api/notes/{id}`."""
+    """The 404 body of 3 operations.
+
+    `DELETE /api/notes/{id}`, `GET /api/notes/{id}` and `POST /api/notes/{id}/likes`.
+    """
 
     error: Literal["not_found"]
     id: str
@@ -413,6 +416,7 @@ TreesCreateBody.model_rebuild()
 type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409]
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound]
 type NotesRetrieveResult = Note | Fail[Literal[404], NotFound]
+type NotesLikesCreateResult = object | Fail[Literal[404], NotFound]
 
 _ECHO_RETRIEVE_RESPONSE: TypeAdapter[EchoRetrieveResponse] = TypeAdapter(
     EchoRetrieveResponse
@@ -445,6 +449,8 @@ _NOTES_RETRIEVE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_UPDATE_BODY: TypeAdapter[Any] = TypeAdapter(NotesUpdateBody)
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
+_NOTES_LIKES_CREATE_RESPONSE: TypeAdapter[object] = TypeAdapter(object)
+_NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _ODD_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(OddCreateBody)
 _ODD_CREATE_RESPONSE: TypeAdapter[OddCreateResponse] = TypeAdapter(OddCreateResponse)
 _SHAPES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(ShapesCreateBody)
@@ -847,6 +853,18 @@ class Client:
         )
         return _expect(response, _NOTES_UPDATE_RESPONSE)
 
+    def notes_likes_create(self, id_: str) -> object:
+        """Call `POST /api/notes/{id}/likes`."""
+        response = self._send("POST", f"/api/notes/{_segment(id_)}/likes")
+        return _expect(response, _NOTES_LIKES_CREATE_RESPONSE)
+
+    def notes_likes_create_result(self, id_: str) -> NotesLikesCreateResult:
+        """Call `POST /api/notes/{id}/likes`, with the declared errors as values."""
+        response = self._send("POST", f"/api/notes/{_segment(id_)}/likes")
+        return _result(
+            response, _NOTES_LIKES_CREATE_RESPONSE, _NOTES_LIKES_CREATE_ERRORS
+        )
+
     def odd_create(self, body: OddCreateBody) -> OddCreateResponse:
         """Call `POST /api/odd`."""
         response = self._send("POST", "/api/odd", None, _body(_ODD_CREATE_BODY, body))
@@ -1055,6 +1073,18 @@ class AsyncClient:
             "PUT", f"/api/notes/{_segment(id_)}", None, _body(_NOTES_UPDATE_BODY, body)
         )
         return _expect(response, _NOTES_UPDATE_RESPONSE)
+
+    async def notes_likes_create(self, id_: str) -> object:
+        """Call `POST /api/notes/{id}/likes`."""
+        response = await self._send("POST", f"/api/notes/{_segment(id_)}/likes")
+        return _expect(response, _NOTES_LIKES_CREATE_RESPONSE)
+
+    async def notes_likes_create_result(self, id_: str) -> NotesLikesCreateResult:
+        """Call `POST /api/notes/{id}/likes`, with the declared errors as values."""
+        response = await self._send("POST", f"/api/notes/{_segment(id_)}/likes")
+        return _result(
+            response, _NOTES_LIKES_CREATE_RESPONSE, _NOTES_LIKES_CREATE_ERRORS
+        )
 
     async def odd_create(self, body: OddCreateBody) -> OddCreateResponse:
         """Call `POST /api/odd`."""

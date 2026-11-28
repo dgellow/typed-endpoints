@@ -73,6 +73,13 @@ export interface Api {
       response: { deleted: true; reason: string; };
       errors: { 404: { error: "not_found"; id: string; }; };
     };
+    likes: {
+      create: {
+        path: "/api/notes/{id}/likes";
+        params: { id: string; };
+        errors: { 404: { error: "not_found"; id: string; }; };
+      };
+    };
   };
   odd: {
     create: {
@@ -117,6 +124,7 @@ export const routes = {
   "notes.retrieve": { method: "GET", path: "/api/notes/{id}", errors: [404] },
   "notes.update": { method: "PUT", path: "/api/notes/{id}" },
   "notes.delete": { method: "DELETE", path: "/api/notes/{id}", body: true, errors: [404] },
+  "notes.likes.create": { method: "POST", path: "/api/notes/{id}/likes", errors: [404] },
   "odd.create": { method: "POST", path: "/api/odd" },
   "shapes.create": { method: "POST", path: "/api/shapes" },
   "ticks.subscribe": { method: "GET", path: "/api/ticks" },

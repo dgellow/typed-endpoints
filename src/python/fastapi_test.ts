@@ -118,3 +118,36 @@ Deno.test("fastapi module: operations that take the same part share it, each und
     true,
   );
 });
+
+Deno.test("fastapi module: a success is answered with the status the operation sets", () => {
+  const route = (source: string, name: string) => {
+    const start = source.indexOf(`def _add_${name}(`);
+    return source.slice(start, source.indexOf("\n\n\n", start)).split("\n");
+  };
+  const { response: _, ...touch } = {
+    ...CREATE,
+    operationId: "notesTouch",
+    path: "/notes/touch",
+    status: 202,
+  };
+  const source = renderFastApi(
+    contract({ ...CREATE, status: 201 }, touch, LIST),
+  );
+
+  const created = route(source, "notes_create");
+  assertEquals(created.includes("        status_code=201,"), true);
+  assertEquals(
+    created.includes('            201: {"model": NotesCreateResponse},'),
+    true,
+  );
+  assertEquals(created.includes("            status=201,"), true);
+  // Without a response: a body-less answer of that status.
+  const touched = route(source, "notes_touch");
+  assertEquals(touched.includes("        status_code=202,"), true);
+  assertEquals(touched.includes("            status=202,"), true);
+  // Without a status, the module's own default: 200 with a response.
+  assertEquals(
+    route(source, "notes_list").some((line) => line.includes("status")),
+    false,
+  );
+});

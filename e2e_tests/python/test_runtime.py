@@ -153,10 +153,12 @@ class Description(unittest.TestCase):
         )
         self.assertIn("$ref", self.schema("/api/notes/{id}", "get", "200"))
         # With a body: also the 415 of one that does not claim to be JSON.
+        # The success is the 201 the operation sets, and no 200.
         self.assertEqual(
             sorted(self.paths["/api/notes"]["post"]["responses"]),
-            ["200", "400", "409", "415"],
+            ["201", "400", "409", "415"],
         )
+        self.assertIn("$ref", self.schema("/api/notes", "post", "201"))
 
     def test_an_event_stream_says_what_it_sends(self) -> None:
         stream = self.paths["/api/ticks"]["get"]["responses"]["200"]

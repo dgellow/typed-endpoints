@@ -77,6 +77,16 @@ class Notes:
             return api.Fail(404, api.NotFound(error="not_found", id=params.id))
         return api.NotesDeleteResponse(deleted=True, reason=body.reason)
 
+    async def notes_likes_create(
+        self, params: api.NotesLikesCreateParams
+    ) -> api.NotesLikesCreateResult:
+        """Add a like to the note of that id; nothing to answer with."""
+        note = self.notes.get(params.id)
+        if note is None:
+            return api.Fail(404, api.NotFound(error="not_found", id=params.id))
+        self.notes[params.id] = note.model_copy(update={"likes": note.likes + 1})
+        return None
+
     async def echo_retrieve(
         self, params: api.EchoRetrieveParams
     ) -> api.EchoRetrieveResult:
