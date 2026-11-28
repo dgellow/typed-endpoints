@@ -160,6 +160,13 @@ class Description(unittest.TestCase):
         )
         self.assertIn("$ref", self.schema("/api/notes", "post", "201"))
 
+    def test_an_operation_without_a_response_is_a_204(self) -> None:
+        # What the router answers when the handler returns None: no 200, and
+        # no body.
+        likes = self.paths["/api/notes/{id}/likes"]["post"]["responses"]
+        self.assertEqual(sorted(likes), ["204", "400", "404"])
+        self.assertNotIn("content", likes["204"])
+
     def test_an_event_stream_says_what_it_sends(self) -> None:
         stream = self.paths["/api/ticks"]["get"]["responses"]["200"]
         self.assertEqual(list(stream["content"]), ["text/event-stream"])

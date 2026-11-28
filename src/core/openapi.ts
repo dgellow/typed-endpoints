@@ -359,10 +359,11 @@ function registerEndpoint(
     }
   }
 
-  if (Object.keys(responses).length === 0) {
-    responses["200"] = {
-      description: "Success",
-    };
+  // Without a response schema, a handler that returns nothing is answered
+  // with 204 and no body, unless `responses` describes a success itself.
+  const success = Object.keys(responses).some((status) => /^2/.test(status));
+  if (!success) {
+    responses["204"] = { description: "No Content" };
   }
 
   // What the handlers answer when a request fails validation, for every

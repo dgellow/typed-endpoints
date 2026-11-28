@@ -332,8 +332,9 @@ Deno.test("generateOpenApiSpec derives path parameters and omits a body on GET",
 
   // No `params` schema: the parameter comes from the file name.
   assertEquals(item.delete.parameters, idParam);
-  // No response schema: a 200 without content.
-  assertEquals(item.delete.responses, { "200": { description: "Success" } });
+  // No response schema: what a handler that returns nothing is answered
+  // with, a 204 without content.
+  assertEquals(item.delete.responses, { "204": { description: "No Content" } });
 
   assertEquals(item.get.parameters, idParam);
   assertEquals(item.get.requestBody, undefined);
@@ -398,7 +399,7 @@ Deno.test("generateOpenApiSpec describes a body on DELETE and the 400 of a faile
   // An operation that validates nothing has no 400; a body on GET is not
   // read, so it does not count.
   const item = paths["/api/reports/{id}"];
-  assertEquals(Object.keys(item.delete.responses), ["200"]);
+  assertEquals(Object.keys(item.delete.responses), ["204"]);
   assertEquals(item.get.requestBody, undefined);
   assertEquals(Object.keys(item.get.responses), ["200"]);
 });
