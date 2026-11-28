@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1
+
+### Chores
+
+- Every optional property accepts undefined; checks run with exactOptionalPropertyTypes
+
+### core
+
+- an endpoint's `status` is the status of its success (201, 202, …)
+- the doc of `response` says that a returned value is parsed with it
+
+### fresh
+
+- withState<State>() types ctx.state and keeps the schema types
+
+### integrations
+
+- every module exports fail() and Failure
+
 ## 0.2.0
 
 ### Features
@@ -196,7 +215,7 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
 - add protocol schema DSL inspired by container morphisms <details><summary>Details</summary>
   Implements a type-safe DSL for defining multi-step protocols where each
   step's request type can depend on the previous step's response. This is
-  a direct implementation of AndrÃ© Videla's Sequential Product (&gt;&gt;) from
+  a direct implementation of AndrÃÂ© Videla's Sequential Product (&gt;&gt;) from
   his container morphisms research (APLAS 2024).<br>
   Core primitives:
   - step() - independent request/response (Container)
@@ -205,7 +224,7 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
   - repeat()/repeat1() - Kleene star/plus (*)
   - choice() - coproduct (+)
   - branch() - conditional
-  - parallel() - tensor (â)<br>
+  - parallel() - tensor (Ã¢ÂÂ)<br>
   Includes OAuth 2.0 Authorization Code Flow as reference implementation
   demonstrating how dependentStep() enforces that exchange.code must be
   the exact value from authorize.response.code at compile time.<br>
@@ -303,8 +322,8 @@ Version changed from 0.1.0-alpha.5 to 0.1.0
 
 ### Documentation
 
-- add AndrÃ© Videla's container morphisms research <details><summary>Details</summary>
-  Add section on AndrÃ© Videla's theoretical work that provides the
+- add AndrÃÂ© Videla's container morphisms research <details><summary>Details</summary>
+  Add section on AndrÃÂ© Videla's theoretical work that provides the
   categorical foundation for type-safe client-server communication:<br>
   - Container Morphisms for Composable Interactive Systems (2024)
   - Lenses for Composable Servers (2022)
