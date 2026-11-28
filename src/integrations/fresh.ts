@@ -7,6 +7,7 @@
  * - endpoint() / sseEndpoint() — define typed API methods
  * - fail() — answer with an error response the endpoint declares
  * - createApiHandlers() — wrap methods into Fresh route handlers with validation
+ * - withState() — the same helpers typed with your app's state
  *
  * The work is done by `core/handlers.ts`; this module fixes the context
  * type to Fresh's `Context`.
@@ -19,9 +20,12 @@ import type { z } from "zod";
 import type { ResponsesDef, SseEventDef } from "../core/types.ts";
 import {
   buildHandlers,
+  defineIntegration,
   type HandlerMethodDef,
   type Handlers,
   type HandlerSseMethodDef,
+  type Integration,
+  type RequestAccess,
 } from "../core/handlers.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
@@ -31,6 +35,7 @@ export type {
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  Integration,
 } from "../core/handlers.ts";
 export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
@@ -153,8 +158,38 @@ export type ApiHandlers<TState, TDef> = Handlers<Context<TState>, TDef>;
 export function createApiHandlers<TState, TDef extends Record<string, unknown>>(
   apiDef: TDef,
 ): ApiHandlers<TState, TDef> {
-  return buildHandlers<Context<TState>, TDef>(apiDef, {
+  return buildHandlers<Context<TState>, TDef>(apiDef, access());
+}
+
+/** How a handler reads the request and the path parameters from Fresh. */
+function access<TState>(): RequestAccess<Context<TState>> {
+  return {
     request: (ctx) => ctx.req,
-    params: (ctx) => ctx.params as Record<string, string>,
-  });
+    params: (ctx) => ctx.params,
+  };
+}
+
+/**
+ * The helpers typed with your app's state, so that a handler sees
+ * `ctx.state` as `TState` while the schemas type what was validated. Call
+ * it once, as Fresh's own `createDefine<State>()`:
+ *
+ * ```ts
+ * // utils.ts
+ * export const api = withState<State>();
+ *
+ * // routes/api/projects.ts
+ * export const handler = api.createApiHandlers({
+ *   POST: api.endpoint({
+ *     body: CreateProject,
+ *     handler: (ctx, { body }) => create(ctx.state.user, body),
+ *   }),
+ * });
+ * ```
+ *
+ * `endpoint<State>()` cannot do this: given one type argument, TypeScript
+ * infers none of the others, and the schema types are lost.
+ */
+export function withState<TState>(): Integration<Context<TState>> {
+  return defineIntegration(access<TState>());
 }

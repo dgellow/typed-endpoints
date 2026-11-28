@@ -7,7 +7,9 @@ import {
   type FreshApiMethodDef,
   type FreshSseMethodDef,
   sseEndpoint,
+  withState,
 } from "./fresh.ts";
+import type { Context, RouteHandler } from "@fresh/core";
 import { z } from "zod";
 
 // Test 1: Direct FreshApiMethodDef - does handler get typed?
@@ -147,4 +149,59 @@ const _noParamsSse = createApiHandlers({
       yield { event: "update", data: { value: 42 } };
     },
   }),
+});
+
+// Test 7: withState() types ctx.state and keeps the schema types
+interface AppState {
+  readonly user: { readonly id: string };
+}
+const api = withState<AppState>();
+
+const _stateHandlers = api.createApiHandlers({
+  POST: api.endpoint({
+    body: z.object({ name: z.string() }),
+    query: z.object({ dryRun: z.boolean().optional() }),
+    response: z.object({ id: z.string(), owner: z.string() }),
+    handler: (ctx, { body, query }) => {
+      ctx.state.user.id satisfies string;
+      body.name satisfies string;
+      query.dryRun satisfies boolean | undefined;
+      // @ts-expect-error - the state has no such member
+      ctx.state.session;
+      // @ts-expect-error - name is string, not number
+      body.name satisfies number;
+      return { id: body.name, owner: ctx.state.user.id };
+    },
+  }),
+  GET: api.sseEndpoint({
+    events: { tick: z.object({ n: z.number() }) },
+    async *handler(ctx) {
+      ctx.state.user.id satisfies string;
+      yield { event: "tick", data: { n: 1 } };
+    },
+  }),
+});
+// Fresh calls each method with its context.
+_stateHandlers.POST satisfies (ctx: Context<AppState>) => Promise<Response>;
+_stateHandlers.GET satisfies (ctx: Context<AppState>) => Promise<Response>;
+
+// Fresh's own route handler type takes them; createDefine<State>().handlers()
+// requires the same type of its argument.
+_stateHandlers satisfies RouteHandler<unknown, AppState>;
+
+// @ts-expect-error - a handler typed with the state needs a context with it
+_stateHandlers.POST satisfies (ctx: Context<unknown>) => Promise<Response>;
+
+// The response schema still types what the handler returns.
+api.endpoint({
+  response: z.object({ id: z.string() }),
+  // @ts-expect-error - id is a string
+  handler: () => ({ id: 1 }),
+});
+
+// Without withState(), one type argument loses the schema types.
+endpoint<AppState>({
+  // @ts-expect-error - the other type parameters take their defaults
+  body: z.object({ name: z.string() }),
+  handler: () => new Response(),
 });
