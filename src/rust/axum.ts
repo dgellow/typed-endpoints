@@ -47,7 +47,7 @@ import {
 /** What the generated module needs to be told. */
 export interface AxumOptions {
   /** Where the routes came from, for the module's documentation. */
-  readonly source?: string;
+  readonly source?: string | undefined;
 }
 
 /** The constants `http::StatusCode` has, by status. */
@@ -135,10 +135,10 @@ interface Rendered {
   readonly method: string;
   /** The static that describes the operation. */
   readonly constant: string;
-  readonly params?: string;
-  readonly query?: string;
-  readonly body?: string;
-  readonly response?: string;
+  readonly params?: string | undefined;
+  readonly query?: string | undefined;
+  readonly body?: string | undefined;
+  readonly response?: string | undefined;
   /**
    * The status of a success as a `StatusCode` expression: the one the
    * operation sets, else 200 with a response and 204 without.
@@ -146,7 +146,7 @@ interface Rendered {
   readonly success: string;
   readonly errors: readonly DeclaredError[];
   /** Name of the error enum, when the operation declares errors. */
-  readonly errorEnum?: string;
+  readonly errorEnum?: string | undefined;
   /** For an event stream: its events. */
   readonly stream?: {
     /** Name of the enum of its events. */
@@ -161,8 +161,8 @@ interface Rendered {
       readonly schema: string;
     }[];
     /** Milliseconds of silence before a keep-alive comment. */
-    readonly keepAlive?: number;
-  };
+    readonly keepAlive?: number | undefined;
+  } | undefined;
 }
 
 /** `/files/{+path}` as axum writes it: `/files/{*path}`. */

@@ -37,7 +37,7 @@ export type CursorPage<TItem extends z.ZodType, TExtra> = {
   /** The items of the page. */
   readonly items: readonly z.input<TItem>[];
   /** The cursor of the next page; absent or `null` on the last page. */
-  readonly cursor?: string | null;
+  readonly cursor?: string | null | undefined;
 } & ExtraOf<TExtra>;
 
 /** A page of an endpoint whose style needs the items only. */
@@ -83,11 +83,11 @@ export type UrlPage<TItem extends z.ZodType, TPrev, TExtra> =
     /** The items of the page. */
     readonly items: readonly z.input<TItem>[];
     /** URL of the next page; absent or `null` on the last page. */
-    readonly next?: string | null;
+    readonly next?: string | null | undefined;
   }
   & (TPrev extends string ? {
       /** URL of the previous page; absent or `null` on the first page. */
-      readonly prev?: string | null;
+      readonly prev?: string | null | undefined;
     }
     : unknown)
   & ExtraOf<TExtra>;
@@ -163,12 +163,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** What `page()` is given, whatever the style. */
 interface AnyPage {
   readonly items: readonly unknown[];
-  readonly cursor?: string | null;
-  readonly total?: number;
-  readonly totalPages?: number;
-  readonly next?: string | null;
-  readonly prev?: string | null;
-  readonly extra?: Record<string, unknown>;
+  readonly cursor?: string | null | undefined;
+  readonly total?: number | undefined;
+  readonly totalPages?: number | undefined;
+  readonly next?: string | null | undefined;
+  readonly prev?: string | null | undefined;
+  readonly extra?: Record<string, unknown> | undefined;
 }
 
 /** The response object of a page, for the given pagination metadata. */
@@ -336,11 +336,11 @@ export const cursor = {
   >(
     config: CursorPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
       names?: {
-        items?: TItemsField;
-        cursor?: TCursorField;
-        cursorParam?: TCursorParam;
-        limitParam?: TLimitParam;
-      };
+        items?: TItemsField | undefined;
+        cursor?: TCursorField | undefined;
+        cursorParam?: TCursorParam | undefined;
+        limitParam?: TLimitParam | undefined;
+      } | undefined;
     },
   ): WithPage<{
     query: z.ZodObject<
@@ -424,11 +424,11 @@ export const cursorId = {
   >(
     config: CursorIdPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
       names?: {
-        items?: TItemsField;
-        cursorIdParam?: TCursorIdParam;
-        idField?: TIdField;
-        limitParam?: TLimitParam;
-      };
+        items?: TItemsField | undefined;
+        cursorIdParam?: TCursorIdParam | undefined;
+        idField?: TIdField | undefined;
+        limitParam?: TLimitParam | undefined;
+      } | undefined;
     },
   ): WithPage<{
     query: z.ZodObject<
@@ -508,11 +508,11 @@ export const offset = {
   >(
     config: OffsetPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
       names?: {
-        items?: TItemsField;
-        total?: TTotalField;
-        offsetParam?: TOffsetParam;
-        limitParam?: TLimitParam;
-      };
+        items?: TItemsField | undefined;
+        total?: TTotalField | undefined;
+        offsetParam?: TOffsetParam | undefined;
+        limitParam?: TLimitParam | undefined;
+      } | undefined;
     },
   ): WithPage<{
     query: z.ZodObject<
@@ -597,12 +597,12 @@ export const page = {
   >(
     config: PagePaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
       names?: {
-        items?: TItemsField;
-        total?: TTotalField;
-        totalPages?: TTotalPagesField;
-        pageParam?: TPageParam;
-        perPageParam?: TPerPageParam;
-      };
+        items?: TItemsField | undefined;
+        total?: TTotalField | undefined;
+        totalPages?: TTotalPagesField | undefined;
+        pageParam?: TPageParam | undefined;
+        perPageParam?: TPerPageParam | undefined;
+      } | undefined;
     },
   ): WithPage<{
     query: z.ZodObject<
@@ -697,10 +697,10 @@ export const url = {
   >(
     config: UrlPaginationConfig<TItem, TExtraResponse> & {
       names?: {
-        items?: TItemsField;
-        nextUrl?: TNextUrlField;
-        prevUrl?: TPrevUrlField;
-      };
+        items?: TItemsField | undefined;
+        nextUrl?: TNextUrlField | undefined;
+        prevUrl?: TPrevUrlField | undefined;
+      } | undefined;
     },
   ): WithPage<{
     query: z.ZodObject<MutableShape>;

@@ -51,7 +51,7 @@ import { MAYBE_ABSENT } from "./runtime.ts";
 /** What the generated module needs to be told. */
 export interface RustClientOptions {
   /** Where the routes came from, for the module's documentation. */
-  readonly source?: string;
+  readonly source?: string | undefined;
 }
 
 /** A declared error of an operation. */
@@ -70,14 +70,16 @@ interface Rendered {
   readonly label: string;
   /** Name of the client's method. */
   readonly method: string;
-  readonly query?: string;
-  readonly body?: string;
-  readonly response?: string;
+  readonly query?: string | undefined;
+  readonly body?: string | undefined;
+  readonly response?: string | undefined;
   readonly errors: readonly DeclaredError[];
   /** Name of the error enum, when the operation declares errors. */
-  readonly errorEnum?: string;
+  readonly errorEnum?: string | undefined;
   /** For a paginated list: the type of an item and the static of its rule. */
-  readonly pages?: { readonly item?: string; readonly meta: string };
+  readonly pages?:
+    | { readonly item?: string | undefined; readonly meta: string }
+    | undefined;
 }
 
 /** A banner between the parts of the module. */

@@ -25,7 +25,7 @@ type Author = { id: string; name: string; email: string };
 type Post = {
   id: string;
   title: string;
-  body?: string;
+  body?: string | undefined;
   author: Author;
   reviewer: Author | null;
   tags: string[];
@@ -160,7 +160,11 @@ Deno.test("selection: nullable and optional properties keep being so", async () 
     assertType<
       Equal<
         typeof page.data,
-        { body?: string; reviewer: { name: string } | null; tags: string[] }[]
+        {
+          body?: string | undefined;
+          reviewer: { name: string } | null;
+          tags: string[];
+        }[]
       >
     >();
     assertEquals(page.data, [

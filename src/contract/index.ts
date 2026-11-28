@@ -53,36 +53,36 @@ export interface ContractOperation {
   /** The parameters of the path, in order. */
   readonly pathParams: readonly ContractPathParam[];
   /** Schema of the path parameters, if the endpoint declares one. */
-  readonly params?: JsonSchema;
+  readonly params?: JsonSchema | undefined;
   /** Schema of the query parameters. */
-  readonly query?: JsonSchema;
+  readonly query?: JsonSchema | undefined;
   /** Schema of the JSON request body. */
-  readonly body?: JsonSchema;
+  readonly body?: JsonSchema | undefined;
   /** Schema of the JSON response body of a success. */
-  readonly response?: JsonSchema;
+  readonly response?: JsonSchema | undefined;
   /**
    * The status of a success, when the endpoint sets one. Absent: 200 with
    * a `response`, 204 without.
    */
-  readonly status?: number;
+  readonly status?: number | undefined;
   /** Schemas of the declared error bodies, by status (400 and above). */
-  readonly errors?: Readonly<Record<string, JsonSchema>>;
+  readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** For a server-sent event stream: the schema of each event's data. */
-  readonly events?: Readonly<Record<string, JsonSchema>>;
+  readonly events?: Readonly<Record<string, JsonSchema>> | undefined;
   /**
    * For an event stream: after this many milliseconds without an event,
    * the server writes a comment so that intermediaries keep the
    * connection open.
    */
-  readonly keepAlive?: number;
+  readonly keepAlive?: number | undefined;
   /** How the list this operation returns is paginated. */
-  readonly pagination?: AnyPaginationMeta;
+  readonly pagination?: AnyPaginationMeta | undefined;
   /** One-line summary. */
-  readonly summary?: string;
+  readonly summary?: string | undefined;
   /** Description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Tags. */
-  readonly tags?: readonly string[];
+  readonly tags?: readonly string[] | undefined;
 }
 
 /** Every operation of a set of routes. */
@@ -96,7 +96,7 @@ export interface Contract {
 /** Options of `generateContract()`. */
 export interface ContractOptions extends RouteOptions {
   /** File to write the contract to, as JSON. */
-  readonly output?: string;
+  readonly output?: string | undefined;
 }
 
 /**

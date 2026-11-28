@@ -189,7 +189,7 @@ Deno.test("E2E plan: login, then every page of a cursor-paginated endpoint", asy
     assertType<
       Equal<
         typeof listing.result,
-        { items: { id: number; name: string }[]; cursor?: string }[]
+        { items: { id: number; name: string }[]; cursor?: string | undefined }[]
       >
     >();
     assertEquals(listing.result.length, 3);

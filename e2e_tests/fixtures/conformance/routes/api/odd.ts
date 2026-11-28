@@ -3,7 +3,7 @@ import { createApiHandlers, endpoint } from "@/integrations/fetch.ts";
 
 interface Link {
   name: string;
-  next?: Link;
+  next?: Link | undefined;
   origin: Link | null;
 }
 

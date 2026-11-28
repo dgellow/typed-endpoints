@@ -57,7 +57,7 @@ export interface H3EventLike {
   /** Per-request context; the router puts the path parameters here. */
   readonly context: {
     /** The parameters of the matched route. */
-    readonly params?: Readonly<Record<string, string>>;
+    readonly params?: Readonly<Record<string, string>> | undefined;
   };
 }
 

@@ -112,12 +112,13 @@ export type EndpointResponseSchema<D> = [SchemaAt<D, "response">] extends
  * Status codes of the error responses a method definition declares: the
  * keys of its `responses` from 400 upwards.
  */
-export type ErrorStatusOf<D> = D extends { readonly responses?: infer R }
-  ? ErrorStatus<NonNullable<R>>
+export type ErrorStatusOf<D> = D extends
+  { readonly responses?: (infer R) | undefined } ? ErrorStatus<NonNullable<R>>
   : never;
 
 /** The schema a method definition declares for status `S`. */
-export type DeclaredSchema<D, S> = D extends { readonly responses?: infer R }
+export type DeclaredSchema<D, S> = D extends
+  { readonly responses?: (infer R) | undefined }
   ? DeclaredResponse<NonNullable<R>, S>
   : never;
 
@@ -165,7 +166,7 @@ export interface OutcomeOption<TOutcome extends boolean = boolean> {
    * error status as a response; a status the endpoint does not declare is
    * still an `HttpError`.
    */
-  readonly outcome?: TOutcome;
+  readonly outcome?: TOutcome | undefined;
 }
 
 /** Options for fromEndpoint */
@@ -178,15 +179,15 @@ export interface FromEndpointOptions<TName extends string = string> {
    * the HTTP executor needs no route table for it, and no `operationId`
    * has to be written to connect the two.
    */
-  readonly path?: string;
+  readonly path?: string | undefined;
   /**
    * Override operationId. Defaults to the endpoint's `operationId`; without
    * one, to the id the route generators derive from `path` and the method
    * (`usersRetrieve`), or to the step name when no `path` is given.
    */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Step description */
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /** Options for fromEndpointDependent */
@@ -205,15 +206,15 @@ export interface FromEndpointDependentOptions<
    * the HTTP executor needs no route table for it, and no `operationId`
    * has to be written to connect the two.
    */
-  readonly path?: string;
+  readonly path?: string | undefined;
   /**
    * Override operationId. Defaults to the endpoint's `operationId`; without
    * one, to the id the route generators derive from `path` and the method
    * (`usersRetrieve`), or to the step name when no `path` is given.
    */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Step description */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Name of the step this depends on */
   readonly dependsOn: TDependsOn;
   /** Request schema derived from previous step's response */
@@ -234,15 +235,15 @@ export interface FromEndpointMappedOptions<
    * the HTTP executor needs no route table for it, and no `operationId`
    * has to be written to connect the two.
    */
-  readonly path?: string;
+  readonly path?: string | undefined;
   /**
    * Override operationId. Defaults to the endpoint's `operationId`; without
    * one, to the id the route generators derive from `path` and the method
    * (`usersRetrieve`), or to the step name when no `path` is given.
    */
-  readonly operationId?: string;
+  readonly operationId?: string | undefined;
   /** Step description */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Name of the step this depends on */
   readonly dependsOn: TDependsOn;
   /** Declarative field-to-step mappings */
@@ -255,15 +256,17 @@ export interface FromEndpointMappedOptions<
 
 /** Generic method definition shape */
 interface MethodDefLike {
-  readonly body?: z.ZodType;
-  readonly query?: z.ZodType;
-  readonly params?: z.ZodType;
-  readonly response?: z.ZodType;
-  readonly responses?: Readonly<
-    Record<string, z.ZodType | { readonly schema: z.ZodType }>
-  >;
-  readonly operationId?: string;
-  readonly description?: string;
+  readonly body?: z.ZodType | undefined;
+  readonly query?: z.ZodType | undefined;
+  readonly params?: z.ZodType | undefined;
+  readonly response?: z.ZodType | undefined;
+  readonly responses?:
+    | Readonly<
+      Record<string, z.ZodType | { readonly schema: z.ZodType }>
+    >
+    | undefined;
+  readonly operationId?: string | undefined;
+  readonly description?: string | undefined;
 }
 
 /** The endpoint schemas that make up a step request, with where each goes. */
@@ -322,7 +325,7 @@ function mergeRequestSchemas(
 function responseOf(
   def: MethodDefLike,
   outcome: boolean | undefined,
-): { response: z.ZodType; outcome?: StepOutcome } {
+): { response: z.ZodType; outcome?: StepOutcome | undefined } {
   const response = def.response ?? z.unknown();
   if (!outcome) return { response };
 
@@ -360,11 +363,11 @@ function routing(
   def: MethodDefLike,
   options: {
     readonly name: string;
-    readonly path?: string;
-    readonly operationId?: string;
+    readonly path?: string | undefined;
+    readonly operationId?: string | undefined;
   },
   locations: RequestLocations,
-): { route?: StepRoute; operationId: string } {
+): { route?: StepRoute | undefined; operationId: string } {
   if (options.path === undefined) {
     return {
       operationId: options.operationId ?? def.operationId ?? options.name,

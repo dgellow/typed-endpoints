@@ -124,11 +124,11 @@ export interface ClientConfig {
   /** Base URL for all requests (e.g., "http://localhost:3000") */
   readonly baseUrl: string;
   /** Base path prefix (e.g., "/api"). Defaults to "/api" */
-  readonly basePath?: string;
+  readonly basePath?: string | undefined;
   /** Default headers to include in all requests */
-  readonly headers?: Record<string, string>;
+  readonly headers?: Record<string, string> | undefined;
   /** Custom fetch implementation */
-  readonly fetch?: typeof fetch;
+  readonly fetch?: typeof fetch | undefined;
   /**
    * The route table the type generator writes next to `Api`
    * (`export const routes` in the `client` format).
@@ -139,7 +139,7 @@ export interface ClientConfig {
    * derives the URL from the property names, which covers
    * `basePath/resource[/id]` only.
    */
-  readonly routes?: ClientRoutes;
+  readonly routes?: ClientRoutes | undefined;
 }
 
 /** Pagination metadata of a route, as the type generator writes it. */
@@ -149,29 +149,29 @@ export interface RoutePagination {
   /** Path of the response field that holds the items. */
   readonly items: string;
   /** Query parameter that sets the page size. */
-  readonly limitParam?: string;
+  readonly limitParam?: string | undefined;
   /** `cursor`: response field that holds the next cursor. */
-  readonly cursor?: string;
+  readonly cursor?: string | undefined;
   /** `cursor`: query parameter that takes the cursor. */
-  readonly cursorParam?: string;
+  readonly cursorParam?: string | undefined;
   /** `cursorId`: query parameter that takes the id of the last item. */
-  readonly cursorIdParam?: string;
+  readonly cursorIdParam?: string | undefined;
   /** `cursorId`: item field that holds its id. */
-  readonly idField?: string;
+  readonly idField?: string | undefined;
   /** `offset`, `page`: response field that holds the item count. */
-  readonly total?: string;
+  readonly total?: string | undefined;
   /** `offset`: query parameter that takes the offset. */
-  readonly offsetParam?: string;
+  readonly offsetParam?: string | undefined;
   /** `page`: query parameter that takes the page number. */
-  readonly pageParam?: string;
+  readonly pageParam?: string | undefined;
   /** `page`: query parameter that sets the page size. */
-  readonly perPageParam?: string;
+  readonly perPageParam?: string | undefined;
   /** `page`: response field that holds the page count. */
-  readonly totalPages?: string;
+  readonly totalPages?: string | undefined;
   /** `url`: path of the response field that holds the next page's URL. */
-  readonly nextUrl?: string;
+  readonly nextUrl?: string | undefined;
   /** `url`: path of the response field that holds the previous page's URL. */
-  readonly prevUrl?: string;
+  readonly prevUrl?: string | undefined;
 }
 
 /**
@@ -185,10 +185,10 @@ export type ClientRoutes = Readonly<
       readonly method: string;
       readonly path: string;
       /** `true` for a `delete` whose endpoint declares a request body. */
-      readonly body?: boolean;
+      readonly body?: boolean | undefined;
       /** Statuses of the error responses the endpoint declares. */
-      readonly errors?: readonly number[];
-      readonly pagination?: RoutePagination;
+      readonly errors?: readonly number[] | undefined;
+      readonly pagination?: RoutePagination | undefined;
     }
   >
 >;
@@ -481,7 +481,7 @@ async function* createSseSubscription<TEvents extends SseEventsDef>(
 
       const response = await fetchFn(url, {
         headers: requestHeaders,
-        signal,
+        ...(signal && { signal }),
       });
 
       if (!response.ok) {
@@ -677,8 +677,8 @@ export function createClient<Api extends ApiSchema>(
     const response = await fetchFn(url, {
       method,
       headers,
-      body: bodyStr,
-      signal,
+      ...(bodyStr !== undefined && { body: bodyStr }),
+      ...(signal && { signal }),
     });
 
     const { ok, status, statusText } = response;

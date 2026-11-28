@@ -53,7 +53,7 @@ import { schemaLiteral } from "./schema.ts";
 /** What the generated module needs to be told. */
 export interface FastApiOptions {
   /** Where the routes came from, for the module's docstring. */
-  readonly source?: string;
+  readonly source?: string | undefined;
 }
 
 /** What the module may import: the names its source uses are imported. */
@@ -365,19 +365,19 @@ interface Rendered {
   readonly label: string;
   /** Name of the handler method and of the route function. */
   readonly method: string;
-  readonly params?: string;
-  readonly query?: string;
-  readonly body?: string;
+  readonly params?: string | undefined;
+  readonly query?: string | undefined;
+  readonly body?: string | undefined;
   /**
    * The constant that holds each request part: the contract's schema of
    * it and its type.
    */
   readonly parts: {
-    readonly params?: string;
-    readonly query?: string;
-    readonly body?: string;
+    readonly params?: string | undefined;
+    readonly query?: string | undefined;
+    readonly body?: string | undefined;
   };
-  readonly response?: string;
+  readonly response?: string | undefined;
   /** Declared error bodies by status: their type expressions. */
   readonly errors: ReadonlyMap<string, string>;
   /** What the handler returns: the name of that type. */
@@ -389,8 +389,8 @@ interface Rendered {
     /** The type of each event's data, by event name. */
     readonly data: ReadonlyMap<string, string>;
     /** Seconds of silence before a keep-alive comment. */
-    readonly keepAlive?: number;
-  };
+    readonly keepAlive?: number | undefined;
+  } | undefined;
 }
 
 /** `/files/{+path}` as FastAPI writes it: `/files/{path:path}`. */

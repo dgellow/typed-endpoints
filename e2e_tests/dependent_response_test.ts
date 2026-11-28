@@ -26,7 +26,12 @@ const GENERATED = "e2e_tests/fixtures/dependent/api.generated.ts";
 type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;
 function assertType<_T extends true>(): void {}
 
-type User = { id: string; name: string; email: string; age?: number };
+type User = {
+  id: string;
+  name: string;
+  email: string;
+  age?: number | undefined;
+};
 type Team = { id: string; title: string };
 
 // -----------------------------------------------------------------------------

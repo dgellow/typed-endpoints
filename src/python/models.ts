@@ -255,10 +255,10 @@ interface FieldInfo {
   /** The annotation, with names not yet defined marked. */
   readonly type: string;
   /** The value a missing member takes, as Python writes it. */
-  readonly fallback?: string;
+  readonly fallback?: string | undefined;
   /** What the member has to satisfy: arguments of its `Field(...)`. */
   readonly constraints: readonly string[];
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /** A model class the module defines. */
@@ -267,7 +267,7 @@ interface ClassInfo {
   readonly name: string;
   /** Whether values keep their JSON type (a body, a response). */
   readonly strict: boolean;
-  readonly description?: string;
+  readonly description?: string | undefined;
   readonly fields: readonly FieldInfo[];
   /** Whether the class refers to itself or to a class defined later. */
   readonly rebuild: boolean;
@@ -326,7 +326,10 @@ export class PythonModels {
   /** Classes whose fields are being rendered: a reference is to itself. */
   private readonly building = new Set<string>();
   /** Schemas that are not objects, while their type is worked out. */
-  private readonly open = new Map<Schema, { hint: string; name?: string }>();
+  private readonly open = new Map<
+    Schema,
+    { hint: string; name?: string | undefined }
+  >();
   /** Types that refer to themselves, by content: their name. */
   private readonly recursive = new Map<string, string>();
   /** Where each class is used: as what, by which operations. */
@@ -357,7 +360,7 @@ export class PythonModels {
    */
   define(name: string, schema: JsonSchema, strict: boolean): string {
     const { $defs, $schema: _dialect, ...root } = schema as Schema & {
-      $defs?: Record<string, Schema>;
+      $defs?: Record<string, Schema> | undefined;
     };
     const document: Document = { root, rootName: name, defs: $defs ?? {} };
     return isObject(root)
@@ -880,7 +883,7 @@ export class PythonModels {
       return forward(open.name);
     }
 
-    const entry: { hint: string; name?: string } = { hint };
+    const entry: { hint: string; name?: string | undefined } = { hint };
     this.open.set(schema, entry);
     const type = this.typeOf(schema, hint, document, strict);
     this.open.delete(schema);

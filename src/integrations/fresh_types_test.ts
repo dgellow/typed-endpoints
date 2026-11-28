@@ -70,7 +70,7 @@ const _getMethodTest = endpoint({
   handler: (_ctx, validated) => {
     // Verify exact types - these would fail if types were `any`
     type ExpectedParams = { userId: string; orgId: number };
-    type ExpectedQuery = { limit?: number };
+    type ExpectedQuery = { limit?: number | undefined };
     type ExpectedBody = { action: "activate" };
 
     // These assignments verify the types match exactly

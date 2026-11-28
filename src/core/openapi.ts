@@ -25,7 +25,7 @@ interface MethodDefWithPagination extends
     z.ZodType | undefined,
     z.ZodType | undefined
   > {
-  readonly __pagination?: AnyPaginationMeta;
+  readonly __pagination?: AnyPaginationMeta | undefined;
 }
 
 extendZodWithOpenApi(z);
@@ -33,11 +33,11 @@ extendZodWithOpenApi(z);
 /** The `info` object of the generated spec. */
 export interface OpenApiInfo {
   /** API title. Default: `"API"`. */
-  readonly title?: string;
+  readonly title?: string | undefined;
   /** API version. Default: `"1.0.0"`. */
-  readonly version?: string;
+  readonly version?: string | undefined;
   /** API description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
 }
 
 /** An entry of the `servers` list of the generated spec. */
@@ -45,7 +45,7 @@ export interface OpenApiServer {
   /** Server URL. */
   readonly url: string;
   /** Server description. */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Specification extensions (`x-...`), copied as given. */
   readonly [key: `x-${string}`]: unknown;
 }
@@ -53,16 +53,16 @@ export interface OpenApiServer {
 /** Options of `generateOpenApiSpec()`. */
 export interface GeneratorOptions {
   /** Directory that holds the route files. Default: `"routes/api"`. */
-  readonly routesDir?: string;
+  readonly routesDir?: string | undefined;
   /**
    * The framework whose route file layout `routesDir` follows. Default:
    * `"fresh"`. See `RouteConvention`.
    */
-  readonly convention?: RouteConvention;
+  readonly convention?: RouteConvention | undefined;
   /** Contents of the `info` object. */
-  readonly info?: OpenApiInfo;
+  readonly info?: OpenApiInfo | undefined;
   /** Contents of the `servers` list. Left out of the spec when empty. */
-  readonly servers?: readonly OpenApiServer[];
+  readonly servers?: readonly OpenApiServer[] | undefined;
   /**
    * Fail when a route cannot be described. Default: false.
    *
@@ -71,13 +71,13 @@ export interface GeneratorOptions {
    *   emitted without one.
    * - `true`: both cases throw, with a message that lists every problem.
    */
-  readonly strict?: boolean;
+  readonly strict?: boolean | undefined;
 }
 
 /** What the generator reads from a route module: `handler.__apiDef`. */
 export interface RouteModule {
   /** Handlers created by `createApiHandlers()`, which attaches `__apiDef`. */
-  readonly handler?: { __apiDef?: ApiDef };
+  readonly handler?: { __apiDef?: ApiDef | undefined } | undefined;
 }
 
 /**
@@ -213,9 +213,15 @@ export async function generateOpenApiSpec(
     info: {
       title: info.title ?? "API",
       version: info.version ?? "1.0.0",
-      description: info.description,
+      ...(info.description !== undefined &&
+        { description: info.description }),
     },
-    servers: servers.length > 0 ? [...servers] : undefined,
+    ...(servers.length > 0 && {
+      servers: servers.map(({ description, ...server }) => ({
+        ...server,
+        ...(description !== undefined && { description }),
+      })),
+    }),
   });
 }
 
@@ -299,7 +305,10 @@ function registerEndpoint(
 
   const responses: Record<
     string,
-    { description: string; content?: Record<string, { schema: z.ZodType }> }
+    {
+      description: string;
+      content?: Record<string, { schema: z.ZodType }> | undefined;
+    }
   > = {};
 
   if (def.response) {
@@ -328,10 +337,10 @@ function registerEndpoint(
         "schema" in value &&
         value.schema instanceof z.ZodType;
       const schema = isObjectWithSchema
-        ? (value as { schema: z.ZodType; name?: string }).schema
+        ? (value as { schema: z.ZodType; name?: string | undefined }).schema
         : (value as z.ZodType);
       const name = isObjectWithSchema
-        ? (value as { schema: z.ZodType; name?: string }).name
+        ? (value as { schema: z.ZodType; name?: string | undefined }).name
         : undefined;
 
       let finalSchema = schema;

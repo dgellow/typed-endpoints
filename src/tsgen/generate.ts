@@ -28,9 +28,9 @@ import {
 /** Options of `generateTypes()`. */
 export interface TypeGenOptions {
   /** Directories containing route files. Defaults to ["routes/api"] */
-  readonly routesDirs?: readonly string[];
+  readonly routesDirs?: readonly string[] | undefined;
   /** Output file path. If provided, writes generated types to this file */
-  readonly output?: string;
+  readonly output?: string | undefined;
   /**
    * Path to deno.json config file. When provided, route files are imported
    * in a subprocess that uses the config's import map. This is needed when
@@ -39,27 +39,27 @@ export interface TypeGenOptions {
    * Deno only. Bun and Node resolve a route file's imports from the file
    * itself, so the option has no effect there.
    */
-  readonly config?: string;
+  readonly config?: string | undefined;
   /**
    * Output format. Defaults to "types" for backwards compatibility.
    * - "types": Flat type exports (UsersGetResponse, etc.)
    * - "client": Resource-based Api interface for use with createClient()
    * - "routes": Runtime route metadata for use with createHttpExecutor()
    */
-  readonly format?: "types" | "client" | "routes";
+  readonly format?: "types" | "client" | "routes" | undefined;
   /**
    * The framework whose route file layout `routesDirs` follows. Defaults
    * to "fresh" (`routes/api/users/[id].ts`), which is also what the Bun,
    * Hono and fetch integrations read. See `RouteConvention`.
    */
-  readonly convention?: RouteConvention;
+  readonly convention?: RouteConvention | undefined;
   /**
    * Module the generated client types import their helper types from.
    * Only used by the "client" format, and only when an endpoint's response
    * type depends on the request (`projection()`, `expansion()`).
    * Defaults to "@dgellow/typed-endpoints/client".
    */
-  readonly clientImport?: string;
+  readonly clientImport?: string | undefined;
 }
 
 // =============================================================================
@@ -127,26 +127,26 @@ export interface EndpointType {
   /** Every method the path defines, across files. */
   readonly siblings: readonly string[];
   readonly filePath: string;
-  readonly request?: string;
-  readonly query?: string;
-  readonly params?: string;
-  readonly response?: string;
+  readonly request?: string | undefined;
+  readonly query?: string | undefined;
+  readonly params?: string | undefined;
+  readonly response?: string | undefined;
   /** The response with request-dependent places as `Dependent<...>`. */
-  readonly dependentResponse?: string;
-  readonly events?: Readonly<Record<string, string>>;
+  readonly dependentResponse?: string | undefined;
+  readonly events?: Readonly<Record<string, string>> | undefined;
   /** Bodies of the declared error responses, by status. */
-  readonly errors?: Readonly<Record<string, string>>;
-  readonly pagination?: AnyPaginationMeta;
-  readonly operationId?: string;
+  readonly errors?: Readonly<Record<string, string>> | undefined;
+  readonly pagination?: AnyPaginationMeta | undefined;
+  readonly operationId?: string | undefined;
   /** The parts as JSON Schema, when the extraction was asked for them. */
-  readonly schemas?: MethodSchemas;
-  readonly summary?: string;
-  readonly description?: string;
-  readonly tags?: readonly string[];
+  readonly schemas?: MethodSchemas | undefined;
+  readonly summary?: string | undefined;
+  readonly description?: string | undefined;
+  readonly tags?: readonly string[] | undefined;
   /** For an event stream: milliseconds of silence before a keep-alive. */
-  readonly keepAlive?: number;
+  readonly keepAlive?: number | undefined;
   /** The status of a success, when the endpoint sets one. */
-  readonly status?: number;
+  readonly status?: number | undefined;
 }
 
 function describe(endpoint: EndpointType): string {
@@ -239,11 +239,11 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
 /** What every generator needs from the routes: which, and from where. */
 export interface RouteOptions {
   /** Directories containing route files. Defaults to ["routes/api"] */
-  readonly routesDirs?: readonly string[];
+  readonly routesDirs?: readonly string[] | undefined;
   /** Path to a deno.json whose import map the route files use (Deno). */
-  readonly config?: string;
+  readonly config?: string | undefined;
   /** The framework whose route file layout `routesDirs` follows. */
-  readonly convention?: RouteConvention;
+  readonly convention?: RouteConvention | undefined;
 }
 
 /**

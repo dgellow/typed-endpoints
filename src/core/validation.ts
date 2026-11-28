@@ -64,13 +64,13 @@ export interface RawRequest {
    * a request without a body is validated as `undefined`, which a schema
    * that allows no body accepts.
    */
-  readonly text?: () => Promise<string>;
+  readonly text?: (() => Promise<string>) | undefined;
   /** Value of the `Content-Type` header, if the request has one. */
-  readonly contentType?: string | null;
+  readonly contentType?: string | null | undefined;
   /** Full request URL. The query string is read from it. */
   readonly url: string;
   /** Path parameters, as the router extracted them. */
-  readonly params?: Record<string, string>;
+  readonly params?: Record<string, string> | undefined;
 }
 
 function issuesOf(error: z.ZodError): ValidationIssue[] {

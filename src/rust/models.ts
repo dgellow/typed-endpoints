@@ -200,14 +200,14 @@ const FIELD_RULES: readonly [string, (field: string) => string][] = [
 function renameRule(
   names: readonly (readonly [rust: string, wire: string])[],
   rules: readonly [string, (name: string) => string][],
-): { rule?: string; renamed: ReadonlySet<string> } {
+): { rule?: string | undefined; renamed: ReadonlySet<string> } {
   const differing = (rename: (name: string) => string) =>
     new Set(
       names.filter(([rust, wire]) => rename(rust) !== wire).map(([rust]) =>
         rust
       ),
     );
-  let best: { rule?: string; renamed: ReadonlySet<string> } = {
+  let best: { rule?: string | undefined; renamed: ReadonlySet<string> } = {
     renamed: differing((name) => name),
   };
   for (const [rule, rename] of rules) {
@@ -423,7 +423,7 @@ type UnionNode = TypeNode & { readonly kind: "union" };
 interface EnumInfo {
   readonly name: string;
   /** The variant of each value, for an enum of string literals. */
-  readonly variants?: ReadonlyMap<string, string>;
+  readonly variants?: ReadonlyMap<string, string> | undefined;
   /** Its source, written when the module is rendered. */
   readonly lines: () => string[];
 }

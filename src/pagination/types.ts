@@ -84,7 +84,7 @@ export interface PaginationMeta {
   /** Name of the response field that holds the items. */
   readonly items: string;
   /** Name of the query parameter that sets the page size. */
-  readonly limitParam?: string;
+  readonly limitParam?: string | undefined;
 }
 
 /** Cursor-based pagination metadata */
@@ -122,13 +122,13 @@ export interface PagePaginationMeta extends PaginationMeta {
   /** Pagination style. */
   readonly style: "page";
   /** Name of the response field that holds the total item count. */
-  readonly total?: string;
+  readonly total?: string | undefined;
   /** Name of the response field that holds the page count. */
-  readonly totalPages?: string;
+  readonly totalPages?: string | undefined;
   /** Name of the query parameter that takes the page number. */
   readonly pageParam: string;
   /** Name of the query parameter that sets the page size. */
-  readonly perPageParam?: string;
+  readonly perPageParam?: string | undefined;
 }
 
 /** URL-based pagination (like GitHub API) */
@@ -144,7 +144,7 @@ export interface UrlPaginationMeta extends PaginationMeta {
    * Path of the response field that holds the previous page URL.
    * Dot-notation for a nested field.
    */
-  readonly prevUrl?: string;
+  readonly prevUrl?: string | undefined;
 }
 
 /** Union of all pagination metadata types */
@@ -158,61 +158,61 @@ export type AnyPaginationMeta =
 /** Field names for cursor pagination */
 export interface CursorPaginationNames {
   /** Response field containing items array (default: "items") */
-  readonly items?: string;
+  readonly items?: string | undefined;
   /** Response field containing next cursor (default: "cursor") */
-  readonly cursor?: string;
+  readonly cursor?: string | undefined;
   /** Query param for cursor (default: "cursor") */
-  readonly cursorParam?: string;
+  readonly cursorParam?: string | undefined;
   /** Query param for limit (default: "limit") */
-  readonly limitParam?: string;
+  readonly limitParam?: string | undefined;
 }
 
 /** Field names for cursor ID pagination */
 export interface CursorIdPaginationNames {
   /** Response field containing items array (default: "items") */
-  readonly items?: string;
+  readonly items?: string | undefined;
   /** Query param for cursor ID (default: "after") */
-  readonly cursorIdParam?: string;
+  readonly cursorIdParam?: string | undefined;
   /** Field on item used as cursor ID (default: "id") */
-  readonly idField?: string;
+  readonly idField?: string | undefined;
   /** Query param for limit (default: "limit") */
-  readonly limitParam?: string;
+  readonly limitParam?: string | undefined;
 }
 
 /** Field names for offset pagination */
 export interface OffsetPaginationNames {
   /** Response field containing items array (default: "items") */
-  readonly items?: string;
+  readonly items?: string | undefined;
   /** Response field containing total count (default: "total") */
-  readonly total?: string;
+  readonly total?: string | undefined;
   /** Query param for offset (default: "offset") */
-  readonly offsetParam?: string;
+  readonly offsetParam?: string | undefined;
   /** Query param for limit (default: "limit") */
-  readonly limitParam?: string;
+  readonly limitParam?: string | undefined;
 }
 
 /** Field names for page pagination */
 export interface PagePaginationNames {
   /** Response field containing items array (default: "items") */
-  readonly items?: string;
+  readonly items?: string | undefined;
   /** Response field containing total count */
-  readonly total?: string;
+  readonly total?: string | undefined;
   /** Response field containing total pages */
-  readonly totalPages?: string;
+  readonly totalPages?: string | undefined;
   /** Query param for page number (default: "page") */
-  readonly pageParam?: string;
+  readonly pageParam?: string | undefined;
   /** Query param for per page (default: "perPage") */
-  readonly perPageParam?: string;
+  readonly perPageParam?: string | undefined;
 }
 
 /** Field names for URL pagination */
 export interface UrlPaginationNames {
   /** Response field containing items array (default: "items") */
-  readonly items?: string;
+  readonly items?: string | undefined;
   /** Response field containing next URL (default: "next") */
-  readonly nextUrl?: string;
+  readonly nextUrl?: string | undefined;
   /** Response field containing previous URL (default: "prev") */
-  readonly prevUrl?: string;
+  readonly prevUrl?: string | undefined;
 }
 
 /** Configuration for cursor pagination */
@@ -224,15 +224,15 @@ export interface CursorPaginationConfig<
   /** Schema for each item in the paginated list */
   readonly item: TItem;
   /** Custom field names (all have sensible defaults) */
-  readonly names?: CursorPaginationNames;
+  readonly names?: CursorPaginationNames | undefined;
   /** Additional query parameters */
-  readonly extraQuery?: TExtraQuery;
+  readonly extraQuery?: TExtraQuery | undefined;
   /** Additional response fields */
-  readonly extraResponse?: TExtraResponse;
+  readonly extraResponse?: TExtraResponse | undefined;
   /** Default limit value (default: 20) */
-  readonly defaultLimit?: number;
+  readonly defaultLimit?: number | undefined;
   /** Maximum limit value (default: 100) */
-  readonly maxLimit?: number;
+  readonly maxLimit?: number | undefined;
 }
 
 /** Configuration for cursor ID pagination */
@@ -244,15 +244,15 @@ export interface CursorIdPaginationConfig<
   /** Schema for each item in the paginated list */
   readonly item: TItem;
   /** Custom field names (all have sensible defaults) */
-  readonly names?: CursorIdPaginationNames;
+  readonly names?: CursorIdPaginationNames | undefined;
   /** Additional query parameters */
-  readonly extraQuery?: TExtraQuery;
+  readonly extraQuery?: TExtraQuery | undefined;
   /** Additional response fields */
-  readonly extraResponse?: TExtraResponse;
+  readonly extraResponse?: TExtraResponse | undefined;
   /** Default limit value (default: 20) */
-  readonly defaultLimit?: number;
+  readonly defaultLimit?: number | undefined;
   /** Maximum limit value (default: 100) */
-  readonly maxLimit?: number;
+  readonly maxLimit?: number | undefined;
 }
 
 /** Configuration for offset pagination */
@@ -264,15 +264,15 @@ export interface OffsetPaginationConfig<
   /** Schema for each item in the paginated list */
   readonly item: TItem;
   /** Custom field names (all have sensible defaults) */
-  readonly names?: OffsetPaginationNames;
+  readonly names?: OffsetPaginationNames | undefined;
   /** Additional query parameters */
-  readonly extraQuery?: TExtraQuery;
+  readonly extraQuery?: TExtraQuery | undefined;
   /** Additional response fields */
-  readonly extraResponse?: TExtraResponse;
+  readonly extraResponse?: TExtraResponse | undefined;
   /** Default limit value (default: 20) */
-  readonly defaultLimit?: number;
+  readonly defaultLimit?: number | undefined;
   /** Maximum limit value (default: 100) */
-  readonly maxLimit?: number;
+  readonly maxLimit?: number | undefined;
 }
 
 /** Configuration for page pagination */
@@ -284,15 +284,15 @@ export interface PagePaginationConfig<
   /** Schema for each item in the paginated list */
   readonly item: TItem;
   /** Custom field names (all have sensible defaults) */
-  readonly names?: PagePaginationNames;
+  readonly names?: PagePaginationNames | undefined;
   /** Additional query parameters */
-  readonly extraQuery?: TExtraQuery;
+  readonly extraQuery?: TExtraQuery | undefined;
   /** Additional response fields */
-  readonly extraResponse?: TExtraResponse;
+  readonly extraResponse?: TExtraResponse | undefined;
   /** Default per page value (default: 20) */
-  readonly defaultPerPage?: number;
+  readonly defaultPerPage?: number | undefined;
   /** Maximum per page value (default: 100) */
-  readonly maxPerPage?: number;
+  readonly maxPerPage?: number | undefined;
 }
 
 /** Configuration for URL pagination */
@@ -303,9 +303,9 @@ export interface UrlPaginationConfig<
   /** Schema for each item in the paginated list */
   readonly item: TItem;
   /** Custom field names (all have sensible defaults) */
-  readonly names?: UrlPaginationNames;
+  readonly names?: UrlPaginationNames | undefined;
   /** Additional response fields */
-  readonly extraResponse?: TExtraResponse;
+  readonly extraResponse?: TExtraResponse | undefined;
 }
 
 /** Result of a pagination helper - spread into endpoint() */

@@ -74,7 +74,7 @@ export type Resource<T, TMethod extends UpdateMethod> = DefOf<T> extends
   infer TDef
   ? "GET" extends keyof TDef
     ? TMethod extends keyof TDef
-      ? TDef[TMethod] extends { readonly body?: infer TBody }
+      ? TDef[TMethod] extends { readonly body?: (infer TBody) | undefined }
         ? [TBody] extends [z.ZodType] ? unknown
         : NotAResource<`${TMethod} has no body schema`>
       : NotAResource<`${TMethod} has no body schema`>
@@ -90,28 +90,30 @@ export interface ResourceLawsOptions {
    * Sends a request. Default: `fetch`. A fetch handler called directly
    * checks the laws without a server.
    */
-  readonly send?: (request: Request) => Response | Promise<Response>;
+  readonly send?:
+    | ((request: Request) => Response | Promise<Response>)
+    | undefined;
   /** How many times each law is checked, with new values. Default: 20. */
-  readonly runs?: number;
+  readonly runs?: number | undefined;
   /** Seed of the generator. Default: 0. */
-  readonly seed?: number;
+  readonly seed?: number | undefined;
   /**
    * The laws to check. Default: all four for PUT; all but `put-put` for
    * PATCH.
    */
-  readonly laws?: readonly ResourceLaw[];
+  readonly laws?: readonly ResourceLaw[] | undefined;
   /**
    * Places of the view the laws do not compare: dotted paths, `*` for any
    * key or index (`updatedAt`, `meta.revision`, `items.*.etag`).
    */
-  readonly ignore?: readonly string[];
+  readonly ignore?: readonly string[] | undefined;
   /** Headers sent with every request. */
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   /**
    * The body of an update. Default: `arbitrary()` of the body schema. For
    * constraints the schema does not state (a foreign key, a unique name).
    */
-  readonly value?: (random: Random) => unknown;
+  readonly value?: ((random: Random) => unknown) | undefined;
 }
 
 /** A request the check sent and what came back. */
@@ -322,7 +324,7 @@ class Skipped extends Error {}
 function readResource(resource: object, method: UpdateMethod): z.ZodType {
   const def = ("__apiDef" in resource ? resource.__apiDef : resource) as Record<
     string,
-    { readonly body?: z.ZodType } | undefined
+    { readonly body?: z.ZodType | undefined } | undefined
   >;
   if (!def.GET) {
     throw new Error("checkResourceLaws: the route does not define GET");
@@ -354,7 +356,7 @@ function readResource(resource: object, method: UpdateMethod): z.ZodType {
  */
 export function checkResourceLaws<T extends object>(
   resource: T & Resource<T, "PUT">,
-  options: ResourceLawsOptions & { readonly method?: "PUT" },
+  options: ResourceLawsOptions & { readonly method?: "PUT" | undefined },
 ): Promise<ResourceLawsReport>;
 /**
  * Check the laws of a resource that is updated with PATCH.
@@ -368,7 +370,7 @@ export function checkResourceLaws<T extends object>(
 ): Promise<ResourceLawsReport>;
 export async function checkResourceLaws(
   resource: object,
-  options: ResourceLawsOptions & { readonly method?: UpdateMethod },
+  options: ResourceLawsOptions & { readonly method?: UpdateMethod | undefined },
 ): Promise<ResourceLawsReport> {
   const method = options.method ?? "PUT";
   const schema = readResource(resource, method);

@@ -31,7 +31,7 @@ export { RustContract, rustString } from "./contract.ts";
 /** Options of `generateAxum()`. */
 export interface GenerateAxumOptions extends RouteOptions {
   /** File to write the Rust module to. */
-  readonly output?: string;
+  readonly output?: string | undefined;
 }
 
 /**
@@ -61,7 +61,7 @@ export async function generateAxum(
 /** Options of `generateRustClient()`. */
 export interface GenerateRustClientOptions extends RouteOptions {
   /** File to write the Rust module to. */
-  readonly output?: string;
+  readonly output?: string | undefined;
 }
 
 /**

@@ -101,7 +101,7 @@ export class RustContract {
     if (existing !== undefined) return existing;
 
     const { $defs, $schema: _dialect, ...root } = schema as Json & {
-      $defs?: Record<string, Json>;
+      $defs?: Record<string, Json> | undefined;
     };
     const unique = this.unique(name);
     this.written.set(content, unique);
@@ -144,10 +144,10 @@ export class RustContract {
     name: string,
     parts: {
       readonly label: string;
-      readonly params?: string;
-      readonly query?: string;
-      readonly body?: string;
-      readonly response?: string;
+      readonly params?: string | undefined;
+      readonly query?: string | undefined;
+      readonly body?: string | undefined;
+      readonly response?: string | undefined;
     },
   ): string {
     const unique = this.unique(name);

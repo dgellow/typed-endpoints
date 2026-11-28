@@ -20,7 +20,10 @@ export function isZodSchema(value: unknown): boolean {
 
 /** `schema._zod`, or an empty object for a value that is not a Zod schema. */
 export function zodInternals(schema: unknown): Record<string, unknown> {
-  const zod = (schema as { _zod?: Record<string, unknown> } | null | undefined)
+  const zod = (schema as
+    | { _zod?: Record<string, unknown> | undefined }
+    | null
+    | undefined)
     ?._zod;
   return zod ?? {};
 }
