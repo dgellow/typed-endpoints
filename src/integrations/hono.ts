@@ -2,6 +2,7 @@
  * Hono Integration
  *
  * - endpoint() / sseEndpoint() — define typed API methods
+ * - fail() — answer with an error response the endpoint declares
  * - createApiHandlers() — Hono handlers `(c) => Response`, one per method
  * - mountFileRoutes() — register a directory of route files on an app
  * - withContext() — the same helpers typed with your app's `Context`
@@ -41,6 +42,7 @@ export type {
   HandlerSseMethodDef,
   Integration,
 } from "../core/handlers.ts";
+export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
 /** What this module reads from Hono's `Context`. */
 export interface HonoContext {

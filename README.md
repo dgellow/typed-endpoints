@@ -460,7 +460,7 @@ A call rejects with `ClientError` for any status outside 200 to 299; its `body`
 is `unknown`. An endpoint can declare its error responses per status code:
 
 ```typescript
-import { fail } from "@dgellow/typed-endpoints";
+import { endpoint, fail } from "@dgellow/typed-endpoints/fresh";
 
 GET: endpoint({
   params: z.object({ id: z.string() }),
@@ -471,11 +471,12 @@ GET: endpoint({
 }),
 ```
 
-`fail(status, body)` answers with a declared error. The status has to be one the
-endpoint declares and the body has to fit the schema declared for it; both are
-compile errors otherwise. The body is parsed with that schema and sent as JSON
-with that status. A body the schema rejects is a 500 and is logged, like a
-returned value the response schema rejects.
+`fail(status, body)` answers with a declared error. Every integration module
+exports it, as does the package root. The status has to be one the endpoint
+declares and the body has to fit the schema declared for it; both are compile
+errors otherwise. The body is parsed with that schema and sent as JSON with that
+status. A body the schema rejects is a 500 and is logged, like a returned value
+the response schema rejects.
 
 Every client method then has `result()`. It takes the same arguments and
 resolves with the response or a declared error, as a value typed by its status:

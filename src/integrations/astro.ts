@@ -2,6 +2,7 @@
  * Astro Integration (endpoints)
  *
  * - endpoint() / sseEndpoint() — define typed API methods
+ * - fail() — answer with an error response the endpoint declares
  * - createApiHandlers() — API routes `(context) => Response`, to export by
  *   method name
  * - withContext() — the same helpers typed with your `APIContext`
@@ -41,6 +42,7 @@ export type {
   HandlerSseMethodDef,
   Integration,
 } from "../core/handlers.ts";
+export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
 /** What this module reads from Astro's `APIContext`. */
 export interface AstroContext {

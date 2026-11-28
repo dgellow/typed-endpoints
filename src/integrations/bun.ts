@@ -5,6 +5,7 @@
  * integration, with Bun's request as the handler context:
  *
  * - endpoint() / sseEndpoint() — define typed API methods
+ * - fail() — answer with an error response the endpoint declares
  * - createApiHandlers() — wrap methods into a route object with validation
  * - fileRoutes() — build the `routes` option from a directory of route files
  *
@@ -53,6 +54,7 @@ export type {
   Handlers,
   HandlerSseMethodDef,
 } from "../core/handlers.ts";
+export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
 
 /**
  * The request Bun passes to a route handler: a standard `Request` with the

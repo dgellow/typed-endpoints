@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { assertSnapshot } from "@std/testing/snapshot";
-import { createApiHandlers, endpoint, sseEndpoint } from "./fresh.ts";
+import { createApiHandlers, endpoint, fail, sseEndpoint } from "./fresh.ts";
 import { z } from "zod";
 import { cursor, cursorId, offset, page, url } from "../pagination/index.ts";
 
@@ -844,4 +844,25 @@ Deno.test("sseEndpoint: a request aborted before the first read produces no even
 
   assertEquals(await response.text(), "");
   assertEquals(started, false);
+});
+
+Deno.test("fail() from the Fresh module answers with a declared error", async () => {
+  const handlers = createApiHandlers({
+    GET: endpoint({
+      params: z.object({ id: z.string() }),
+      response: z.object({ id: z.string() }),
+      responses: { 404: z.object({ error: z.literal("not_found") }) },
+      handler: (_ctx, { params }) =>
+        params.id === "1" ? { id: "1" } : fail(404, { error: "not_found" }),
+    }),
+  });
+
+  const found = await handlers.GET(createMockContext({ params: { id: "1" } }));
+  assertEquals([found.status, await found.json()], [200, { id: "1" }]);
+  const missing = await handlers.GET(
+    createMockContext({ params: { id: "2" } }),
+  );
+  assertEquals([missing.status, await missing.json()], [404, {
+    error: "not_found",
+  }]);
 });
