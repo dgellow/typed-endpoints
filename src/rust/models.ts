@@ -246,6 +246,36 @@ export function wrapped(
   ];
 }
 
+/**
+ * rustfmt's `attr_fn_like_width`: the widest the arguments of an
+ * attribute are on one line.
+ */
+const ATTRIBUTE_WIDTH = 70;
+
+/**
+ * A `#[serde(...)]` attribute as rustfmt writes it: its arguments on one
+ * line when they are no wider than `attr_fn_like_width` and the line
+ * fits, else an argument per line. (A member named `retry-after` that may
+ * be absent has arguments wider than that.)
+ */
+function serdeAttribute(
+  indent: number,
+  attributes: readonly string[],
+): string[] {
+  const args = attributes.join(", ");
+  if (args.length > ATTRIBUTE_WIDTH) {
+    const pad = " ".repeat(indent);
+    return [
+      `${pad}#[serde(`,
+      ...attributes.map((attribute, i) =>
+        `${pad}    ${attribute}${i < attributes.length - 1 ? "," : ""}`
+      ),
+      `${pad})]`,
+    ];
+  }
+  return wrapped(indent, "#[serde(", attributes, ")]", false);
+}
+
 /** A value as documentation shows it. */
 function quoted(value: unknown): string {
   return `\`${JSON.stringify(value)}\``;
@@ -742,7 +772,7 @@ export class RustModels {
           }.`,
       ),
       `#[derive(${derives.join(", ")})]`,
-      ...wrapped(0, "#[serde(", attributes, ")]", false),
+      ...serdeAttribute(0, attributes),
       `pub enum ${name} {`,
       ...node.variants.flatMap((variant, i) => [
         ...(tag && renamed.has(variants[i])
@@ -1020,9 +1050,7 @@ export class RustModels {
     const lines = [
       ...(described ? documentation(described) : []),
       this.derives(definition.name, optional && plain ? ["Default"] : []),
-      ...(attributes.length > 0
-        ? wrapped(0, "#[serde(", attributes, ")]", false)
-        : []),
+      ...(attributes.length > 0 ? serdeAttribute(0, attributes) : []),
       ...(fields.length === 0 ? [`pub struct ${definition.name} {}`] : [
         `pub struct ${definition.name} {`,
         ...rendered.flatMap((field) => field.lines),
@@ -1154,9 +1182,7 @@ export class RustModels {
       own,
       lines: [
         ...(text ? documentation(text, 4) : []),
-        ...(attributes.length > 0
-          ? wrapped(4, "#[serde(", attributes, ")]", false)
-          : []),
+        ...(attributes.length > 0 ? serdeAttribute(4, attributes) : []),
         `    pub ${name}: ${type},`,
       ],
     };

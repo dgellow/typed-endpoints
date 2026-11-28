@@ -46,7 +46,7 @@ class ApiError(Exception):
 
 
 class ResponseError(ApiError):
-    """A response whose body is not what its operation declares."""
+    """A response whose body or headers are not what its operation declares."""
 
 
 class PaginationError(RuntimeError):
@@ -66,6 +66,14 @@ class Ok[StatusT: int, BodyT]:
 
     status: StatusT
     body: BodyT
+
+
+@dataclass(frozen=True)
+class Reply[BodyT, HeadersT]:
+    """A body, and the headers the operation declares for its answer."""
+
+    body: BodyT
+    headers: HeadersT
 
 
 # =============================================================================
@@ -106,6 +114,7 @@ _EMAIL_PATTERN = (
     r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9"
     r"\-]*\.)+[A-Za-z]{2,}$"
 )
+_STARTS_WITH_PATTERN = r"^\/api\/notes\/.*"
 
 
 def _is_none(value: object) -> bool:
@@ -142,6 +151,22 @@ class EchoRetrieveResponse(_Json):
 
     path: str
     segments: list[str]
+
+
+class EchoRetrieveHeaders(_Model):
+    """The headers of `GET /api/echo/{+path}`."""
+
+    x_segments: SafeInt = Field(
+        validation_alias="x-segments", serialization_alias="x-segments"
+    )
+    x_share: float = Field(validation_alias="x-share", serialization_alias="x-share")
+    x_nested: bool = Field(validation_alias="x-nested", serialization_alias="x-nested")
+    x_said: str | None = Field(
+        default=None,
+        exclude_if=_is_none,
+        validation_alias="x-said",
+        serialization_alias="x-said",
+    )
 
 
 class EdgesListQuery(_Model):
@@ -233,6 +258,12 @@ class NotesCreateError409(_Json):
     title: str
 
 
+class NotesCreateHeaders(_Model):
+    """The headers of `POST /api/notes`."""
+
+    location: str = Field(pattern=_pattern(_STARTS_WITH_PATTERN))
+
+
 class NotesDeleteBody(_Json):
     """The body of `DELETE /api/notes/{id}`."""
 
@@ -254,6 +285,12 @@ class NotFound(_Json):
 
     error: Literal["not_found"]
     id: str
+
+
+class NotesRetrieveHeaders(_Model):
+    """The headers of `GET /api/notes/{id}`."""
+
+    etag: str = Field(pattern=_pattern('^"[!#-~]*"$'))
 
 
 NotesUpdateBody = NotesCreateBody
@@ -424,15 +461,23 @@ TreesCreateBody.model_rebuild()
 
 
 # What a call returns that takes the declared answers as values.
-type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409]
+type EchoRetrieveResult = Reply[EchoRetrieveResponse, EchoRetrieveHeaders]
+type NotesCreateResult = (
+    Reply[Note, NotesCreateHeaders] | Fail[Literal[409], NotesCreateError409]
+)
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound]
-type NotesRetrieveResult = Note | Fail[Literal[404], NotFound]
+type NotesRetrieveResult = (
+    Reply[Note, NotesRetrieveHeaders] | Fail[Literal[404], NotFound]
+)
 type NotesUpdateResult = Note | Ok[Literal[201], Note]
 type NotesLikesCreateResult = object | Fail[Literal[404], NotFound]
 
 _ECHO_RETRIEVE_RESPONSE: TypeAdapter[EchoRetrieveResponse] = TypeAdapter(
     EchoRetrieveResponse
 )
+_ECHO_RETRIEVE_HEADERS: dict[int, TypeAdapter[Any]] = {
+    200: TypeAdapter(EchoRetrieveHeaders)
+}
 _EDGES_LIST_RESPONSE: TypeAdapter[EdgesListResponse] = TypeAdapter(EdgesListResponse)
 _EDGES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(EdgesCreateBody)
 _EDGES_CREATE_RESPONSE: TypeAdapter[EdgesCreateResponse] = TypeAdapter(
@@ -452,6 +497,9 @@ _NOTES_CREATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {
     409: TypeAdapter(NotesCreateError409)
 }
+_NOTES_CREATE_HEADERS: dict[int, TypeAdapter[Any]] = {
+    201: TypeAdapter(NotesCreateHeaders)
+}
 _NOTES_DELETE_BODY: TypeAdapter[Any] = TypeAdapter(NotesDeleteBody)
 _NOTES_DELETE_RESPONSE: TypeAdapter[NotesDeleteResponse] = TypeAdapter(
     NotesDeleteResponse
@@ -459,6 +507,9 @@ _NOTES_DELETE_RESPONSE: TypeAdapter[NotesDeleteResponse] = TypeAdapter(
 _NOTES_DELETE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_RETRIEVE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
+_NOTES_RETRIEVE_HEADERS: dict[int, TypeAdapter[Any]] = {
+    200: TypeAdapter(NotesRetrieveHeaders)
+}
 _NOTES_UPDATE_BODY: TypeAdapter[Any] = TypeAdapter(NotesUpdateBody)
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_UPDATE_SUCCESSES: dict[int, TypeAdapter[Any]] = {201: TypeAdapter(Note)}
@@ -565,6 +616,14 @@ def _answer[T](
         return _expect(response, adapter)
     status = response.status_code
     return Ok(status, _parse(status, _content(response), declared))
+
+
+def _read_headers[T](response: httpx.Response, adapter: TypeAdapter[T]) -> T:
+    """Read the headers of a response as their model; ones that are not raise."""
+    try:
+        return adapter.validate_python(dict(response.headers))
+    except ValidationError as error:
+        raise ResponseError(response.status_code, _content(response)) from error
 
 
 # Where the next page is: a query to ask with, a URL to ask, or nowhere.
@@ -705,7 +764,8 @@ class Client:
 
     A plain call returns the parsed response and raises `ApiError` for a status outside
     200-299. `_result` returns a declared success as an `Ok` and a declared error as a
-    `Fail`. `_pages` and `_items` follow a paginated list to its end.
+    `Fail`. A body with the headers its answer declares is a `Reply`. `_pages` and
+    `_items` follow a paginated list to its end.
     """
 
     def __init__(
@@ -793,6 +853,12 @@ class Client:
         response = self._send("GET", f"/api/echo/{_rest(path)}")
         return _expect(response, _ECHO_RETRIEVE_RESPONSE)
 
+    def echo_retrieve_result(self, path: str) -> EchoRetrieveResult:
+        """Call `GET /api/echo/{+path}`, with the headers of its answer."""
+        response = self._send("GET", f"/api/echo/{_rest(path)}")
+        answer = _expect(response, _ECHO_RETRIEVE_RESPONSE)
+        return Reply(answer, _read_headers(response, _ECHO_RETRIEVE_HEADERS[200]))
+
     def edges_list(self, query: EdgesListQuery | None = None) -> EdgesListResponse:
         """Call `GET /api/edges`."""
         response = self._send("GET", "/api/edges", _query(query))
@@ -836,11 +902,17 @@ class Client:
         return _expect(response, _NOTES_CREATE_RESPONSE)
 
     def notes_create_result(self, body: NotesCreateBody) -> NotesCreateResult:
-        """Call `POST /api/notes`, with the declared errors as values."""
+        """Call `POST /api/notes`, with the declared errors as values.
+
+        A body comes with the headers its answer declares, in a `Reply`.
+        """
         response = self._send(
             "POST", "/api/notes", None, _body(_NOTES_CREATE_BODY, body)
         )
-        return _result(response, _NOTES_CREATE_RESPONSE, _NOTES_CREATE_ERRORS)
+        answer = _result(response, _NOTES_CREATE_RESPONSE, _NOTES_CREATE_ERRORS)
+        if isinstance(answer, Fail):
+            return answer
+        return Reply(answer, _read_headers(response, _NOTES_CREATE_HEADERS[201]))
 
     def notes_delete(self, id_: str, body: NotesDeleteBody) -> NotesDeleteResponse:
         """Call `DELETE /api/notes/{id}`."""
@@ -868,9 +940,15 @@ class Client:
         return _expect(response, _NOTES_RETRIEVE_RESPONSE)
 
     def notes_retrieve_result(self, id_: str) -> NotesRetrieveResult:
-        """Call `GET /api/notes/{id}`, with the declared errors as values."""
+        """Call `GET /api/notes/{id}`, with the declared errors as values.
+
+        A body comes with the headers its answer declares, in a `Reply`.
+        """
         response = self._send("GET", f"/api/notes/{_segment(id_)}")
-        return _result(response, _NOTES_RETRIEVE_RESPONSE, _NOTES_RETRIEVE_ERRORS)
+        answer = _result(response, _NOTES_RETRIEVE_RESPONSE, _NOTES_RETRIEVE_ERRORS)
+        if isinstance(answer, Fail):
+            return answer
+        return Reply(answer, _read_headers(response, _NOTES_RETRIEVE_HEADERS[200]))
 
     def notes_update(self, id_: str, body: NotesUpdateBody) -> Note:
         """Call `PUT /api/notes/{id}`."""
@@ -924,7 +1002,8 @@ class AsyncClient:
 
     A plain call returns the parsed response and raises `ApiError` for a status outside
     200-299. `_result` returns a declared success as an `Ok` and a declared error as a
-    `Fail`. `_pages` and `_items` follow a paginated list to its end.
+    `Fail`. A body with the headers its answer declares is a `Reply`. `_pages` and
+    `_items` follow a paginated list to its end.
     """
 
     def __init__(
@@ -1012,6 +1091,12 @@ class AsyncClient:
         response = await self._send("GET", f"/api/echo/{_rest(path)}")
         return _expect(response, _ECHO_RETRIEVE_RESPONSE)
 
+    async def echo_retrieve_result(self, path: str) -> EchoRetrieveResult:
+        """Call `GET /api/echo/{+path}`, with the headers of its answer."""
+        response = await self._send("GET", f"/api/echo/{_rest(path)}")
+        answer = _expect(response, _ECHO_RETRIEVE_RESPONSE)
+        return Reply(answer, _read_headers(response, _ECHO_RETRIEVE_HEADERS[200]))
+
     async def edges_list(
         self, query: EdgesListQuery | None = None
     ) -> EdgesListResponse:
@@ -1061,11 +1146,17 @@ class AsyncClient:
         return _expect(response, _NOTES_CREATE_RESPONSE)
 
     async def notes_create_result(self, body: NotesCreateBody) -> NotesCreateResult:
-        """Call `POST /api/notes`, with the declared errors as values."""
+        """Call `POST /api/notes`, with the declared errors as values.
+
+        A body comes with the headers its answer declares, in a `Reply`.
+        """
         response = await self._send(
             "POST", "/api/notes", None, _body(_NOTES_CREATE_BODY, body)
         )
-        return _result(response, _NOTES_CREATE_RESPONSE, _NOTES_CREATE_ERRORS)
+        answer = _result(response, _NOTES_CREATE_RESPONSE, _NOTES_CREATE_ERRORS)
+        if isinstance(answer, Fail):
+            return answer
+        return Reply(answer, _read_headers(response, _NOTES_CREATE_HEADERS[201]))
 
     async def notes_delete(
         self, id_: str, body: NotesDeleteBody
@@ -1097,9 +1188,15 @@ class AsyncClient:
         return _expect(response, _NOTES_RETRIEVE_RESPONSE)
 
     async def notes_retrieve_result(self, id_: str) -> NotesRetrieveResult:
-        """Call `GET /api/notes/{id}`, with the declared errors as values."""
+        """Call `GET /api/notes/{id}`, with the declared errors as values.
+
+        A body comes with the headers its answer declares, in a `Reply`.
+        """
         response = await self._send("GET", f"/api/notes/{_segment(id_)}")
-        return _result(response, _NOTES_RETRIEVE_RESPONSE, _NOTES_RETRIEVE_ERRORS)
+        answer = _result(response, _NOTES_RETRIEVE_RESPONSE, _NOTES_RETRIEVE_ERRORS)
+        if isinstance(answer, Fail):
+            return answer
+        return Reply(answer, _read_headers(response, _NOTES_RETRIEVE_HEADERS[200]))
 
     async def notes_update(self, id_: str, body: NotesUpdateBody) -> Note:
         """Call `PUT /api/notes/{id}`."""

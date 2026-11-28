@@ -61,6 +61,12 @@ export interface MethodDef {
    */
   readonly successes?: Record<number, unknown> | undefined;
   /**
+   * The headers each answer declares, by status code (`responseHeaders`,
+   * and `{ schema, headers }` in `responses`). Written by the type
+   * generator; `method.result()` gives them with the answer.
+   */
+  readonly headers?: Record<number, unknown> | undefined;
+  /**
    * Bodies of the error responses the endpoint declares, by status code.
    * Written by the type generator from the endpoint's `responses`.
    */
@@ -222,11 +228,13 @@ export type Outcome<M, TResponse> =
     readonly ok: true;
     /**
      * The HTTP status: the one of `response` when the endpoint declares
-     * other successes, else 200 to 299.
+     * other successes or headers, else 200 to 299.
      */
-    readonly status: M extends { readonly status: infer S } ? S : number;
+    readonly status: OwnStatus<M>;
     /** The response body. */
     readonly data: TResponse;
+    /** The headers of the response, by lower-case name. */
+    readonly headers: HeadersAt<M, OwnStatus<M>>;
   }
   | (M extends { readonly successes: infer A } ? {
       [S in keyof A]: {
@@ -236,6 +244,8 @@ export type Outcome<M, TResponse> =
         readonly status: S;
         /** The body declared for that status. */
         readonly data: A[S];
+        /** The headers of the response, by lower-case name. */
+        readonly headers: HeadersAt<M, S>;
       };
     }[keyof A]
     : never)
@@ -247,9 +257,24 @@ export type Outcome<M, TResponse> =
         readonly status: S;
         /** The error body declared for that status. */
         readonly error: E[S];
+        /** The headers of the response, by lower-case name. */
+        readonly headers: HeadersAt<M, S>;
       };
     }[keyof E]
     : never);
+
+/** The status of the success of `response`, when the generator wrote it. */
+type OwnStatus<M> = M extends { readonly status: infer S } ? S : number;
+
+/**
+ * The headers of an answer with status `S`: the ones the endpoint declares
+ * for it, with every other header the response has, by lower-case name.
+ */
+export type HeadersAt<M, S> =
+  & (M extends { readonly headers: infer H }
+    ? S extends keyof H ? H[S] : unknown
+    : unknown)
+  & Readonly<Record<string, string>>;
 
 /**
  * The body of any success of a call: `TResponse`, or the body of another

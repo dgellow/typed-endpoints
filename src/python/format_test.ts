@@ -361,8 +361,10 @@ Deno.test("python format: a docstring is a summary line, then the rest", () => {
 Deno.test("python format: a string is raw when it has backslashes, and in pieces when it is long", () => {
   assertEquals(stringLiteral("^\\d+$"), 'r"^\\d+$"');
   assertEquals(stringLiteral("plain"), '"plain"');
-  // A raw string cannot hold a quote or end in a backslash.
-  assertEquals(stringLiteral('\\d"'), '"\\\\d\\""');
+  // A raw string cannot hold a quote or end in a backslash. Single quotes
+  // need no escape for a double one, and the formatter chooses them.
+  assertEquals(stringLiteral('\\d"'), `'\\\\d"'`);
+  assertEquals(stringLiteral(`"'`), `"\\"'"`);
 
   const pattern = "^(alpha|beta|gamma)-" + "[0-9a-f]{4}-".repeat(8) + "end$";
   const lines = stringConstant(0, "_PATTERN", pattern);

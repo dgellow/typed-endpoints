@@ -580,3 +580,224 @@ Deno.test("rust axum: an operation without declared successes is written as befo
     [],
   );
 });
+
+const LOCATION = {
+  type: "object",
+  properties: { location: { type: "string" } },
+  required: ["location"],
+  additionalProperties: false,
+};
+const RETRY = {
+  type: "object",
+  properties: { "retry-after": { type: "integer", minimum: 0 } },
+  additionalProperties: false,
+};
+
+/** A create that says where, and may say when to come back; a clear. */
+const HEADED = [
+  operation({
+    operationId: "notesCreate",
+    method: "POST",
+    body: NOTE,
+    response: NOTE,
+    status: 201,
+    headers: { 201: LOCATION, 503: RETRY },
+    errors: { 503: NOT_FOUND },
+  }),
+  operation({
+    operationId: "notesClear",
+    method: "DELETE",
+    headers: { 204: RETRY },
+  }),
+];
+
+Deno.test("rust axum: declared headers are a struct, returned with the body and checked on the way out", () => {
+  const lines = render(...HEADED);
+  // A struct per header schema, a member per header; one with no
+  // required header is a Default.
+  assertEquals(block(lines, "pub struct NotesCreateHeaders201"), [
+    "pub struct NotesCreateHeaders201 {",
+    "    pub location: String,",
+    "}",
+  ]);
+  assertEquals(block(lines, "pub struct NotesCreateHeaders503"), [
+    "pub struct NotesCreateHeaders503 {",
+    "    #[serde(",
+    '        rename = "retry-after",',
+    "        default,",
+    '        skip_serializing_if = "Option::is_none"',
+    "    )]",
+    "    pub retry_after: Option<u64>,",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]",
+    ),
+    true,
+  );
+
+  // The success of the response, with its headers, under an alias; the
+  // headers alone where there is no response.
+  assertEquals(
+    lines.includes(
+      "pub type NotesCreateReply = WithHeaders<NotesCreateResponse, NotesCreateHeaders201>;",
+    ),
+    true,
+  );
+  assertEquals(block(lines, "pub struct WithHeaders<T, H>"), [
+    "pub struct WithHeaders<T, H> {",
+    "    /// The body.",
+    "    pub body: T,",
+    "    /// The headers, a member each.",
+    "    pub headers: H,",
+    "}",
+  ]);
+  assertEquals(block(lines, "pub trait Handlers").slice(1), [
+    "    /// `POST /notes`",
+    "    fn notes_create(",
+    "        &self,",
+    "        body: NotesCreateBody,",
+    "    ) -> impl Future<Output = Result<NotesCreateReply, NotesCreateError>> + Send;",
+    "",
+    "    /// `DELETE /notes`",
+    "    fn notes_clear(",
+    "        &self,",
+    "    ) -> impl Future<Output = Result<NotesClearHeaders204, InternalError>> + Send;",
+    "}",
+  ]);
+
+  // The body is checked as before, then the headers, against the schema
+  // of the status.
+  assertEquals(block(lines, "async fn notes_create<H").slice(-9), [
+    "    Ok(match handlers.notes_create(body).await {",
+    "        Ok(reply) => operation.headed(",
+    "            operation.respond(StatusCode::CREATED, &reply.body),",
+    "            &contract::NOTES_CREATE_HEADERS201,",
+    "            &reply.headers,",
+    "        ),",
+    "        Err(error) => error.respond(operation),",
+    "    })",
+    "}",
+  ]);
+  assertEquals(block(lines, "async fn notes_clear<H").slice(-9), [
+    "    Ok(match handlers.notes_clear().await {",
+    "        Ok(headers) => operation.headed(",
+    "            StatusCode::NO_CONTENT.into_response(),",
+    "            &contract::NOTES_CREATE_HEADERS503,",
+    "            &headers,",
+    "        ),",
+    "        Err(error) => operation.internal(&error),",
+    "    })",
+    "}",
+  ]);
+
+  // An error that declares headers carries them, and its body alone does
+  // not convert into the error.
+  assertEquals(block(lines, "pub enum NotesCreateError").slice(1, 3), [
+    "    /// 503, with its body and headers.",
+    "    ServiceUnavailable(WithHeaders<NotesCreateError503, NotesCreateHeaders503>),",
+  ]);
+  assertEquals(block(lines, "impl NotesCreateError").slice(-15), [
+    "    fn respond(&self, operation: &runtime::Operation) -> Response {",
+    "        match self {",
+    "            Self::ServiceUnavailable(reply) => operation.headed(",
+    "                operation.fail(",
+    "                    StatusCode::SERVICE_UNAVAILABLE,",
+    "                    &contract::NOTES_CREATE_ERROR503,",
+    "                    &reply.body,",
+    "                ),",
+    "                &contract::NOTES_CREATE_HEADERS503,",
+    "                &reply.headers,",
+    "            ),",
+    "            Self::Internal(error) => operation.internal(error),",
+    "        }",
+    "    }",
+    "}",
+  ]);
+  assertEquals(
+    lines.filter((line) => line.startsWith("impl From<NotesCreateError503>")),
+    [],
+  );
+  // The schemas of the headers are statics of the contract.
+  assertEquals(
+    lines.filter((line) => line.includes("static NOTES_CREATE_HEADERS")),
+    [
+      "    pub(super) static NOTES_CREATE_HEADERS201: Schema = Schema {",
+      "    pub(super) static NOTES_CREATE_HEADERS503: Schema = Schema {",
+    ],
+  );
+});
+
+Deno.test("rust axum: a declared success and an answer without a body carry their headers", () => {
+  const lines = render(
+    operation({
+      operationId: "flagsUpdate",
+      method: "PUT",
+      successes: { 200: NOTE },
+      headers: { 200: LOCATION, 204: RETRY },
+    }),
+  );
+  assertEquals(block(lines, "pub enum FlagsUpdateSuccess").slice(1), [
+    "    /// 200, with its body and headers.",
+    "    Ok(WithHeaders<FlagsUpdateResponse200, FlagsUpdateHeaders200>),",
+    "    /// 204, with its headers.",
+    "    NoContent(FlagsUpdateHeaders204),",
+    "}",
+  ]);
+  // Made from a variant by reference: its headers are one already.
+  assertEquals(block(lines, "impl FlagsUpdateSuccess").slice(-19), [
+    "    fn respond(&self, operation: &runtime::Operation) -> Response {",
+    "        match self {",
+    "            Self::Ok(reply) => operation.headed(",
+    "                operation.succeed(",
+    "                    StatusCode::OK,",
+    "                    &contract::FLAGS_UPDATE_RESPONSE200,",
+    "                    &reply.body,",
+    "                ),",
+    "                &contract::FLAGS_UPDATE_HEADERS200,",
+    "                &reply.headers,",
+    "            ),",
+    "            Self::NoContent(headers) => operation.headed(",
+    "                StatusCode::NO_CONTENT.into_response(),",
+    "                &contract::FLAGS_UPDATE_HEADERS204,",
+    "                headers,",
+    "            ),",
+    "        }",
+    "    }",
+    "}",
+  ]);
+});
+
+Deno.test("rust axum: an operation without declared headers is written as before", () => {
+  const retrieve = operation({
+    operationId: "notesRetrieve",
+    path: "/notes/{id}",
+    pathParams: [{ name: "id", catchAll: false }],
+    response: NOTE,
+    errors: { 404: NOT_FOUND },
+  });
+  const alone = render(retrieve);
+  const beside = render(retrieve, ...HEADED);
+  for (
+    const start of [
+      "async fn notes_retrieve<H",
+      "pub enum NotesRetrieveError",
+      "impl NotesRetrieveError",
+    ]
+  ) {
+    assertEquals(block(beside, start), block(alone, start), start);
+  }
+  const signature =
+    "    ) -> impl Future<Output = Result<NotesRetrieveResponse, NotesRetrieveError>> + Send;";
+  assertEquals(alone.includes(signature), true);
+  assertEquals(beside.includes(signature), true);
+  // A module without them has no type for them and says nothing of them.
+  assertEquals(
+    alone.filter((line) =>
+      line.includes("WithHeaders") || line.includes("Headers2") ||
+      line.includes("declares headers")
+    ),
+    [],
+  );
+});

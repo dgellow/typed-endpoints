@@ -8,10 +8,11 @@
  * - `<operation>(...)`: the response, parsed by its model. Any status
  *   outside 200-299 raises `ApiError`
  * - `<operation>_result(...)`, when the operation declares error
- *   responses or successes besides its response: the response, an `Ok`
- *   with the status and the parsed body of a declared success, or a
- *   `Fail` with those of a declared error. A status the operation does not
- *   declare still raises
+ *   responses, successes besides its response, or headers: the response,
+ *   an `Ok` with the status and the parsed body of a declared success, or
+ *   a `Fail` with those of a declared error. A status the operation does
+ *   not declare still raises. The body of an answer that declares headers
+ *   is a `Reply` with them, read by their model
  * - `<operation>_pages(...)` and `<operation>_items(...)`, when the
  *   operation is paginated: every page, or every item, asking for the next
  *   page the way the endpoint's pagination style says
@@ -39,6 +40,7 @@ import {
 } from "./format.ts";
 import {
   argumentName,
+  ownStatus,
   pascalCase,
   pythonLiteral,
   PythonModels,
@@ -78,7 +80,14 @@ const SAFE_INT = `
 SafeInt = Annotated[int, Field(ge=-9007199254740991, le=9007199254740991)]
 `.trim();
 
-const PRELUDE = `
+/**
+ * What every module has: `Fail`, and the errors a call raises.
+ *
+ * @param headed Whether an operation declares headers, which a response
+ * can also get wrong.
+ */
+function prelude(headed: boolean): string {
+  return `
 @dataclass(frozen=True)
 class Fail[StatusT: int, BodyT]:
     """An error response the operation declares: its status and its body."""
@@ -102,7 +111,9 @@ class ApiError(Exception):
 
 
 class ResponseError(ApiError):
-    """A response whose body is not what its operation declares."""
+    """A response whose ${
+    headed ? "body or headers are" : "body is"
+  } not what its operation declares."""
 
 
 class PaginationError(RuntimeError):
@@ -112,6 +123,7 @@ class PaginationError(RuntimeError):
 class PathError(ValueError):
     """A path parameter that would make the request go to another path."""
 `.trim();
+}
 
 /**
  * The fixed part of the module, in blocks. A module gets the blocks it
@@ -230,6 +242,47 @@ def _outcome[T](
         return _result(response, adapter, errors)
     return _answer(response, adapter, successes)
 `.trim();
+
+/** What a body with the headers its status declares is, in a module with one. */
+const REPLY = `
+@dataclass(frozen=True)
+class Reply[BodyT, HeadersT]:
+    """A body, and the headers the operation declares for its answer."""
+
+    body: BodyT
+    headers: HeadersT
+`.trim();
+
+/** Reading the headers of a response, in a module that declares some. */
+const HEADERS = `
+def _read_headers[T](response: httpx.Response, adapter: TypeAdapter[T]) -> T:
+    """Read the headers of a response as their model; ones that are not raise."""
+    try:
+        return adapter.validate_python(dict(response.headers))
+    except ValidationError as error:
+        raise ResponseError(response.status_code, _content(response)) from error
+`.trim();
+
+/**
+ * Giving a declared success or error its headers, in a module where one
+ * declares some.
+ *
+ * @param succeeds Whether the module has `Ok`.
+ */
+function replied(succeeds: boolean): string {
+  const answers = succeeds ? "Ok[Any, Any] | Fail[Any, Any]" : "Fail[Any, Any]";
+  return `
+def _replied[A: ${answers}](
+    response: httpx.Response, answer: A, headers: Mapping[int, TypeAdapter[Any]]
+) -> A:
+    """Give a declared answer the headers of its status, if it declares some."""
+    declared = headers.get(answer.status)
+    if declared is None:
+        return answer
+    body = Reply(answer.body, _read_headers(response, declared))
+    return type(answer)(answer.status, body)
+`.trim();
+}
 
 /** Reading a response of an operation that declares errors. */
 const RESULT = `
@@ -398,6 +451,8 @@ interface Rendered {
   readonly errors: ReadonlyMap<string, string>;
   /** Successes declared besides the response, by status: their types. */
   readonly successes: ReadonlyMap<string, string>;
+  /** The headers each answer declares, by status: their models. */
+  readonly headers: ReadonlyMap<string, string>;
   /** What `_result` returns, when the operation declares errors. */
   readonly result?: string | undefined;
   /** Type of one item of a paginated list. */
@@ -466,10 +521,25 @@ export function renderPythonClient(
       ]),
     );
     const item = part("Item", "items", itemSchema, true);
+    // Headers arrive as text, and are coerced as query parameters are.
+    const own = String(ownStatus(operation));
+    const headers = new Map(
+      Object.entries(operation.headers ?? {}).map(([status, schema]) => [
+        status,
+        status === own
+          ? part("Headers", "headers", schema, false)!
+          : part(`Headers${status}`, `${status} headers`, schema, false)!,
+      ]),
+    );
+    // A body with the headers of its answer.
+    const replied = (status: string, type: string) => {
+      const declared = headers.get(status);
+      return declared ? `Reply[${type}, ${declared}]` : type;
+    };
 
     // What a call that takes the declared answers as values returns has a
     // name.
-    const result = errors.size > 0 || successes.size > 0
+    const result = errors.size > 0 || successes.size > 0 || headers.size > 0
       ? `${base}Result`
       : undefined;
     if (result) {
@@ -479,12 +549,12 @@ export function renderPythonClient(
           `type ${result}`,
           undefined,
           [
-            response ?? "object",
+            replied(own, response ?? "object"),
             ...[...successes].map(([status, type]) =>
-              `Ok[Literal[${status}], ${type}]`
+              `Ok[Literal[${status}], ${replied(status, type)}]`
             ),
             ...[...errors].map(([status, type]) =>
-              `Fail[Literal[${status}], ${type}]`
+              `Fail[Literal[${status}], ${replied(status, type)}]`
             ),
           ].join(" | "),
         ),
@@ -500,6 +570,7 @@ export function renderPythonClient(
       ...(response && { response }),
       errors,
       successes,
+      headers,
       ...(result && { result }),
       ...(item && { item }),
     });
@@ -510,6 +581,8 @@ export function renderPythonClient(
     item.operation.pagination && item.response
   );
   const params = rendered.flatMap((item) => item.operation.pathParams);
+  const succeeds = rendered.some((item) => item.successes.size > 0);
+  const headed = rendered.some((item) => item.headers.size > 0);
   const fixed = [
     ...(params.some((param) => !param.catchAll) ? [SEGMENT] : []),
     ...(params.some((param) => param.catchAll) ? [REST] : []),
@@ -520,6 +593,10 @@ export function renderPythonClient(
     ...(rendered.some((item) => item.successes.size > 0) ? [ANSWER] : []),
     ...(rendered.some((item) => item.successes.size > 0 && item.errors.size > 0)
       ? [OUTCOME]
+      : []),
+    ...(headed ? [HEADERS] : []),
+    ...(rendered.some((item) => declaresHeaders(item))
+      ? [replied(succeeds)]
       : []),
     ...(paginated ? [PAGINATION] : []),
   ];
@@ -538,14 +615,18 @@ export function renderPythonClient(
     ...adapterLines,
   ];
   const features = {
-    result: results.length > 0,
-    succeeds: rendered.some((item) => item.successes.size > 0),
+    declares: rendered.some((item) =>
+      item.successes.size > 0 || item.errors.size > 0
+    ),
+    succeeds,
+    headed,
     paginated,
   };
   const modelLines = models.render();
   const body: string[] = [
-    PRELUDE,
-    ...(rendered.some((item) => item.successes.size > 0) ? ["", "", OK] : []),
+    prelude(headed),
+    ...(succeeds ? ["", "", OK] : []),
+    ...(headed ? ["", "", REPLY] : []),
     "",
     "",
     ...(modelLines.length > 0 ? [...banner("Models"), ...modelLines] : []),
@@ -590,6 +671,50 @@ export function renderPythonClient(
     source,
     "",
   ].join("\n");
+}
+
+/**
+ * The end of a `_result` method of an operation that declares headers:
+ * the answer, its body given the headers of its status.
+ *
+ * @param answer The call that reads the answer.
+ */
+function withHeaders(item: Rendered, answer: string): string[] {
+  const constant = item.method.toUpperCase();
+  const own = String(ownStatus(item.operation));
+  const kinds = [
+    ...(item.successes.size > 0 ? ["Ok"] : []),
+    ...(item.errors.size > 0 ? ["Fail"] : []),
+  ];
+  return [
+    ...fit(8, "answer = ", answer),
+    ...(kinds.length > 0
+      ? [
+        `        if isinstance(answer, ${kinds.join(" | ")}):`,
+        ...(declaresHeaders(item)
+          ? fit(
+            12,
+            "return ",
+            `_replied(response, answer, _${constant}_HEADERS)`,
+          )
+          : ["            return answer"]),
+      ]
+      : []),
+    ...(item.headers.has(own)
+      ? fit(
+        8,
+        "return ",
+        `Reply(answer, _read_headers(response, _${constant}_HEADERS[${own}]))`,
+      )
+      : ["        return answer"]),
+  ];
+}
+
+/** Whether an answer other than the success of the response has headers. */
+function declaresHeaders(item: Rendered): boolean {
+  return [...item.successes.keys(), ...item.errors.keys()].some((status) =>
+    item.headers.has(status)
+  );
 }
 
 function adapters(item: Rendered): string[] {
@@ -643,6 +768,20 @@ function adapters(item: Rendered): string[] {
       ),
     );
   }
+  if (item.headers.size > 0) {
+    lines.push(
+      ...assignment(
+        0,
+        `_${name}_HEADERS`,
+        "dict[int, TypeAdapter[Any]]",
+        `{${
+          [...item.headers].map(([status, type]) =>
+            `${status}: TypeAdapter(${type})`
+          ).join(", ")
+        }}`,
+      ),
+    );
+  }
   if (item.operation.pagination) {
     lines.push(
       ...assignment(
@@ -680,8 +819,10 @@ function clientClass(
   rendered: readonly Rendered[],
   isAsync: boolean,
   features: {
-    readonly result: boolean;
+    /** Whether an operation declares successes or errors. */
+    readonly declares: boolean;
     readonly succeeds: boolean;
+    readonly headed: boolean;
     readonly paginated: boolean;
   },
 ): string[] {
@@ -702,11 +843,18 @@ function clientClass(
         [
           "A plain call returns the parsed response and raises `ApiError` " +
           "for a status outside 200-299.",
-          ...(features.result
+          ...(features.declares
             ? [
               features.succeeds
                 ? "`_result` returns a declared success as an `Ok` and a declared error as a `Fail`."
                 : "`_result` returns a declared error as a `Fail`.",
+            ]
+            : []),
+          ...(features.headed
+            ? [
+              features.declares
+                ? "A body with the headers its answer declares is a `Reply`."
+                : "`_result` returns a body with the headers its answer declares as a `Reply`.",
             ]
             : []),
           ...(features.paginated
@@ -856,29 +1004,41 @@ function operationMethods(
   ];
 
   if (item.result) {
+    const declared = item.successes.size > 0 && item.errors.size > 0
+      ? "successes and errors"
+      : item.successes.size > 0
+      ? "successes"
+      : item.errors.size > 0
+      ? "errors"
+      : undefined;
+    const answer = item.successes.size > 0 && item.errors.size > 0
+      ? `_outcome(response, _${constant}_RESPONSE, _${constant}_SUCCESSES, _${constant}_ERRORS)`
+      : item.successes.size > 0
+      ? `_answer(response, _${constant}_RESPONSE, _${constant}_SUCCESSES)`
+      : item.errors.size > 0
+      ? `_result(response, _${constant}_RESPONSE, _${constant}_ERRORS)`
+      : `_expect(response, _${constant}_RESPONSE)`;
     lines.push(
       "",
       ...signature(4, `${def} ${item.method}_result`, parameters, item.result),
       ...docstring(
         8,
-        `Call \`${label}\`, with the declared ${
-          item.successes.size > 0 && item.errors.size > 0
-            ? "successes and errors"
-            : item.successes.size > 0
-            ? "successes"
-            : "errors"
-        } as values.`,
+        [
+          declared
+            ? `Call \`${label}\`, with the declared ${declared} as values.`
+            : `Call \`${label}\`, with the headers of its answer.`,
+          ...(declared && item.headers.size > 0
+            ? [
+              "",
+              "A body comes with the headers its answer declares, in a `Reply`.",
+            ]
+            : []),
+        ].join("\n"),
       ),
       ...fit(8, "response = ", send),
-      ...fit(
-        8,
-        "return ",
-        item.successes.size > 0 && item.errors.size > 0
-          ? `_outcome(response, _${constant}_RESPONSE, _${constant}_SUCCESSES, _${constant}_ERRORS)`
-          : item.successes.size > 0
-          ? `_answer(response, _${constant}_RESPONSE, _${constant}_SUCCESSES)`
-          : `_result(response, _${constant}_RESPONSE, _${constant}_ERRORS)`,
-      ),
+      ...(item.headers.size > 0
+        ? withHeaders(item, answer)
+        : fit(8, "return ", answer)),
     );
   }
 

@@ -1,8 +1,19 @@
 import { z } from "zod";
 import { fail } from "@/core/handlers.ts";
-import { createApiHandlers, endpoint } from "@/integrations/fetch.ts";
+import {
+  createApiHandlers,
+  endpoint,
+  withHeaders,
+} from "@/integrations/fetch.ts";
 import { cursor } from "@/pagination/index.ts";
-import { Conflict, Note, NoteBody, notes } from "../../model.ts";
+import {
+  Conflict,
+  Location,
+  Note,
+  NoteBody,
+  notes,
+  save,
+} from "../../model.ts";
 
 const page = cursor.paginated({
   item: Note,
@@ -30,11 +41,12 @@ export const handler = createApiHandlers({
       });
     },
   }),
-  // A title is taken once. The note is created: 201.
+  // A title is taken once. The note is created: 201, and where it is.
   POST: endpoint({
     body: NoteBody,
     response: Note,
     status: 201,
+    responseHeaders: Location,
     responses: { 409: Conflict },
     handler: (_request, { body }) => {
       for (const note of notes.values()) {
@@ -43,8 +55,8 @@ export const handler = createApiHandlers({
         }
       }
       const note = { id: `n${++created}`, likes: 0, ...body };
-      notes.set(note.id, note);
-      return note;
+      save(note);
+      return withHeaders(note, { location: `/api/notes/${note.id}` });
     },
   }),
 });

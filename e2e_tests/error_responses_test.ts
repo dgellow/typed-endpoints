@@ -22,6 +22,16 @@ const GENERATED = "e2e_tests/fixtures/errors/api.generated.ts";
 type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;
 function assertType<_T extends true>(): void {}
 
+/** The headers of an answer that declares none. */
+type Headers = Readonly<Record<string, string>>;
+
+/** An outcome without its headers, to compare with a literal. */
+function withoutHeaders<T extends { readonly headers: unknown }>(
+  { headers: _, ...rest }: T,
+): T extends unknown ? Omit<T, "headers"> : never {
+  return rest as never;
+}
+
 type Item = { id: string; title: string; version: number };
 type NotFound = { error: "not_found"; id: string };
 type Conflict = { error: "conflict"; current: number };
@@ -82,22 +92,28 @@ Deno.test("errors: result() returns the response or a declared error, typed by s
     assertType<
       Equal<
         typeof found,
-        | { readonly ok: true; readonly status: number; readonly data: Item }
+        | {
+          readonly ok: true;
+          readonly status: number;
+          readonly data: Item;
+          readonly headers: Headers;
+        }
         | {
           readonly ok: false;
           readonly status: 404;
           readonly error: NotFound;
+          readonly headers: Headers;
         }
       >
     >();
-    assertEquals(found, {
+    assertEquals(withoutHeaders(found), {
       ok: true,
       status: 200,
       data: { id: "a", title: "First", version: 1 },
     });
 
     const missing = await client.items.retrieve.result("zzz");
-    assertEquals(missing, {
+    assertEquals(withoutHeaders(missing), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: "zzz" },
@@ -122,16 +138,23 @@ Deno.test("errors: several declared statuses are told apart by status", async ()
     assertType<
       Equal<
         typeof stale,
-        | { readonly ok: true; readonly status: number; readonly data: Item }
+        | {
+          readonly ok: true;
+          readonly status: number;
+          readonly data: Item;
+          readonly headers: Headers;
+        }
         | {
           readonly ok: false;
           readonly status: 404;
           readonly error: NotFound;
+          readonly headers: Headers;
         }
         | {
           readonly ok: false;
           readonly status: 409;
           readonly error: Conflict;
+          readonly headers: Headers;
         }
       >
     >();
@@ -144,7 +167,7 @@ Deno.test("errors: several declared statuses are told apart by status", async ()
         title: "Changed",
         version: stale.error.current,
       });
-      assertEquals(retried, {
+      assertEquals(withoutHeaders(retried), {
         ok: true,
         status: 200,
         data: { id: "a", title: "Changed", version: 2 },
@@ -158,7 +181,7 @@ Deno.test("errors: several declared statuses are told apart by status", async ()
       title: "x",
       version: 1,
     });
-    assertEquals(missing, {
+    assertEquals(withoutHeaders(missing), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: "zzz" },
@@ -203,14 +226,18 @@ Deno.test("errors: a response without a body is a result too", async () => {
   const { client, close } = serve();
   try {
     const gone = await client.items.delete.result("zzz");
-    assertEquals(gone, {
+    assertEquals(withoutHeaders(gone), {
       ok: false,
       status: 404,
       error: { error: "not_found", id: "zzz" },
     });
 
     const deleted = await client.items.delete.result("a");
-    assertEquals(deleted, { ok: true, status: 204, data: undefined });
+    assertEquals(withoutHeaders(deleted), {
+      ok: true,
+      status: 204,
+      data: undefined,
+    });
   } finally {
     await close();
   }

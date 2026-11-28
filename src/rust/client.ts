@@ -33,12 +33,8 @@ import {
   type JsonSchema,
 } from "../contract/index.ts";
 import { pascalCase, TypeGraph } from "../contract/types.ts";
-import { arm, variantOf } from "./axum.ts";
-import {
-  CLIENT_ERROR,
-  CLIENT_PAGES,
-  CLIENT_RUNTIME,
-} from "./client_runtime.ts";
+import { arm, replyAlias, variantLines, variantOf } from "./axum.ts";
+import { CLIENT_PAGES, clientError, clientRuntime } from "./client_runtime.ts";
 import { rustString } from "./contract.ts";
 import {
   constantCase,
@@ -49,7 +45,7 @@ import {
   snakeCase,
   wrapped,
 } from "./models.ts";
-import { MAYBE_ABSENT } from "./runtime.ts";
+import { MAYBE_ABSENT, WITH_HEADERS } from "./runtime.ts";
 
 /** What the generated module needs to be told. */
 export interface RustClientOptions {
@@ -64,6 +60,8 @@ interface DeclaredError {
   readonly type: string;
   /** The variant of the operation's error enum: the status by name. */
   readonly variant: string;
+  /** The type of the headers it declares, if any. */
+  readonly headers?: string | undefined;
 }
 
 /**
@@ -76,6 +74,8 @@ interface DeclaredSuccess {
   readonly type?: string | undefined;
   /** The variant of the operation's success enum: the status by name. */
   readonly variant: string;
+  /** The type of the headers it declares, if any. */
+  readonly headers?: string | undefined;
 }
 
 /** One operation, with the Rust names the module gives its parts. */
@@ -88,6 +88,16 @@ interface Rendered {
   readonly query?: string | undefined;
   readonly body?: string | undefined;
   readonly response?: string | undefined;
+  /**
+   * The type of the headers of its success, when the operation declares
+   * them and no successes besides its response.
+   */
+  readonly headers?: string | undefined;
+  /**
+   * The alias of `WithHeaders<Response, Headers>`, for a success that has
+   * a response and headers.
+   */
+  readonly reply?: string | undefined;
   /**
    * Every success, by status, when the operation declares successes
    * besides its response; else none.
@@ -151,28 +161,43 @@ export function renderRustClient(
 
     const query = part("Query", "query", operation.query, true);
     const body = part("Body", "body", operation.body, false);
+    // The headers an answer declares, by its status: read with it.
+    const headersOf = (status: string) => {
+      const headers = part(
+        `Headers${status}`,
+        `${status} headers`,
+        operation.headers?.[status],
+        false,
+      );
+      return headers && { headers };
+    };
+
     const response = part("Response", "response", operation.response, false);
+    const own = String(operation.status ?? (response ? 200 : 204));
+    const ownHeaders = headersOf(own);
     const errors = Object.entries(operation.errors ?? {}).map(
       ([status, schema]) => ({
         status,
         type: part(`Error${status}`, `${status} body`, schema, false)!,
         variant: variantOf(status),
+        ...headersOf(status),
       }),
     );
     // The operation's own success and the ones declared besides it, by
     // status: a call returns one of them.
-    const own = String(operation.status ?? (response ? 200 : 204));
     const successes: DeclaredSuccess[] = operation.successes
       ? [
         {
           status: own,
           ...(response && { type: response }),
           variant: variantOf(own),
+          ...ownHeaders,
         },
         ...Object.entries(operation.successes).map(([status, schema]) => ({
           status,
           type: part(`Response${status}`, `${status} body`, schema, false)!,
           variant: variantOf(status),
+          ...headersOf(status),
         })),
       ].sort((a, b) => Number(a.status) - Number(b.status))
       : [];
@@ -197,6 +222,9 @@ export function renderRustClient(
       ...(query && { query }),
       ...(body && { body }),
       ...(response && { response }),
+      ...(successes.length === 0 && ownHeaders),
+      ...(successes.length === 0 && ownHeaders && response &&
+        { reply: `${base}Reply` }),
       successes,
       ...(successes.length > 0 && { successEnum: `${base}Success` }),
       errors,
@@ -210,6 +238,17 @@ export function renderRustClient(
   const paginated = rendered.some((item) => item.pages);
   const succeeding = rendered.filter((item) => item.successEnum);
   const failing = rendered.filter((item) => item.errorEnum);
+  const replying = rendered.filter((item) => item.reply);
+  const declaring = rendered.some((item) =>
+    item.headers !== undefined ||
+    [...item.successes, ...item.errors].some((declared) => declared.headers)
+  );
+  // Whether an answer has a body and headers: a `WithHeaders`.
+  const headed = replying.length > 0 ||
+    rendered.some((item) =>
+      item.errors.some((error) => error.headers) ||
+      item.successes.some((success) => success.type && success.headers)
+    );
 
   const lines: string[] = [
     `//! A client for the API${
@@ -227,6 +266,14 @@ export function renderRustClient(
         "//!",
         "//! An operation that declares successes besides its response has a",
         "//! success type, with a variant per status: a call returns that.",
+      ]
+      : []),
+    ...(declaring
+      ? [
+        "//!",
+        "//! An answer that declares headers has a struct for them, a member per",
+        "//! header: a call returns them with the body, as a [`WithHeaders`], or",
+        "//! alone for an answer without a body.",
       ]
       : []),
     "//!",
@@ -258,9 +305,13 @@ export function renderRustClient(
     ...banner("Types"),
     ...types,
     ...(models.usesMaybeAbsent ? [MAYBE_ABSENT, ""] : []),
+    ...(headed ? [WITH_HEADERS, ""] : []),
+    ...replying.flatMap((item) =>
+      replyAlias(item.label, item.reply!, item.response!, item.headers!)
+    ),
     ...succeeding.flatMap(successEnum),
     ...banner("Errors"),
-    CLIENT_ERROR,
+    clientError(declaring),
     "",
     ...failing.flatMap(errorEnum),
     ...banner("Client"),
@@ -308,7 +359,7 @@ export function renderRustClient(
   if (paginated) {
     lines.push(...banner("Lists"), CLIENT_PAGES, "", ...rules);
   }
-  lines.push(CLIENT_RUNTIME, "");
+  lines.push(clientRuntime(declaring), "");
   return lines.join("\n");
 }
 
@@ -367,11 +418,58 @@ function paginationStatic(
   ];
 }
 
+/**
+ * What a call to an operation succeeds with: its success enum; its
+ * response, with the headers it declares for it; or those headers alone.
+ */
+function succeedsWith(item: Rendered): string {
+  return item.successEnum ?? item.reply ?? item.headers ?? item.response ??
+    "()";
+}
+
 /** What a call returns: the response or the success, or how it failed. */
 function returns(item: Rendered): string {
-  return `Result<${item.successEnum ?? item.response ?? "()"}, ${
-    item.errorEnum ?? "Error"
-  }>`;
+  return `Result<${succeedsWith(item)}, ${item.errorEnum ?? "Error"}>`;
+}
+
+/**
+ * A body read with the headers of its answer, as rustfmt writes the
+ * struct: `open` and `close` around it, a member per line.
+ */
+function withHeaders(
+  indent: number,
+  open: string,
+  body: string,
+  close: string,
+): string[] {
+  const pad = " ".repeat(indent);
+  return [
+    `${pad}${open}WithHeaders {`,
+    `${pad}    body: ${body},`,
+    `${pad}    headers: answer.headers()?,`,
+    `${pad}}${close}`,
+  ];
+}
+
+/**
+ * How a call reads the success of the response: a success that is not
+ * told apart by status. In a match, the arm for every other status.
+ */
+function otherwise(item: Rendered, inMatch: boolean): string[] {
+  const success = item.response ? "answer.success()" : "answer.done()";
+  if (!item.headers) {
+    return inMatch
+      ? [`            _ => Ok(${success}?),`]
+      : [`        ${success}`];
+  }
+  if (item.response) {
+    return inMatch
+      ? withHeaders(12, "_ => Ok(", "answer.success()?", "),")
+      : withHeaders(8, "Ok(", "answer.success()?", ")");
+  }
+  return inMatch
+    ? ["            _ => Ok(answer.done_with_headers()?),"]
+    : ["        answer.done_with_headers()"];
 }
 
 function successEnum(item: Rendered): string[] {
@@ -383,15 +481,12 @@ function successEnum(item: Rendered): string[] {
     "#[derive(Debug, Clone, PartialEq)]",
     `pub enum ${item.successEnum} {`,
     ...item.successes.flatMap((success) =>
-      success.type
-        ? [
-          `    /// ${success.status}, with its body.`,
-          `    ${success.variant}(${success.type}),`,
-        ]
-        : [
-          `    /// ${success.status}, without a body.`,
-          `    ${success.variant},`,
-        ]
+      variantLines(
+        success.status,
+        success.variant,
+        success.type,
+        success.headers,
+      )
     ),
     "}",
     "",
@@ -404,10 +499,9 @@ function errorEnum(item: Rendered): string[] {
     `/// How \`${item.label}\` fails: with an error it declares, or otherwise.`,
     "#[derive(Debug)]",
     `pub enum ${name} {`,
-    ...item.errors.flatMap((error) => [
-      `    /// ${error.status}, with its body.`,
-      `    ${error.variant}(${error.type}),`,
-    ]),
+    ...item.errors.flatMap((error) =>
+      variantLines(error.status, error.variant, error.type, error.headers)
+    ),
     "    /// Not an error the operation declares.",
     "    Other(Error),",
     "}",
@@ -508,8 +602,6 @@ function methods(item: Rendered): string[] {
       item.body ? "Some(body)" : "None",
     ]),
   ];
-  const success = item.response ? "answer.success()" : "answer.done()";
-
   const declared = item.errors.map((error) =>
     `[\`${item.errorEnum}::${error.variant}\`] for a ${error.status}`
   );
@@ -550,28 +642,46 @@ function methods(item: Rendered): string[] {
         "        match answer.status() {",
         // A success is told by its status: one the operation does not
         // declare is not read as another.
-        ...item.successes.flatMap((declared) =>
-          declared.type
-            ? arm(12, declared.status, "Ok(", [
-              `${item.successEnum}::${declared.variant}(answer.success()?)`,
-            ])
-            : [
-              `            ${declared.status} => Ok(${item.successEnum}::${declared.variant}),`,
-            ]
-        ),
-        ...item.errors.flatMap((error) =>
-          arm(12, error.status, "Err(", [
-            `${item.errorEnum}::${error.variant}(answer.declared()?)`,
-          ])
-        ),
-        item.successEnum
-          ? `            _ => Err(answer.unexpected()${
-            item.errorEnum ? ".into()" : ""
-          }),`
-          : `            _ => Ok(${success}?),`,
+        ...item.successes.flatMap((declared) => {
+          const variant = `${item.successEnum}::${declared.variant}`;
+          if (declared.type && declared.headers) {
+            return withHeaders(
+              12,
+              `${declared.status} => Ok(${variant}(`,
+              "answer.success()?",
+              ")),",
+            );
+          }
+          if (declared.headers) {
+            return arm(12, declared.status, "Ok(", [
+              `${variant}(answer.headers()?)`,
+            ]);
+          }
+          return declared.type
+            ? arm(12, declared.status, "Ok(", [`${variant}(answer.success()?)`])
+            : [`            ${declared.status} => Ok(${variant}),`];
+        }),
+        ...item.errors.flatMap((error) => {
+          const variant = `${item.errorEnum}::${error.variant}`;
+          return error.headers
+            ? withHeaders(
+              12,
+              `${error.status} => Err(${variant}(`,
+              "answer.declared()?",
+              ")),",
+            )
+            : arm(12, error.status, "Err(", [`${variant}(answer.declared()?)`]);
+        }),
+        ...(item.successEnum
+          ? [
+            `            _ => Err(answer.unexpected()${
+              item.errorEnum ? ".into()" : ""
+            }),`,
+          ]
+          : otherwise(item, true)),
         "        }",
       ]
-      : [`        ${success}`]),
+      : otherwise(item, false)),
     "    }",
   ];
 

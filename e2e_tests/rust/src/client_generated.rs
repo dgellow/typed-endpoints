@@ -10,6 +10,10 @@
 //! An operation that declares successes besides its response has a
 //! success type, with a variant per status: a call returns that.
 //!
+//! An answer that declares headers has a struct for them, a member per
+//! header: a call returns them with the body, as a [`WithHeaders`], or
+//! alone for an answer without a body.
+//!
 //! # Crates
 //!
 //! `reqwest` 0.12, `serde` with `derive`, and `serde_json`.
@@ -38,6 +42,17 @@ use serde_json::Value;
 pub struct EchoRetrieveResponse {
     pub path: String,
     pub segments: Vec<String>,
+}
+
+/// The 200 headers of `GET /api/echo/{+path}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct EchoRetrieveHeaders200 {
+    pub x_segments: i64,
+    pub x_share: f64,
+    pub x_nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_said: Option<String>,
 }
 
 /// The query of `GET /api/edges`.
@@ -157,6 +172,13 @@ pub struct NotesCreateBody {
     pub pinned: Option<bool>,
 }
 
+/// The 201 headers of `POST /api/notes`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NotesCreateHeaders201 {
+    /// In the format `starts_with`.
+    pub location: String,
+}
+
 /// The 409 body of `POST /api/notes`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "error", rename = "conflict")]
@@ -184,6 +206,13 @@ pub struct NotesDeleteResponse {
 #[serde(tag = "error", rename = "not_found")]
 pub struct NotFound {
     pub id: String,
+}
+
+/// The 200 headers of `GET /api/notes/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NotesRetrieveHeaders200 {
+    /// Matches `^"[!#-~]*"$`.
+    pub etag: String,
 }
 
 /// The same type as [`NotesCreateBody`].
@@ -503,6 +532,28 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MaybeAbsent<T> {
     }
 }
 
+/// A body and the headers that come with it: an answer that declares
+/// headers. A header that is an Option is left out when it is None.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WithHeaders<T, H> {
+    /// The body.
+    pub body: T,
+    /// The headers, a member each.
+    pub headers: H,
+}
+
+/// The success of `GET /api/echo/{+path}`: its response, and the headers it is
+/// answered with.
+pub type EchoRetrieveReply = WithHeaders<EchoRetrieveResponse, EchoRetrieveHeaders200>;
+
+/// The success of `POST /api/notes`: its response, and the headers it is
+/// answered with.
+pub type NotesCreateReply = WithHeaders<Note, NotesCreateHeaders201>;
+
+/// The success of `GET /api/notes/{id}`: its response, and the headers it is
+/// answered with.
+pub type NotesRetrieveReply = WithHeaders<Note, NotesRetrieveHeaders200>;
+
 /// How `PUT /api/notes/{id}` succeeds: with its response, or with a success it
 /// declares besides, told apart by status.
 #[derive(Debug, Clone, PartialEq)]
@@ -536,6 +587,13 @@ pub enum Error {
         /// Why the body is not the declared one.
         error: serde_json::Error,
     },
+    /// Headers that are not what the operation declares for the answer.
+    Headers {
+        /// The status of the answer.
+        status: StatusCode,
+        /// Why the headers are not the declared ones.
+        error: serde_json::Error,
+    },
     /// A request that cannot be written: a path parameter that would make
     /// it go to another path, a query that is not made of values.
     Request(String),
@@ -554,6 +612,12 @@ impl fmt::Display for Error {
                     "the body of the {status} answer is not the declared one: {error}"
                 )
             }
+            Self::Headers { status, error } => {
+                write!(
+                    f,
+                    "the headers of the {status} answer are not the declared ones: {error}"
+                )
+            }
             Self::Request(reason) | Self::Pagination(reason) => f.write_str(reason),
         }
     }
@@ -563,7 +627,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(error) => Some(error),
-            Self::Body { error, .. } => Some(error),
+            Self::Body { error, .. } | Self::Headers { error, .. } => Some(error),
             Self::Status { .. } | Self::Request(_) | Self::Pagination(_) => None,
         }
     }
@@ -755,10 +819,13 @@ impl Client {
     ///
     /// If the request cannot be sent, or the answer is not the response of the
     /// operation.
-    pub async fn echo_retrieve(&self, path: &str) -> Result<EchoRetrieveResponse, Error> {
+    pub async fn echo_retrieve(&self, path: &str) -> Result<EchoRetrieveReply, Error> {
         let path = format!("/api/echo/{}", runtime::rest(path)?);
         let answer = self.send(Method::GET, &path, &[], None).await?;
-        answer.success()
+        Ok(WithHeaders {
+            body: answer.success()?,
+            headers: answer.headers()?,
+        })
     }
 
     /// `GET /api/edges`
@@ -824,14 +891,20 @@ impl Client {
     ///
     /// [`NotesCreateError::Conflict`] for a 409; any other failure is
     /// [`NotesCreateError::Other`].
-    pub async fn notes_create(&self, body: &NotesCreateBody) -> Result<Note, NotesCreateError> {
+    pub async fn notes_create(
+        &self,
+        body: &NotesCreateBody,
+    ) -> Result<NotesCreateReply, NotesCreateError> {
         let body = runtime::body(body)?;
         let answer = self
             .send(Method::POST, "/api/notes", &[], Some(body))
             .await?;
         match answer.status() {
             409 => Err(NotesCreateError::Conflict(answer.declared()?)),
-            _ => Ok(answer.success()?),
+            _ => Ok(WithHeaders {
+                body: answer.success()?,
+                headers: answer.headers()?,
+            }),
         }
     }
 
@@ -861,12 +934,15 @@ impl Client {
     ///
     /// [`NotesRetrieveError::NotFound`] for a 404; any other failure is
     /// [`NotesRetrieveError::Other`].
-    pub async fn notes_retrieve(&self, id: &str) -> Result<Note, NotesRetrieveError> {
+    pub async fn notes_retrieve(&self, id: &str) -> Result<NotesRetrieveReply, NotesRetrieveError> {
         let path = format!("/api/notes/{}", runtime::segment(id)?);
         let answer = self.send(Method::GET, &path, &[], None).await?;
         match answer.status() {
             404 => Err(NotesRetrieveError::NotFound(answer.declared()?)),
-            _ => Ok(answer.success()?),
+            _ => Ok(WithHeaders {
+                body: answer.success()?,
+                headers: answer.headers()?,
+            }),
         }
     }
 
@@ -1097,6 +1173,7 @@ static NOTES_LIST_PAGINATION: runtime::Pagination = runtime::Pagination::Cursor 
 mod runtime {
     use std::fmt::Write as _;
 
+    use reqwest::header::HeaderMap;
     use reqwest::{Method, StatusCode, Url};
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
@@ -1205,10 +1282,11 @@ mod runtime {
             .map_err(|error| Error::Request(format!("the body cannot be written: {error}")))
     }
 
-    /// The answer to a request: its status and its body.
+    /// The answer to a request: its status, its headers and its body.
     #[derive(Debug)]
     pub(super) struct Answer {
         status: StatusCode,
+        headers: HeaderMap,
         body: Vec<u8>,
     }
 
@@ -1281,8 +1359,207 @@ mod runtime {
         }
         let response = request.send().await?;
         let status = response.status();
+        let headers = response.headers().clone();
         let body = response.bytes().await?.to_vec();
-        Ok(Answer { status, body })
+        Ok(Answer {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Headers
+    // -------------------------------------------------------------------------
+
+    /// Reads the headers of an answer as the type an operation declares for
+    /// them.
+    mod headers {
+        use serde::de::value::{MapDeserializer, StringDeserializer};
+        use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor};
+        use serde_json::Value;
+
+        use super::{Answer, Error};
+
+        impl Answer {
+            /// The headers of the answer, as their type: a member per header
+            /// the operation declares. A header the answer has more than once
+            /// is its values joined by commas, as fetch reads it.
+            pub(in super::super) fn headers<H: DeserializeOwned>(&self) -> Result<H, Error> {
+                let headers = self.headers.keys().map(|name| {
+                    let values = self.headers.get_all(name).iter();
+                    let texts: Vec<_> = values
+                        .map(|value| String::from_utf8_lossy(value.as_bytes()))
+                        .collect();
+                    (name.as_str(), Text(texts.join(", ")))
+                });
+                H::deserialize(MapDeserializer::new(headers)).map_err(|error| Error::Headers {
+                    status: self.status,
+                    error,
+                })
+            }
+
+            /// The headers of a success without a body; any other status is
+            /// an error.
+            pub(in super::super) fn done_with_headers<H: DeserializeOwned>(
+                &self,
+            ) -> Result<H, Error> {
+                self.done()?;
+                self.headers()
+            }
+        }
+
+        /// The text of a header, read as the type of its member: a string as
+        /// it is, a number or a boolean as the server writes one.
+        struct Text(String);
+
+        impl Text {
+            /// The text as the number or the boolean it writes; else as a
+            /// string, which the type then refuses with what it expected.
+            fn scalar<'de, V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, serde_json::Error> {
+                match serde_json::from_str::<Value>(&self.0) {
+                    Ok(value @ (Value::Number(_) | Value::Bool(_))) => {
+                        value.deserialize_any(visitor)
+                    }
+                    _ => visitor.visit_string(self.0),
+                }
+            }
+        }
+
+        impl IntoDeserializer<'_, serde_json::Error> for Text {
+            type Deserializer = Self;
+
+            fn into_deserializer(self) -> Self {
+                self
+            }
+        }
+
+        impl<'de> Deserializer<'de> for Text {
+            type Error = serde_json::Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_string(self.0)
+            }
+
+            fn deserialize_bool<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.scalar(visitor)
+            }
+
+            fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                self.scalar(visitor)
+            }
+
+            fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                self.scalar(visitor)
+            }
+
+            fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                self.scalar(visitor)
+            }
+
+            fn deserialize_option<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                // A header that is there has a value; one that is not is no
+                // member.
+                visitor.visit_some(self)
+            }
+
+            fn deserialize_newtype_struct<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_newtype_struct(self)
+            }
+
+            fn deserialize_enum<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                _variants: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                // A set of literals: the one the text is.
+                visitor.visit_enum(StringDeserializer::new(self.0))
+            }
+
+            serde::forward_to_deserialize_any! {
+                i8 i16 i32 i128 u8 u16 u32 u128 f32 char str string bytes byte_buf unit
+                unit_struct seq tuple tuple_struct map struct identifier ignored_any
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use reqwest::header::{HeaderMap, HeaderValue};
+            use serde::Deserialize;
+
+            use super::super::Answer;
+            use super::Error;
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            struct Declared {
+                location: String,
+                #[serde(rename = "retry-after", default)]
+                retry_after: Option<u64>,
+                #[serde(default)]
+                cached: Option<bool>,
+            }
+
+            fn answer(headers: &[(&'static str, &'static str)]) -> Answer {
+                let mut map = HeaderMap::new();
+                for (name, value) in headers {
+                    map.append(*name, HeaderValue::from_static(value));
+                }
+                Answer {
+                    status: reqwest::StatusCode::CREATED,
+                    headers: map,
+                    body: Vec::new(),
+                }
+            }
+
+            #[test]
+            fn headers_are_read_as_their_types() {
+                let read: Declared = answer(&[
+                    ("location", "/things/1"),
+                    ("retry-after", "120"),
+                    ("cached", "true"),
+                    ("content-type", "application/json"),
+                ])
+                .headers()
+                .unwrap();
+                let expected = Declared {
+                    location: "/things/1".to_owned(),
+                    retry_after: Some(120),
+                    cached: Some(true),
+                };
+                assert_eq!(read, expected);
+            }
+
+            #[test]
+            fn a_header_that_is_absent_or_not_its_type_is_an_error() {
+                let missing = answer(&[("retry-after", "120")]).headers::<Declared>();
+                assert!(matches!(missing, Err(Error::Headers { .. })), "{missing:?}");
+                let wrong = answer(&[("location", "/a"), ("retry-after", "soon")]);
+                let wrong = wrong.headers::<Declared>();
+                assert!(matches!(wrong, Err(Error::Headers { .. })), "{wrong:?}");
+            }
+
+            #[test]
+            fn a_header_given_twice_is_its_values_joined() {
+                let read: Declared = answer(&[("location", "/a"), ("location", "/b")])
+                    .headers()
+                    .unwrap();
+                assert_eq!(read.location, "/a, /b");
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

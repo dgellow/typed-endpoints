@@ -603,6 +603,54 @@ gives one; axum's handler returns a success enum with a variant per status
 (`NotesUpdateSuccess::Created(note)`), and so does its client. A protocol step
 made with `outcome: true` has a variant per declared success.
 
+#### Response headers
+
+An answer can declare its headers: `responseHeaders` for the success of
+`response`, and `{ schema, headers }` for an entry of `responses`. A header
+schema is an object of lower-case names (`createApiHandlers()` refuses another).
+The handler gives them with the answer, and they are checked as a body is: a
+required header is a compile error when it is missing, an undeclared one is one
+too, and both are parsed before they are sent. A string is sent as it is, a
+number or a boolean as JavaScript writes it. Headers the schema rejects are a
+500 and are logged, and so are a value of another kind and text a header cannot
+carry: a header value is visible ASCII, with tab and space between (RFC 9110,
+5.5). A value that needs other characters is encoded by the handler, a URI by
+percent encoding, a parameter by RFC 8187.
+
+```typescript
+import { endpoint, fail, withHeaders } from "@dgellow/typed-endpoints/fresh";
+
+POST: endpoint({
+  body: NoteBody,
+  response: Note,
+  status: 201,
+  responseHeaders: z.object({ location: z.string() }),
+  responses: {
+    503: { schema: Busy, headers: z.object({ "retry-after": z.string() }) },
+  },
+  handler: (_ctx, { body }) => {
+    if (overloaded()) return fail(503, { error: "busy" }, { "retry-after": "30" });
+    const note = create(body);
+    return withHeaders(note, { location: `/api/notes/${note.id}` });
+  },
+}),
+```
+
+`withHeaders(value, headers)` is the success of `response` with its headers;
+`ok()` and `fail()` take them as their third argument. The OpenAPI spec lists
+them per response, the contract carries them (`headers`, by status), and
+`result()` gives them with every answer, typed by status where declared:
+
+```typescript
+const created = await client.notes.create.result(body);
+if (created.ok) created.headers.location; // string
+```
+
+A protocol step made with `outcome: true` has the headers of an answer that
+declares them, for the steps after it to read (a `Location`, an `ETag`). Sending
+one back in a request (`If-Match`) needs request headers, which an endpoint
+cannot declare yet.
+
 ### Pagination
 
 Define paginated endpoints with automatic query/response schema generation:

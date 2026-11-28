@@ -355,3 +355,147 @@ Deno.test("rust client: an event stream is named in the documentation and left o
     "//! - `GET /ticks`",
   ]);
 });
+
+const LOCATION = {
+  type: "object",
+  properties: { location: { type: "string" } },
+  required: ["location"],
+  additionalProperties: false,
+};
+const RETRY = {
+  type: "object",
+  properties: { "retry-after": { type: "integer", minimum: 0 } },
+  additionalProperties: false,
+};
+
+/** A create that says where, and may say when to come back; a clear. */
+const HEADED = [
+  operation({
+    operationId: "notesCreate",
+    method: "POST",
+    body: NOTE,
+    response: NOTE,
+    status: 201,
+    headers: { 201: LOCATION, 503: RETRY },
+    errors: { 503: NOT_FOUND },
+  }),
+  operation({
+    operationId: "notesClear",
+    method: "DELETE",
+    headers: { 204: RETRY },
+  }),
+];
+
+Deno.test("rust client: declared headers are read into their struct and returned with the body", () => {
+  const lines = render(...HEADED);
+  assertEquals(block(lines, "pub async fn notes_create("), [
+    "pub async fn notes_create(",
+    "    &self,",
+    "    body: &NotesCreateBody,",
+    ") -> Result<NotesCreateReply, NotesCreateError> {",
+    "    let body = runtime::body(body)?;",
+    '    let answer = self.send(Method::POST, "/notes", &[], Some(body)).await?;',
+    "    match answer.status() {",
+    "        503 => Err(NotesCreateError::ServiceUnavailable(WithHeaders {",
+    "            body: answer.declared()?,",
+    "            headers: answer.headers()?,",
+    "        })),",
+    "        _ => Ok(WithHeaders {",
+    "            body: answer.success()?,",
+    "            headers: answer.headers()?,",
+    "        }),",
+    "    }",
+    "}",
+  ]);
+  // Without a body, the headers are the success.
+  assertEquals(block(lines, "pub async fn notes_clear("), [
+    "pub async fn notes_clear(&self) -> Result<NotesClearHeaders204, Error> {",
+    '    let answer = self.send(Method::DELETE, "/notes", &[], None).await?;',
+    "    answer.done_with_headers()",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "pub type NotesCreateReply = WithHeaders<NotesCreateResponse, NotesCreateHeaders201>;",
+    ),
+    true,
+  );
+  assertEquals(block(lines, "pub enum NotesCreateError").slice(1, 3), [
+    "    /// 503, with its body and headers.",
+    "    ServiceUnavailable(WithHeaders<NotesCreateError503, NotesCreateHeaders503>),",
+  ]);
+  // Headers that are not the declared ones are an error of their own, and
+  // the runtime has what reads them.
+  const variant = lines.indexOf("    Headers {");
+  assertEquals(lines.slice(variant - 1, variant + 6), [
+    "    /// Headers that are not what the operation declares for the answer.",
+    "    Headers {",
+    "        /// The status of the answer.",
+    "        status: StatusCode,",
+    "        /// Why the headers are not the declared ones.",
+    "        error: serde_json::Error,",
+    "    },",
+  ]);
+  assertEquals(lines.includes("    mod headers {"), true);
+});
+
+Deno.test("rust client: a declared success carries its headers, with a body or alone", () => {
+  const lines = render(
+    operation({
+      operationId: "flagsUpdate",
+      method: "PUT",
+      successes: { 200: NOTE },
+      headers: { 200: LOCATION, 204: RETRY },
+    }),
+  );
+  assertEquals(block(lines, "pub enum FlagsUpdateSuccess").slice(1), [
+    "    /// 200, with its body and headers.",
+    "    Ok(WithHeaders<FlagsUpdateResponse200, FlagsUpdateHeaders200>),",
+    "    /// 204, with its headers.",
+    "    NoContent(FlagsUpdateHeaders204),",
+    "}",
+  ]);
+  assertEquals(block(lines, "pub async fn flags_update(").slice(2, 9), [
+    "    match answer.status() {",
+    "        200 => Ok(FlagsUpdateSuccess::Ok(WithHeaders {",
+    "            body: answer.success()?,",
+    "            headers: answer.headers()?,",
+    "        })),",
+    "        204 => Ok(FlagsUpdateSuccess::NoContent(answer.headers()?)),",
+    "        _ => Err(answer.unexpected()),",
+  ]);
+});
+
+Deno.test("rust client: an operation without declared headers is written as before", () => {
+  const retrieve = operation({
+    operationId: "notesRetrieve",
+    path: "/notes/{id}",
+    pathParams: [{ name: "id", catchAll: false }],
+    response: NOTE,
+    errors: { 404: NOT_FOUND },
+  });
+  const alone = render(retrieve);
+  const beside = render(retrieve, ...HEADED);
+  for (
+    const start of [
+      "pub async fn notes_retrieve(",
+      "pub enum NotesRetrieveError",
+      "impl fmt::Display for NotesRetrieveError",
+    ]
+  ) {
+    assertEquals(block(beside, start), block(alone, start), start);
+  }
+  assertEquals(
+    block(alone, "pub async fn notes_retrieve(")[3],
+    ") -> Result<NotesRetrieveResponse, NotesRetrieveError> {",
+  );
+  // A module without them has no type for them, no error for them, and
+  // nothing in its runtime that reads them.
+  assertEquals(
+    alone.filter((line) =>
+      line.includes("WithHeaders") || line.includes("Headers {") ||
+      line.includes("mod headers") || line.includes("declares headers")
+    ),
+    [],
+  );
+});

@@ -14,9 +14,11 @@
 import type { z } from "zod";
 import type {
   ApiMethodDef,
+  DeclaredHeaders,
   DeclaredResponse,
   DeclaredSuccessStatus,
   ErrorStatus,
+  HeadersOf,
   HttpMethod,
   ResponsesDef,
   SseEvent,
@@ -29,12 +31,16 @@ import { applyDependentResponse } from "./dependent.ts";
 import type { ReadonlyDeep } from "./dependent_types.ts";
 import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import { validateRequest, type ValidationError } from "./validation.ts";
+import { objectKeys } from "./zod_internals.ts";
 
 /** Property that marks a `Failure`, shared by every copy of this module. */
 const FAILURE: unique symbol = Symbol.for("typed-endpoints.failure") as never;
 
 /** Property that marks a `Success`, shared by every copy of this module. */
 const SUCCESS: unique symbol = Symbol.for("typed-endpoints.success") as never;
+
+/** Property that marks a `Reply`, shared by every copy of this module. */
+const REPLY: unique symbol = Symbol.for("typed-endpoints.reply") as never;
 
 /** Path parameters as a router hands them over. */
 export type RawParams = Readonly<
@@ -66,13 +72,15 @@ export interface HandlerMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
 > extends
   ApiMethodDef<
     TBodySchema,
     TQuerySchema,
     TParamsSchema,
     TResponseSchema,
-    TResponses
+    TResponses,
+    TResponseHeaders
   > {
   /**
    * Handles the request. Receives the framework's context and the
@@ -107,8 +115,8 @@ export interface HandlerMethodDef<
       TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown
     >,
   ) =>
-    | HandlerResult<TResponseSchema, TResponses>
-    | Promise<HandlerResult<TResponseSchema, TResponses>>;
+    | HandlerResult<TResponseSchema, TResponses, TResponseHeaders>
+    | Promise<HandlerResult<TResponseSchema, TResponses, TResponseHeaders>>;
 }
 
 /**
@@ -118,17 +126,102 @@ export interface HandlerMethodDef<
  * that status's schema; and, for each error status it declares there, a
  * `fail()` with a body of that status's schema.
  */
-export type HandlerResult<TResponseSchema, TResponses = undefined> =
-  | (TResponseSchema extends z.ZodType ? Response | z.input<TResponseSchema>
-    : Response | void)
+export type HandlerResult<
+  TResponseSchema,
+  TResponses = undefined,
+  TResponseHeaders = undefined,
+> =
+  | Response
+  | OwnSuccess<TResponseSchema, TResponseHeaders>
   | DeclaredSuccess<TResponses>
   | DeclaredFailure<TResponses>;
+
+/**
+ * The success of `response` as a handler returns it: a value of the
+ * response schema's input type, or nothing without a response schema;
+ * with declared `responseHeaders`, the same in `withHeaders()`, which a
+ * required header makes the only way.
+ */
+export type OwnSuccess<TResponseSchema, TResponseHeaders> =
+  | ([TResponseHeaders] extends [z.ZodType] ? Reply<
+      ReadonlyDeep<
+        TResponseSchema extends z.ZodType ? z.input<TResponseSchema>
+          : undefined
+      >,
+      ReadonlyDeep<HeadersOf<TResponseHeaders>>
+    >
+    : never)
+  | (HeadersOf<TResponseHeaders> extends infer H
+    ? undefined extends H ? Plain<TResponseSchema> : never
+    : never);
+
+/** A returned value of the response schema, or nothing without one. */
+type Plain<TResponseSchema> = TResponseSchema extends z.ZodType
+  ? z.input<TResponseSchema>
+  : void;
+
+/**
+ * The success of `response` with its headers, as a handler returns it.
+ * Made by `withHeaders()`.
+ */
+export class Reply<TBody = unknown, THeaders = unknown> {
+  /** Marks the value across copies of this module. */
+  readonly [REPLY] = true;
+
+  /**
+   * Create the reply. Use `withHeaders()`.
+   *
+   * @param body The response body.
+   * @param headers The headers, by lower-case name.
+   */
+  constructor(
+    /** The response body. */
+    readonly body: TBody,
+    /** The headers, by lower-case name. */
+    readonly headers: THeaders,
+  ) {}
+}
+
+/**
+ * Answer with the success of `response` and the headers the endpoint
+ * declares for it in `responseHeaders`.
+ *
+ * ```ts
+ * POST: endpoint({
+ *   body: NoteBody,
+ *   response: Note,
+ *   status: 201,
+ *   responseHeaders: z.object({ location: z.string() }),
+ *   handler: (_ctx, { body }) => {
+ *     const note = create(body);
+ *     return withHeaders(note, { location: `/api/notes/${note.id}` });
+ *   },
+ * })
+ * ```
+ *
+ * The headers have to fit the schema, and a required one has to be there:
+ * compile errors otherwise. Body and headers are parsed before they are
+ * sent; each header is written as text.
+ *
+ * @param body The value, of the response schema.
+ * @param headers The headers, by lower-case name.
+ */
+export function withHeaders<const TBody, const THeaders>(
+  body: TBody,
+  headers: THeaders,
+): Reply<TBody, THeaders> {
+  return new Reply(body, headers);
+}
 
 /**
  * A declared success other than the method's own, as a handler returns
  * it. Made by `ok()`.
  */
-export class Success<TStatus extends number = number, TBody = unknown> {
+export class Success<
+  TStatus extends number = number,
+  TBody = unknown,
+  THeaders = unknown,
+> {
   /** Marks the value across copies of this module. */
   readonly [SUCCESS] = true;
 
@@ -137,12 +230,15 @@ export class Success<TStatus extends number = number, TBody = unknown> {
    *
    * @param status The HTTP status.
    * @param body The response body.
+   * @param headers The headers, by lower-case name.
    */
   constructor(
     /** The HTTP status. */
     readonly status: TStatus,
     /** The response body. */
     readonly body: TBody,
+    /** The headers, by lower-case name. */
+    readonly headers: THeaders,
   ) {}
 }
 
@@ -167,29 +263,43 @@ export class Success<TStatus extends number = number, TBody = unknown> {
  * The status has to be a success (200 to 203) the endpoint declares in
  * `responses`, and the body has to fit the schema declared for it: both
  * are compile errors otherwise. The body is parsed with that schema before
- * it is sent.
+ * it is sent. Headers declared for the status (`{ schema, headers }`) are
+ * the third argument, checked and parsed the same way.
  *
  * @param status A success status the endpoint declares in `responses`.
  * @param body The body, of the schema declared for the status.
+ * @param headers The headers declared for the status, by lower-case name.
  */
-export function ok<const TStatus extends number, const TBody>(
+export function ok<
+  const TStatus extends number,
+  const TBody,
+  const THeaders = undefined,
+>(
   status: TStatus,
   body: TBody,
-): Answer<Success<TStatus, TBody>> {
-  return new Success(status, body) as Answer<Success<TStatus, TBody>>;
+  headers?: THeaders,
+): Answer<Success<TStatus, TBody, THeaders>> {
+  return new Success(status, body, headers) as Answer<
+    Success<TStatus, TBody, THeaders>
+  >;
 }
 
 /** The `ok()` values a handler may return, given its `responses`. */
 export type DeclaredSuccess<TResponses> = TResponses extends ResponsesDef ? {
     [S in DeclaredSuccessStatus<TResponses>]: Success<
       S,
-      ReadonlyDeep<z.input<DeclaredResponse<TResponses, S>>>
+      ReadonlyDeep<z.input<DeclaredResponse<TResponses, S>>>,
+      ReadonlyDeep<HeadersOf<DeclaredHeaders<TResponses, S>>>
     >;
   }[DeclaredSuccessStatus<TResponses>]
   : never;
 
 /** A declared error response, as a handler returns it. Made by `fail()`. */
-export class Failure<TStatus extends number = number, TBody = unknown> {
+export class Failure<
+  TStatus extends number = number,
+  TBody = unknown,
+  THeaders = unknown,
+> {
   /** Marks the value across copies of this module. */
   readonly [FAILURE] = true;
 
@@ -198,12 +308,15 @@ export class Failure<TStatus extends number = number, TBody = unknown> {
    *
    * @param status The HTTP status.
    * @param body The response body.
+   * @param headers The headers, by lower-case name.
    */
   constructor(
     /** The HTTP status. */
     readonly status: TStatus,
     /** The response body. */
     readonly body: TBody,
+    /** The headers, by lower-case name. */
+    readonly headers: THeaders,
   ) {}
 }
 
@@ -225,14 +338,25 @@ export class Failure<TStatus extends number = number, TBody = unknown> {
  * the schema declared for it: both are compile errors otherwise. The body
  * is parsed with that schema before it is sent.
  *
+ * Headers declared for the status (`{ schema, headers }`) are the third
+ * argument, checked and parsed the same way.
+ *
  * @param status A status the endpoint declares in `responses`.
  * @param body The body, of the schema declared for the status.
+ * @param headers The headers declared for the status, by lower-case name.
  */
-export function fail<const TStatus extends number, const TBody>(
+export function fail<
+  const TStatus extends number,
+  const TBody,
+  const THeaders = undefined,
+>(
   status: TStatus,
   body: TBody,
-): Answer<Failure<TStatus, TBody>> {
-  return new Failure(status, body) as Answer<Failure<TStatus, TBody>>;
+  headers?: THeaders,
+): Answer<Failure<TStatus, TBody, THeaders>> {
+  return new Failure(status, body, headers) as Answer<
+    Failure<TStatus, TBody, THeaders>
+  >;
 }
 
 /**
@@ -267,8 +391,9 @@ export type UndeclaredAnswer<THandler, TResponseSchema, TResponses> =
     : never;
 
 /** The `ok()` and `fail()` values among what a handler returns. */
-type AnswerOf<T> = T extends Failure<infer S, infer B> ? Failure<S, B>
-  : T extends Success<infer S, infer B> ? Success<S, B>
+type AnswerOf<T> = T extends Failure<infer S, infer B, infer H>
+  ? Failure<S, B, H>
+  : T extends Success<infer S, infer B, infer H> ? Success<S, B, H>
   : never;
 
 /**
@@ -286,7 +411,8 @@ export type CheckAnswers<THandler, TResponseSchema, TResponses> =
 export type DeclaredFailure<TResponses> = TResponses extends ResponsesDef ? {
     [S in ErrorStatus<TResponses>]: Failure<
       S,
-      ReadonlyDeep<z.input<DeclaredResponse<TResponses, S>>>
+      ReadonlyDeep<z.input<DeclaredResponse<TResponses, S>>>,
+      ReadonlyDeep<HeadersOf<DeclaredHeaders<TResponses, S>>>
     >;
   }[ErrorStatus<TResponses>]
   : never;
@@ -366,6 +492,80 @@ function isSuccess(value: unknown): value is Success {
   return typeof value === "object" && value !== null && SUCCESS in value;
 }
 
+function isReply(value: unknown): value is Reply {
+  return typeof value === "object" && value !== null && REPLY in value;
+}
+
+/**
+ * The headers of an answer as they are sent: parsed with the schema the
+ * endpoint declares for them, each value written as text. A string is
+ * sent as it is, a number or a boolean as JavaScript writes it, and a
+ * header left out is not sent. Headers given without a schema, headers the
+ * schema rejects, a value of another kind (a list, an object, null), and
+ * text a header cannot carry are a server error: the 500 to answer with,
+ * the reason logged.
+ *
+ * A header carries visible ASCII, with tab and space between (RFC 9110,
+ * 5.5: a field value has no leading or trailing whitespace, and a client
+ * strips it, as fetch does). RFC 9110 also lets the bytes 0x80 to 0xFF
+ * through, as opaque data with no charset: a client cannot read them as
+ * text, so they are refused like a line break. A value that needs other
+ * characters is encoded by the handler (a URI by percent encoding, a
+ * parameter by RFC 8187).
+ */
+function headersOf(
+  where: string,
+  status: number,
+  schema: z.ZodType | undefined,
+  given: unknown,
+): Record<string, string> | Response {
+  if (schema === undefined) {
+    if (given === undefined) return {};
+    console.error(
+      `${where}: the handler answered ${status} with headers, which the endpoint does not declare for it`,
+    );
+    return jsonError("Internal Server Error", 500);
+  }
+  const parsed = schema.safeParse(given ?? {});
+  if (!parsed.success) {
+    console.error(
+      `${where}: the handler answered ${status} with headers that do not match the schema declared for them:`,
+      parsed.error.issues,
+    );
+    return jsonError("Internal Server Error", 500);
+  }
+  const written: Record<string, string> = {};
+  for (const [name, value] of Object.entries(parsed.data as object)) {
+    if (value === undefined) continue;
+    const text = headerText(value);
+    if (text === undefined) {
+      console.error(
+        `${where}: the header ${name} of the ${status} answer cannot be sent:`,
+        value,
+      );
+      return jsonError("Internal Server Error", 500);
+    }
+    written[name] = text;
+  }
+  return written;
+}
+
+/**
+ * What a header value carries as text: visible ASCII, with tab and space
+ * between, or nothing.
+ */
+const HEADER_TEXT = /^(?:[\x21-\x7e](?:[\t\x20-\x7e]*[\x21-\x7e])?)?$/;
+
+/** A header's value as text; `undefined` when it has none to send. */
+function headerText(value: unknown): string | undefined {
+  const text = typeof value === "string"
+    ? value
+    : typeof value === "number" || typeof value === "boolean"
+    ? String(value)
+    : undefined;
+  return text !== undefined && HEADER_TEXT.test(text) ? text : undefined;
+}
+
 /**
  * The response for an `ok()` or a `fail()` a handler returned: the body
  * parsed by the schema declared for the status, as JSON with that status.
@@ -399,9 +599,16 @@ function respondWithDeclared(
     );
     return jsonError("Internal Server Error", 500);
   }
+  const headers = headersOf(
+    where,
+    answer.status,
+    "schema" in declared ? declared.headers : undefined,
+    answer.headers,
+  );
+  if (headers instanceof Response) return headers;
   return new Response(JSON.stringify(parsed.data), {
     status: answer.status,
-    headers: { "Content-Type": "application/json" },
+    headers: { ...headers, "Content-Type": "application/json" },
   });
 }
 
@@ -625,11 +832,18 @@ function respondWith(
   def: {
     readonly response?: z.ZodType | undefined;
     readonly status?: SuccessStatus | undefined;
+    readonly responseHeaders?: z.ZodType | undefined;
   },
-  value: unknown,
+  returned: unknown,
   validated: { readonly query: unknown },
 ): Response {
   const where = `${method} ${new URL(request.url).pathname}`;
+  const status = def.status ?? (def.response ? 200 : 204);
+  const [value, given] = isReply(returned)
+    ? [returned.body, returned.headers]
+    : [returned, undefined];
+  const headers = headersOf(where, status, def.responseHeaders, given);
+  if (headers instanceof Response) return headers;
   let body = value;
   if (def.response) {
     const parsed = def.response.safeParse(value);
@@ -645,7 +859,7 @@ function respondWith(
     body = applyDependentResponse(def.response, parsed.data, validated.query);
   }
   if (body === undefined) {
-    return new Response(null, { status: def.status ?? 204 });
+    return new Response(null, { status: def.status ?? 204, headers });
   }
   if (def.status === 204) {
     console.error(
@@ -655,7 +869,7 @@ function respondWith(
   }
   return new Response(JSON.stringify(body), {
     status: def.status ?? 200,
-    headers: { "Content-Type": "application/json" },
+    headers: { ...headers, "Content-Type": "application/json" },
   });
 }
 
@@ -677,8 +891,15 @@ function checkStatus(
     readonly response?: unknown;
     readonly status?: unknown;
     readonly responses?: ResponsesDef | undefined;
+    readonly responseHeaders?: z.ZodType | undefined;
   },
 ): void {
+  checkHeaders(method, "`responseHeaders`", def.responseHeaders);
+  for (const [status, declared] of Object.entries(def.responses ?? {})) {
+    if ("schema" in declared) {
+      checkHeaders(method, `the headers of ${status}`, declared.headers);
+    }
+  }
   // A success in `responses` is answered with `ok()` and needs a body; the
   // one a returned value is answered with is `response`.
   const own = (def.status as number | undefined) ??
@@ -711,6 +932,30 @@ function checkStatus(
     throw new Error(
       `${method}: \`status\` is 204, which has no body, and the method has a \`response\` schema`,
     );
+  }
+}
+
+/**
+ * Refuses a header schema that is not an object of lower-case names: the
+ * names a client reads a header by, since fetch's `Headers` lower-cases
+ * them.
+ */
+function checkHeaders(
+  method: string,
+  what: string,
+  schema: z.ZodType | undefined,
+): void {
+  if (schema === undefined) return;
+  const keys = objectKeys(schema);
+  if (keys === undefined) {
+    throw new Error(`${method}: ${what} is not an object schema`);
+  }
+  for (const key of keys) {
+    if (key !== key.toLowerCase()) {
+      throw new Error(
+        `${method}: ${what} names the header "${key}"; header names are written lower-case: "${key.toLowerCase()}"`,
+      );
+    }
   }
 }
 
@@ -871,6 +1116,7 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TParamsSchema extends z.ZodType | undefined = undefined,
     TResponseSchema extends z.ZodType | undefined = undefined,
     const TResponses extends ResponsesDef | undefined = undefined,
+    TResponseHeaders extends z.ZodType | undefined = undefined,
     THandler = unknown,
   >(
     def:
@@ -880,7 +1126,8 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
         TQuerySchema,
         TParamsSchema,
         TResponseSchema,
-        TResponses
+        TResponses,
+        TResponseHeaders
       >
       & { readonly handler: THandler },
     ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -894,7 +1141,8 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TQuerySchema,
     TParamsSchema,
     TResponseSchema,
-    TResponses
+    TResponses,
+    TResponseHeaders
   >;
 
   /**

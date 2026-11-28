@@ -79,3 +79,45 @@ Deno.test("python client module: a module without models has no banner for them"
   assertEquals(source.includes("# Models"), false);
   assertEquals(/\n\n\n\n/.test(source), false);
 });
+
+Deno.test("python client module: a call with the declared answers gives the headers they declare", () => {
+  const defined = (source: string) =>
+    [...source.slice(source.indexOf("\n# Client\n")).matchAll(/^def (_\w+)/gm)]
+      .map((match) => match[1]);
+
+  // Headers on the success of the response only: read, and put with it.
+  const success = renderPythonClient(PARTIAL_APIS.headers_on_success);
+  assertEquals(defined(success), [
+    "_body",
+    "_content",
+    "_parse",
+    "_expect",
+    "_read_headers",
+  ]);
+  assertEquals(
+    success.includes(
+      "type NotesCreateResult = Reply[NotesCreateResponse, NotesCreateHeaders]",
+    ),
+    true,
+  );
+  // Headers arrive as text, and are coerced, as a query is.
+  assertEquals(success.includes("class NotesCreateHeaders(_Model):"), true);
+
+  // Headers on a declared error: the error gets them.
+  const error = renderPythonClient(PARTIAL_APIS.headers_on_error);
+  assertEquals(defined(error).slice(-2), ["_read_headers", "_replied"]);
+  assertEquals(
+    error.includes(
+      "Fail[Literal[404], Reply[FilesRetrieveError404, FilesRetrieveHeaders404]]",
+    ),
+    true,
+  );
+
+  // A module without headers has none of this.
+  const plain = renderPythonClient(PARTIAL_APIS.successes_and_errors);
+  for (
+    const part of ["Reply", "_read_headers", "_replied", "body or headers"]
+  ) {
+    assertEquals(plain.includes(part), false, part);
+  }
+});

@@ -185,7 +185,7 @@ mod runtime {
 
     use axum::body::Bytes;
     use axum::extract::rejection::{BytesRejection, PathRejection};
-    use axum::http::{HeaderMap, StatusCode};
+    use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
     use axum::middleware::Next;
     use axum::response::{IntoResponse, Response};
     use serde::de::DeserializeOwned;
@@ -465,7 +465,21 @@ mod runtime {
 
     /// A number as JavaScript writes it: an integer has no fraction.
     fn js_number(number: f64) -> String {
-        whole(number).map_or_else(|| number.to_string(), |integer| integer.to_string())
+        if let Some(integer) = whole(number) {
+            return integer.to_string();
+        }
+        let magnitude = number.abs();
+        if !(1e-6..1e21).contains(&magnitude) {
+            // JavaScript writes an exponent there, with its sign: 1e-7, 1e+21.
+            let text = format!("{number:e}");
+            return match text.split_once('e') {
+                Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+                    format!("{mantissa}e+{exponent}")
+                }
+                _ => text,
+            };
+        }
+        number.to_string()
     }
 
     /// A JavaScript pattern as one this engine reads the same way.
@@ -1158,8 +1172,15 @@ mod runtime {
         (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
     }
 
+    /// Marks the 500 this module answers with: an answer that is one is not
+    /// given the headers a handler declared for its own answer.
+    #[derive(Debug, Clone, Copy)]
+    struct Failed;
+
     fn internal_error() -> Response {
-        error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        let mut response = error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        response.extensions_mut().insert(Failed);
+        response
     }
 
     /// The answer to a request that does not reach its handler. In a box:
@@ -1413,6 +1434,91 @@ mod runtime {
             // the type.
             (status, axum::Json(value)).into_response()
         }
+
+        /// An answer with the headers a handler gave for it, checked against
+        /// the schema the operation declares for them and each written as
+        /// text. Headers the schema rejects are a 500 and are logged, never
+        /// sent; so is an answer whose body its schema rejects, which has
+        /// none of them.
+        pub(super) fn headed<H: Serialize>(
+            &self,
+            mut answer: Response,
+            schema: &'static Schema,
+            headers: &H,
+        ) -> Response {
+            if answer.extensions().get::<Failed>().is_some() {
+                return answer;
+            }
+            let Some(written) = self.written_headers(answer.status(), schema, headers) else {
+                return internal_error();
+            };
+            for (name, value) in written {
+                // The answer's own headers stay: a body is JSON, whatever a
+                // header says.
+                answer.headers_mut().entry(name).or_insert(value);
+            }
+            answer
+        }
+
+        /// Headers a handler gave, as they are sent; nothing, and the reason
+        /// logged, if they do not fit their schema or cannot be sent.
+        fn written_headers<H: Serialize>(
+            &self,
+            status: StatusCode,
+            schema: &'static Schema,
+            headers: &H,
+        ) -> Option<Vec<(HeaderName, HeaderValue)>> {
+            let operation = self.name;
+            let json = match serde_json::to_value(headers) {
+                Ok(json) => json,
+                Err(error) => {
+                    tracing::error!(operation, %error, "the returned headers cannot be written as JSON");
+                    return None;
+                }
+            };
+            if let Some(issues) = rejected(schema, &json) {
+                tracing::error!(operation, %status, issues, "the returned headers do not match their schema");
+                return None;
+            }
+            let Value::Object(members) = json else {
+                tracing::error!(operation, %status, "the returned headers are not an object");
+                return None;
+            };
+            let mut written = Vec::with_capacity(members.len());
+            for (name, value) in members {
+                // As the TypeScript handlers write a value: as text.
+                let text = match value {
+                    Value::String(text) => text,
+                    Value::Number(number) => match number.as_f64() {
+                        Some(amount) if number.is_f64() => js_number(amount),
+                        _ => number.to_string(),
+                    },
+                    Value::Bool(flag) => flag.to_string(),
+                    Value::Null | Value::Array(_) | Value::Object(_) => {
+                        tracing::error!(operation, %status, header = name, "a returned header is not a string, a number or a boolean");
+                        return None;
+                    }
+                };
+                // Visible ASCII, with tab and space between, as the
+                // TypeScript handlers send (RFC 9110, 5.5: no leading or
+                // trailing whitespace, and the bytes 0x80 to 0xFF are opaque
+                // data a client cannot read as text). HeaderValue::from_str
+                // takes those bytes, and UTF-8 with them.
+                let ascii = text.chars().all(|c| c == '\t' || (' '..='~').contains(&c))
+                    && !text.starts_with([' ', '\t'])
+                    && !text.ends_with([' ', '\t']);
+                let (true, Ok(header), Ok(value)) = (
+                    ascii,
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(&text),
+                ) else {
+                    tracing::error!(operation, %status, header = name, "a returned header cannot be sent");
+                    return None;
+                };
+                written.push((header, value));
+            }
+            Some(written)
+        }
     }
 
     /// Reads a member that may be absent and whose type has a value for
@@ -1430,6 +1536,22 @@ mod runtime {
     pub(super) fn default_value<T: DeserializeOwned>(json: &str) -> T {
         serde_json::from_str(json).expect("a generated default fits its type")
     }
+}
+`.trim();
+
+/**
+ * `WithHeaders<T, H>`: a public type of the server and the client
+ * modules, written when an answer that has a body declares headers.
+ */
+export const WITH_HEADERS = String.raw`
+/// A body and the headers that come with it: an answer that declares
+/// headers. A header that is an Option is left out when it is None.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WithHeaders<T, H> {
+    /// The body.
+    pub body: T,
+    /// The headers, a member each.
+    pub headers: H,
 }
 `.trim();
 

@@ -136,6 +136,8 @@ export interface EndpointType {
   readonly events?: Readonly<Record<string, string>> | undefined;
   /** Bodies of the successes declared besides `response`, by status. */
   readonly successes?: Readonly<Record<string, string>> | undefined;
+  /** The headers each answer declares, by status. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   /** Bodies of the declared error responses, by status. */
   readonly errors?: Readonly<Record<string, string>> | undefined;
   readonly pagination?: AnyPaginationMeta | undefined;
@@ -223,6 +225,7 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         dependentResponse: def.dependentResponse,
         events: def.events,
         successes: def.successes,
+        headers: def.headers,
         errors: def.errors,
         pagination: def.pagination as AnyPaginationMeta | undefined,
         operationId: def.operationId,
@@ -634,15 +637,29 @@ function generateClientFormat(
         // A 204 has no body: the call resolves with nothing.
         lines.push(`${indent}  response: undefined;`);
       }
-      if (endpoint.successes) {
-        // The status of the success of `response`, and the other successes
-        // `method.result()` tells apart by status.
+      if (endpoint.successes || endpoint.headers) {
+        // The status of the success of `response`, which `method.result()`
+        // tells apart from the other successes and finds the headers of.
         lines.push(
           `${indent}  status: ${
             endpoint.status ?? (endpoint.response ? 200 : 204)
           };`,
+        );
+      }
+      if (endpoint.successes) {
+        lines.push(
           `${indent}  successes: { ${
             Object.entries(endpoint.successes).map(([status, type]) =>
+              `${status}: ${type};`
+            ).join(" ")
+          } };`,
+        );
+      }
+      if (endpoint.headers) {
+        // The headers `method.result()` gives with each answer.
+        lines.push(
+          `${indent}  headers: { ${
+            Object.entries(endpoint.headers).map(([status, type]) =>
               `${status}: ${type};`
             ).join(" ")
           } };`,

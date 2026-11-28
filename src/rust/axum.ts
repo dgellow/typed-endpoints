@@ -10,6 +10,9 @@
  *   variant per status, named as the status is. A handler returns
  *   `Result<Response, Error>`, or `Result<Success, Error>`, and a status
  *   the operation does not declare cannot be written
+ * - a struct for the headers each answer declares. An answer that has
+ *   them is `WithHeaders<Body, Headers>`, or the headers alone without a
+ *   body; for the success of the response, under an alias (`<Operation>Reply`)
  * - `Handlers`: a trait with one method per operation. The application
  *   implements it in a module of its own; a method that is missing or no
  *   longer fits the routes does not compile
@@ -44,6 +47,7 @@ import {
   MAYBE_ABSENT,
   RUNTIME,
   STREAMS,
+  WITH_HEADERS,
 } from "./runtime.ts";
 
 /** What the generated module needs to be told. */
@@ -106,6 +110,14 @@ export const STATUS_NAMES: Readonly<Record<string, string>> = {
   511: "NETWORK_AUTHENTICATION_REQUIRED",
 };
 
+/** The headers an answer declares. */
+interface DeclaredHeaders {
+  /** Their type: a struct with a member per header. */
+  readonly type: string;
+  /** The static that holds their schema. */
+  readonly schema: string;
+}
+
 /** A declared error of an operation. */
 interface DeclaredError {
   readonly status: string;
@@ -117,6 +129,8 @@ interface DeclaredError {
   readonly code: string;
   /** The static that holds the schema of its body. */
   readonly schema: string;
+  /** The headers it declares, if any. */
+  readonly headers?: DeclaredHeaders | undefined;
 }
 
 /**
@@ -136,6 +150,8 @@ interface DeclaredSuccess {
    * besides the response: the response is checked as the operation's own.
    */
   readonly schema?: string | undefined;
+  /** The headers it declares, if any. */
+  readonly headers?: DeclaredHeaders | undefined;
 }
 
 /** The variant that stands for a status in an enum of statuses. */
@@ -171,6 +187,16 @@ interface Rendered {
    * operation sets, else 200 with a response and 204 without.
    */
   readonly success: string;
+  /**
+   * The headers of that success, when the operation declares them and no
+   * successes besides its response (else they are those of its variant).
+   */
+  readonly headers?: DeclaredHeaders | undefined;
+  /**
+   * The alias of `WithHeaders<Response, Headers>`, for a success that has
+   * a response and headers.
+   */
+  readonly reply?: string | undefined;
   /**
    * Every success, by status, when the operation declares successes
    * besides its response; else none.
@@ -257,21 +283,35 @@ export function renderAxum(
         }
         : undefined);
 
+    // The headers an answer declares, by its status: written as text, and
+    // checked as the handler gave them, as a body is.
+    const headersOf = (status: string) => {
+      const declared = operation.events ? undefined : part(
+        `Headers${status}`,
+        `${status} headers`,
+        operation.headers?.[status],
+        false,
+      );
+      return declared && { headers: declared };
+    };
+
     const params = part("Params", "path parameters", paramsSchema, true);
     const query = part("Query", "query", operation.query, true);
     const body = part("Body", "body", operation.body, false);
     const response = part("Response", "response", operation.response, false);
+    const own = operation.status ?? (response ? 200 : 204);
+    const ownHeaders = headersOf(String(own));
     const errors = Object.entries(operation.errors ?? {}).map(
       ([status, schema]) => ({
         status,
         ...part(`Error${status}`, `${status} body`, schema, false)!,
         variant: variantOf(status),
         code: statusCode(Number(status)),
+        ...headersOf(status),
       }),
     );
     // The operation's own success and the ones declared besides it, by
     // status: a handler returns one of them.
-    const own = operation.status ?? (response ? 200 : 204);
     const successes: DeclaredSuccess[] = operation.successes
       ? [
         {
@@ -279,12 +319,14 @@ export function renderAxum(
           ...(response && { type: response.type }),
           variant: variantOf(String(own)),
           code: statusCode(own),
+          ...ownHeaders,
         },
         ...Object.entries(operation.successes).map(([status, schema]) => ({
           status,
           ...part(`Response${status}`, `${status} body`, schema, false)!,
           variant: variantOf(status),
           code: statusCode(Number(status)),
+          ...headersOf(status),
         })),
       ].sort((a, b) => Number(a.status) - Number(b.status))
       : [];
@@ -329,6 +371,9 @@ export function renderAxum(
       ...(body && { body: body.type }),
       ...(response && { response: response.type }),
       success: statusCode(own),
+      ...(successes.length === 0 && ownHeaders),
+      ...(successes.length === 0 && ownHeaders && response &&
+        { reply: `${base}Reply` }),
       successes,
       ...(successes.length > 0 && { successEnum: `${base}Success` }),
       errors,
@@ -342,6 +387,13 @@ export function renderAxum(
   const succeeding = rendered.filter((item) => item.successEnum);
   const failing = rendered.filter((item) => item.errorEnum);
   const streaming = rendered.filter((item) => item.stream);
+  const replying = rendered.filter((item) => item.reply);
+  // Whether an answer has a body and headers: a `WithHeaders`.
+  const headed = replying.length > 0 ||
+    rendered.some((item) =>
+      item.errors.some((error) => error.headers) ||
+      item.successes.some((success) => success.type && success.headers)
+    );
   const unnamed = rendered.some((item) =>
     [...item.successes, ...item.errors].some((declared) =>
       declared.code.startsWith("status(")
@@ -423,6 +475,18 @@ export function renderAxum(
         "//! the comment `: error`: a stream has no status once it has begun.",
       ]
       : []),
+    ...(rendered.some(declaresHeaders)
+      ? [
+        "//!",
+        "//! # Headers",
+        "//!",
+        "//! An answer that declares headers has a struct for them, a member per",
+        "//! header. A handler returns them with the body, as a [`WithHeaders`],",
+        "//! or alone for an answer without a body. They are checked against the",
+        "//! contract as a body is, and each is written as text; headers that do",
+        "//! not fit are a 500.",
+      ]
+      : []),
     "",
     ...imports(rendered, models),
     "",
@@ -431,6 +495,10 @@ export function renderAxum(
     ...(models.usesMaybeAbsent ? [MAYBE_ABSENT, ""] : []),
     ...(streaming.length > 0 ? [EVENTS, ""] : []),
     ...streaming.flatMap((item) => eventEnum(item)),
+    ...(headed ? [WITH_HEADERS, ""] : []),
+    ...replying.flatMap((item) =>
+      replyAlias(item.label, item.reply!, item.response!, item.headers!.type)
+    ),
     ...banner("Handlers"),
     INTERNAL_ERROR,
     "",
@@ -446,6 +514,9 @@ export function renderAxum(
         "/// An operation that declares successes besides its response returns",
         "/// its success type instead, with a variant per status in the same way.",
       ]
+      : []),
+    ...(rendered.some(declaresHeaders)
+      ? ["/// An answer that declares headers is returned with them."]
       : []),
     "pub trait Handlers: Send + Sync + 'static {",
   ];
@@ -527,11 +598,107 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
   ];
 }
 
+/** Whether an answer of an operation declares headers. */
+function declaresHeaders(item: Rendered): boolean {
+  return item.headers !== undefined ||
+    [...item.successes, ...item.errors].some((declared) => declared.headers);
+}
+
+/**
+ * What the handler of an operation succeeds with: its success enum; its
+ * response, with the headers it declares for it; or those headers alone.
+ */
+function succeedsWith(item: Rendered): string {
+  return item.successEnum ?? item.reply ?? item.headers?.type ??
+    item.response ?? "()";
+}
+
 /** What a handler returns: the response or the success, or how it failed. */
 function returns(item: Rendered): string {
-  return `Result<${item.successEnum ?? item.response ?? "()"}, ${
-    item.errorEnum ?? "InternalError"
-  }>`;
+  return `Result<${succeedsWith(item)}, ${item.errorEnum ?? "InternalError"}>`;
+}
+
+/**
+ * The variant of an enum of statuses for one status, with its
+ * documentation, as rustfmt writes it. It holds the body, the body and
+ * the headers as a `WithHeaders`, or the headers alone.
+ *
+ * @param body The type of its body, if it has one.
+ * @param headers The type of its headers, if it declares them.
+ */
+export function variantLines(
+  status: string,
+  variant: string,
+  body: string | undefined,
+  headers: string | undefined,
+): string[] {
+  const type = body && headers
+    ? `WithHeaders<${body}, ${headers}>`
+    : body ?? headers;
+  const carries = body
+    ? headers ? "with its body and headers" : "with its body"
+    : headers
+    ? "with its headers"
+    : "without a body";
+  return [
+    `    /// ${status}, ${carries}.`,
+    ...(type === undefined
+      ? [`    ${variant},`]
+      : wrapped(4, `${variant}(`, [type], "),")),
+  ];
+}
+
+/**
+ * The alias of the success of an operation that has a response and
+ * declares headers for it: what its handler returns, and what a call to
+ * it returns.
+ *
+ * @param label The operation, as documentation names it.
+ */
+export function replyAlias(
+  label: string,
+  name: string,
+  response: string,
+  headers: string,
+): string[] {
+  const type = `WithHeaders<${response}, ${headers}>;`;
+  const line = `pub type ${name} = ${type}`;
+  return [
+    ...documentation(
+      `The success of \`${label}\`: its response, and the headers it is ` +
+        "answered with.",
+    ),
+    ...(line.length <= 100 ? [line] : [`pub type ${name} =`, `    ${type}`]),
+    "",
+  ];
+}
+
+/**
+ * The answer to a success or an error that declares headers: the body
+ * checked against the schema of its status, then the headers against
+ * theirs.
+ *
+ * @param code The status, as a `StatusCode` expression.
+ * @param body The call that answers with the body of `reply`, a
+ *   `WithHeaders`; none for an answer without a body, where `headers` are
+ *   what the handler returned.
+ * @param borrowed Whether `headers` is a reference already: a variant of
+ *   an enum the answer is made from by reference.
+ */
+function headedAnswer(
+  code: string,
+  headers: DeclaredHeaders,
+  body: Call | undefined,
+  borrowed = false,
+): Call {
+  return {
+    call: "operation.headed(",
+    args: [
+      body ?? `${code}.into_response()`,
+      `&contract::${headers.schema}`,
+      body ? "&reply.headers" : borrowed ? "headers" : "&headers",
+    ],
+  };
 }
 
 function successEnum(item: Rendered): string[] {
@@ -545,15 +712,12 @@ function successEnum(item: Rendered): string[] {
     "#[derive(Debug, Clone, PartialEq)]",
     `pub enum ${name} {`,
     ...item.successes.flatMap((success) =>
-      success.type
-        ? [
-          `    /// ${success.status}, with its body.`,
-          `    ${success.variant}(${success.type}),`,
-        ]
-        : [
-          `    /// ${success.status}, without a body.`,
-          `    ${success.variant},`,
-        ]
+      variantLines(
+        success.status,
+        success.variant,
+        success.type,
+        success.headers?.type,
+      )
     ),
     "}",
     "",
@@ -564,7 +728,7 @@ function successEnum(item: Rendered): string[] {
     "        match self {",
     ...item.successes.map((success) =>
       `            Self::${success.variant}${
-        success.type ? "(_)" : ""
+        success.type || success.headers ? "(_)" : ""
       } => ${success.code},`
     ),
     "        }",
@@ -572,22 +736,33 @@ function successEnum(item: Rendered): string[] {
     "",
     "    fn respond(&self, operation: &runtime::Operation) -> Response {",
     "        match self {",
-    ...item.successes.flatMap((success) =>
-      !success.type
-        ? [
-          `            Self::${success.variant} => ${success.code}.into_response(),`,
-        ]
-        : success.schema
-        ? arm(12, `Self::${success.variant}(body)`, "operation.succeed(", [
+    ...item.successes.flatMap((success) => {
+      const pattern = `Self::${success.variant}`;
+      // The body, checked against the schema of its status; the response
+      // is checked as the operation's own.
+      const body = (value: string): Call =>
+        success.schema
+          ? {
+            call: "operation.succeed(",
+            args: [success.code, `&contract::${success.schema}`, value],
+          }
+          : { call: "operation.respond(", args: [success.code, value] };
+      if (success.headers) {
+        const bound = success.type ? "reply" : "headers";
+        const answer = headedAnswer(
           success.code,
-          `&contract::${success.schema}`,
-          "body",
-        ])
-        : arm(12, `Self::${success.variant}(body)`, "operation.respond(", [
-          success.code,
-          "body",
-        ])
-    ),
+          success.headers,
+          success.type ? body("&reply.body") : undefined,
+          true,
+        );
+        return arm(12, `${pattern}(${bound})`, answer.call, answer.args);
+      }
+      if (!success.type) {
+        return [`            ${pattern} => ${success.code}.into_response(),`];
+      }
+      const answer = body("body");
+      return arm(12, `${pattern}(body)`, answer.call, answer.args);
+    }),
     "        }",
     "    }",
     "}",
@@ -599,13 +774,15 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
   const name = item.errorEnum!;
   // A body converts into the error when its type says which variant it
   // is: a type of this module, in one variant only. Anything else (a
-  // string, a number) already converts into `InternalError`.
+  // string, a number) already converts into `InternalError`. A variant
+  // with headers is made with them, so its body alone does not convert.
   const defined = (type: string) =>
     graph.definitions.some((definition) => definition.name === type);
-  const bodies = item.errors.map((error) =>
+  const bare = item.errors.filter((error) => !error.headers);
+  const bodies = bare.map((error) =>
     graph.object(error.type)?.name ?? error.type
   );
-  const convertible = item.errors.filter((error, i) =>
+  const convertible = bare.filter((error, i) =>
     defined(error.type) && bodies.indexOf(bodies[i]) === bodies.lastIndexOf(
         bodies[i],
       )
@@ -620,10 +797,9 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
     "/// not an error type itself.",
     "#[derive(Debug)]",
     `pub enum ${name} {`,
-    ...item.errors.flatMap((error) => [
-      `    /// ${error.status}, with its body.`,
-      `    ${error.variant}(${error.type}),`,
-    ]),
+    ...item.errors.flatMap((error) =>
+      variantLines(error.status, error.variant, error.type, error.headers?.type)
+    ),
     "    /// Not part of the contract: a 500.",
     "    Internal(InternalError),",
     "}",
@@ -642,14 +818,22 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
     "",
     "    fn respond(&self, operation: &runtime::Operation) -> Response {",
     "        match self {",
-    ...item.errors.flatMap((error) =>
-      arm(
+    ...item.errors.flatMap((error) => {
+      const fail = (value: string): Call => ({
+        call: "operation.fail(",
+        args: [error.code, `&contract::${error.schema}`, value],
+      });
+      const answer = error.headers
+        ? headedAnswer(error.code, error.headers, fail("&reply.body"))
+        : fail("body");
+      const bound = error.headers ? "reply" : "body";
+      return arm(
         12,
-        `Self::${error.variant}(body)`,
-        "operation.fail(",
-        [error.code, `&contract::${error.schema}`, "body"],
-      )
-    ),
+        `Self::${error.variant}(${bound})`,
+        answer.call,
+        answer.args,
+      );
+    }),
     "            Self::Internal(error) => operation.internal(error),",
     "        }",
     "    }",
@@ -681,19 +865,55 @@ export function arm(
   indent: number,
   pattern: string,
   open: string,
-  args: readonly string[],
+  args: readonly Expression[],
 ): string[] {
   const pad = " ".repeat(indent);
-  const call = `${open}${args.join(", ")})`;
-  if (args.join(", ").length <= 60) {
+  const flat = args.map(oneLine).join(", ");
+  const call = `${open}${flat})`;
+  if (flat.length <= 60) {
     return `${pad}${pattern} => ${call},`.length <= 100
       ? [`${pad}${pattern} => ${call},`]
       : [`${pad}${pattern} => {`, `${pad}    ${call}`, `${pad}}`];
   }
   return [
     `${pad}${pattern} => ${open}`,
-    ...args.map((arg) => `${pad}    ${arg},`),
+    ...args.flatMap((arg) => expression(indent + 4, arg, ",")),
     `${pad}),`,
+  ];
+}
+
+/** A call: what opens it (`operation.fail(`) and its arguments. */
+export interface Call {
+  readonly call: string;
+  readonly args: readonly Expression[];
+}
+
+/** An expression of a statement: text, or a call rustfmt may break. */
+export type Expression = string | Call;
+
+/** An expression on one line. */
+function oneLine(expression: Expression): string {
+  return typeof expression === "string"
+    ? expression
+    : `${expression.call}${expression.args.map(oneLine).join(", ")})`;
+}
+
+/**
+ * An expression that starts a line, followed by `end`, as rustfmt writes
+ * it: a call on one line when its arguments are no wider than
+ * `fn_call_width` and the line fits, else an argument per line.
+ */
+function expression(indent: number, value: Expression, end: string): string[] {
+  const pad = " ".repeat(indent);
+  const line = `${pad}${oneLine(value)}${end}`;
+  if (typeof value === "string") return [line];
+  if (value.args.map(oneLine).join(", ").length <= 60 && line.length <= 100) {
+    return [line];
+  }
+  return [
+    `${pad}${value.call}`,
+    ...value.args.flatMap((arg) => expression(indent + 4, arg, ",")),
+    `${pad})${end}`,
   ];
 }
 
@@ -833,6 +1053,8 @@ function route(item: Rendered): string[] {
           ? "None"
           : `Some(Duration::from_millis(${keepAlive}))`,
       ])
+      : item.headers
+      ? ownHeaded(item, item.headers)
       : [
         item.successEnum
           ? "        Ok(success) => success.respond(operation),"
@@ -846,6 +1068,25 @@ function route(item: Rendered): string[] {
     "    })",
     "}",
   ];
+}
+
+/**
+ * The arm of a route for the success of an operation that declares
+ * headers for it: the reply, or the headers alone without a response.
+ */
+function ownHeaded(item: Rendered, headers: DeclaredHeaders): string[] {
+  const answer = headedAnswer(
+    item.success,
+    headers,
+    item.response
+      ? {
+        call: "operation.respond(",
+        args: [item.success, "&reply.body"],
+      }
+      : undefined,
+  );
+  const bound = item.response ? "reply" : "headers";
+  return arm(8, `Ok(${bound})`, answer.call, answer.args);
 }
 
 function router(

@@ -49,6 +49,16 @@ Deno.test("contract: every operation, ordered by path and method, with its templ
   ]);
   assertEquals(operations.notesList.pathParams, []);
 
+  // The headers each answer declares, under its status.
+  assertEquals(Object.keys(operations.notesCreate.headers ?? {}), ["201"]);
+  assertEquals(
+    (operations.notesCreate.headers?.["201"] as { required?: unknown })
+      .required,
+    ["location"],
+  );
+  assertEquals(Object.keys(operations.notesRetrieve.headers ?? {}), ["200"]);
+  assertEquals("headers" in operations.notesList, false);
+
   // The status of a success, where the endpoint sets one.
   assertEquals(operations.notesCreate.status, 201);
   assertEquals("status" in operations.notesList, false);

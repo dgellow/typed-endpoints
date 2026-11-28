@@ -35,6 +35,7 @@ import { canonical } from "../contract/types.ts";
 import {
   assignment,
   docstring,
+  quoted,
   splitTop,
   stringConstant,
   stringLiteral,
@@ -155,21 +156,27 @@ export function argumentName(name: string): string {
   return BUILTINS.has(snake) ? `${snake}_` : snake;
 }
 
+/**
+ * The status of the success of an operation's `response`, under which the
+ * contract has the headers of that success: the one the operation sets,
+ * else 200 with a response and 204 without.
+ */
+export function ownStatus(
+  operation: {
+    readonly status?: number | undefined;
+    readonly response?: unknown;
+  },
+): number {
+  return operation.status ?? (operation.response ? 200 : 204);
+}
+
 /** A JSON value as a Python literal. */
 export function pythonLiteral(value: unknown): string {
   if (value === null || value === undefined) return "None";
   if (value === true) return "True";
   if (value === false) return "False";
   if (typeof value === "number") return String(value);
-  // A JSON string literal is a Python string literal, except for the
-  // characters JSON leaves alone and Python reads as escapes.
-  if (typeof value === "string") {
-    const double = JSON.stringify(value);
-    // The quotes that need no escape, as the formatter chooses them.
-    return value.includes('"') && !value.includes("'")
-      ? `'${double.slice(1, -1).replaceAll('\\"', '"')}'`
-      : double;
-  }
+  if (typeof value === "string") return quoted(value);
   if (Array.isArray(value)) return `[${value.map(pythonLiteral).join(", ")}]`;
   const entries = Object.entries(value as Record<string, unknown>)
     .map(([key, member]) => `${JSON.stringify(key)}: ${pythonLiteral(member)}`);

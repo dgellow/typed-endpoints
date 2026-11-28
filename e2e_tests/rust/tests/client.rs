@@ -40,7 +40,8 @@ async fn a_note_is_created_read_replaced_and_deleted() {
     let created = client
         .notes_create(&note(&unique("crud"), &["a"]))
         .await
-        .expect("the note is created");
+        .expect("the note is created")
+        .body;
     assert_eq!(created.likes, 0);
     assert_eq!(created.tags, ["a"]);
     // Not set in the request, absent in the response.
@@ -50,7 +51,7 @@ async fn a_note_is_created_read_replaced_and_deleted() {
         .notes_retrieve(&created.id)
         .await
         .expect("it is there");
-    assert_eq!(read, created);
+    assert_eq!(read.body, created);
 
     let title = unique("replaced");
     let replaced = match client.notes_update(&created.id, &note(&title, &[])).await {
@@ -95,6 +96,50 @@ async fn a_declared_error_is_a_variant_with_its_body() {
 
 #[tokio::test]
 #[ignore = "needs a server: run by ./scripts/test-rust"]
+async fn declared_headers_come_with_the_body_as_their_type() {
+    let client = client();
+    // The 201 says where the note is.
+    let api::WithHeaders {
+        body: created,
+        headers: api::NotesCreateHeaders201 { location },
+    } = client
+        .notes_create(&note(&unique("located"), &[]))
+        .await
+        .expect("the note is created");
+    assert_eq!(location, format!("/api/notes/{}", created.id));
+
+    // The note has an ETag, the same until the note changes.
+    let etag = |reply: api::NotesRetrieveReply| reply.headers.etag;
+    let first = client
+        .notes_retrieve(&created.id)
+        .await
+        .expect("it is there");
+    assert_eq!(first.body, created);
+    let first = etag(first);
+    assert!(
+        first.len() >= 2 && first.starts_with('"') && first.ends_with('"'),
+        "{first}"
+    );
+    let again = client
+        .notes_retrieve(&created.id)
+        .await
+        .expect("it is there");
+    assert_eq!(etag(again), first);
+
+    client
+        .notes_likes_create(&created.id)
+        .await
+        .expect("the note is liked");
+    let liked = client
+        .notes_retrieve(&created.id)
+        .await
+        .expect("it is there");
+    assert_eq!(liked.body.likes, 1);
+    assert_ne!(etag(liked), first, "the ETag did not change");
+}
+
+#[tokio::test]
+#[ignore = "needs a server: run by ./scripts/test-rust"]
 async fn a_declared_success_is_a_variant_of_its_own() {
     let client = client();
     // A PUT to an id that has no note creates it: the declared 201.
@@ -127,7 +172,8 @@ async fn a_status_that_is_not_declared_is_another_error() {
     let created = client
         .notes_create(&note(&unique("short"), &[]))
         .await
-        .expect("the note is created");
+        .expect("the note is created")
+        .body;
     // A reason shorter than the contract allows: a 400, which the DELETE
     // does not declare.
     let reason = api::NotesDeleteBody {
@@ -187,8 +233,13 @@ async fn a_path_parameter_is_encoded_and_cannot_name_another_path() {
         .echo_retrieve("docs/q1 report.md")
         .await
         .expect("the path is echoed");
-    assert_eq!(echoed.path, "docs/q1 report.md");
-    assert_eq!(echoed.segments, ["docs", "q1 report.md"]);
+    assert_eq!(echoed.body.path, "docs/q1 report.md");
+    assert_eq!(echoed.body.segments, ["docs", "q1 report.md"]);
+    // The headers, read from their text into their types.
+    assert_eq!(echoed.headers.x_segments, 2);
+    assert!((echoed.headers.x_share - 0.5).abs() < f64::EPSILON);
+    assert!(echoed.headers.x_nested);
+    assert_eq!(echoed.headers.x_said, None);
 
     // Refused before a request is sent: the URL would be the list's.
     for id in ["..", ".", ""] {

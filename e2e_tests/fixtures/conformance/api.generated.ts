@@ -21,6 +21,8 @@ export interface Api {
       path: "/api/echo/{+path}";
       params: { path: string; };
       response: { path: string; segments: string[]; };
+      status: 200;
+      headers: { 200: { "x-segments": string; "x-share": string; "x-nested": string; "x-said"?: string | undefined; }; };
     };
   };
   edges: {
@@ -52,12 +54,16 @@ export interface Api {
       path: "/api/notes";
       body: { title: string; tags: string[]; pinned?: boolean | undefined; };
       response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      status: 201;
+      headers: { 201: { location: string; }; };
       errors: { 409: { error: "conflict"; title: string; }; };
     };
     retrieve: {
       path: "/api/notes/{id}";
       params: { id: string; };
       response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      status: 200;
+      headers: { 200: { etag: string; }; };
       errors: { 404: { error: "not_found"; id: string; }; };
     };
     update: {

@@ -25,6 +25,9 @@ class Notes:
         """Start with no notes."""
         self.notes: dict[str, Note] = {}
         self.created = 0
+        # Counted up on every write, so that a note's ETag changes with it.
+        self.revisions: dict[str, int] = {}
+        self.revision = 0
 
     async def notes_list(self, query: api.NotesListQuery) -> api.NotesListResult:
         """List the notes that carry every given tag, a page at a time."""
@@ -51,7 +54,9 @@ class Notes:
                     409, api.NotesCreateError409(error="conflict", title=body.title)
                 )
         self.created += 1
-        return self._store(f"n{self.created}", 0, body)
+        note = self._store(f"n{self.created}", 0, body)
+        location = api.NotesCreateHeaders(location=f"/api/notes/{note.id}")
+        return api.Reply(note, location)
 
     async def notes_retrieve(
         self, params: api.NotesRetrieveParams
@@ -60,7 +65,9 @@ class Notes:
         note = self.notes.get(params.id)
         if note is None:
             return api.Fail(404, api.NotFound(error="not_found", id=params.id))
-        return note
+        # The revision, quoted (RFC 9110, 8.8.3).
+        etag = f'"{self.revisions[params.id]}"'
+        return api.Reply(note, api.NotesRetrieveHeaders(etag=etag))
 
     async def notes_update(
         self, params: api.NotesUpdateParams, body: api.NotesUpdateBody
@@ -86,18 +93,26 @@ class Notes:
         note = self.notes.get(params.id)
         if note is None:
             return api.Fail(404, api.NotFound(error="not_found", id=params.id))
-        self.notes[params.id] = note.model_copy(update={"likes": note.likes + 1})
+        self._save(note.model_copy(update={"likes": note.likes + 1}))
         return None
 
     async def echo_retrieve(
         self, params: api.EchoRetrieveParams
     ) -> api.EchoRetrieveResult:
-        """Give back the path, whole and in segments."""
+        """Give back the path, whole and in segments; what it has, as headers."""
         if params.path == "fail":
             message = "the backend is down"
             raise BackendError(message)
-        return api.EchoRetrieveResponse(
-            path=params.path, segments=params.path.split("/")
+        segments = params.path.split("/")
+        headers = api.EchoRetrieveHeaders(
+            x_segments=len(segments),
+            x_share=1 / len(segments),
+            x_nested=len(segments) > 1,
+        )
+        if segments[0] == "say":
+            headers.x_said = "/".join(segments[1:])
+        return api.Reply(
+            api.EchoRetrieveResponse(path=params.path, segments=segments), headers
         )
 
     async def shapes_create(self, body: api.ShapesCreateBody) -> api.ShapesCreateResult:
@@ -176,8 +191,14 @@ class Notes:
             tags=body.tags,
             pinned=body.pinned,
         )
-        self.notes[note_id] = note
+        self._save(note)
         return note
+
+    def _save(self, note: Note) -> None:
+        """Store a note, under a new revision."""
+        self.revision += 1
+        self.notes[note.id] = note
+        self.revisions[note.id] = self.revision
 
 
 app = api.create_app(Notes())

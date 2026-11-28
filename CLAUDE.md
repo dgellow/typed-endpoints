@@ -214,6 +214,14 @@ The client format writes the declared successes as `successes` and the status of
 `successes`; FastAPI answers an `Ok`, axum a success enum per operation. The
 conformance fixture's `PUT /api/notes/{id}` is an upsert.
 
+An answer can declare headers: `responseHeaders` for the success of `response`
+(given with `withHeaders(value, headers)`), `{ schema, headers }` in `responses`
+(the third argument of `ok()` / `fail()`). Header schemas are objects of
+lower-case names; headers are parsed like bodies and written as text. The
+contract has `headers` by status, the client format writes them in `Api`, and
+`result()` gives them typed per status. The fixture's `POST /api/notes` answers
+a `Location`, `GET /api/notes/{id}` an `ETag`.
+
 ## Key Concepts (Pagination)
 
 A pagination helper (`cursor.paginated()` and four more) returns the query

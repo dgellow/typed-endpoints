@@ -23,6 +23,7 @@
 import { z } from "zod";
 import { apiPathToTemplate, deriveOperationId } from "../core/routes.ts";
 import type {
+  DeclaredHeaders,
   DeclaredResponse,
   DeclaredSuccessStatus,
   ErrorStatus,
@@ -138,34 +139,55 @@ export type DeclaredSchema<D, S> = D extends
  * declares, told apart by `ok` and `status`.
  */
 export type EndpointOutcome<D> =
-  | {
+  | ({
     /** The call succeeded. */
     readonly ok: true;
     /** The HTTP status, 200 to 299. */
     readonly status: number;
     /** The response body. */
     readonly body: z.output<EndpointResponseSchema<D>>;
-  }
+  } & OwnHeaders<D>)
   | {
-    [S in SuccessStatusOf<D>]: {
-      /** The call succeeded with another success the endpoint declares. */
-      readonly ok: true;
-      /** The HTTP status. */
-      readonly status: S;
-      /** The body declared for that status. */
-      readonly body: z.output<DeclaredSchema<D, S>>;
-    };
+    [S in SuccessStatusOf<D>]:
+      & {
+        /** The call succeeded with another success the endpoint declares. */
+        readonly ok: true;
+        /** The HTTP status. */
+        readonly status: S;
+        /** The body declared for that status. */
+        readonly body: z.output<DeclaredSchema<D, S>>;
+      }
+      & DeclaredHeadersOf<D, S>;
   }[SuccessStatusOf<D>]
   | {
-    [S in ErrorStatusOf<D>]: {
-      /** The server answered with a declared error status. */
-      readonly ok: false;
-      /** The HTTP status. */
-      readonly status: S;
-      /** The body declared for that status. */
-      readonly body: z.output<DeclaredSchema<D, S>>;
-    };
+    [S in ErrorStatusOf<D>]:
+      & {
+        /** The server answered with a declared error status. */
+        readonly ok: false;
+        /** The HTTP status. */
+        readonly status: S;
+        /** The body declared for that status. */
+        readonly body: z.output<DeclaredSchema<D, S>>;
+      }
+      & DeclaredHeadersOf<D, S>;
   }[ErrorStatusOf<D>];
+
+/**
+ * The headers of the success of `response`, when the endpoint declares
+ * them: there when the answer has the status of `response`.
+ */
+type OwnHeaders<D> = D extends
+  { readonly responseHeaders?: infer H extends z.ZodType | undefined }
+  ? [Exclude<H, undefined>] extends [never] ? unknown
+  : { readonly headers?: z.output<Exclude<H, undefined>> }
+  : unknown;
+
+/** The headers an endpoint declares for status `S`, when it declares some. */
+type DeclaredHeadersOf<D, S> = D extends
+  { readonly responses?: (infer R) | undefined }
+  ? [DeclaredHeaders<NonNullable<R>, S>] extends [never] ? unknown
+  : { readonly headers: z.output<DeclaredHeaders<NonNullable<R>, S>> }
+  : unknown;
 
 /**
  * Response schema type of a step created from the method definition `D`:
@@ -282,9 +304,17 @@ interface MethodDefLike {
   readonly response?: z.ZodType | undefined;
   readonly responses?:
     | Readonly<
-      Record<string, z.ZodType | { readonly schema: z.ZodType }>
+      Record<
+        string,
+        z.ZodType | {
+          readonly schema: z.ZodType;
+          readonly headers?: z.ZodType | undefined;
+        }
+      >
     >
     | undefined;
+  readonly responseHeaders?: z.ZodType | undefined;
+  readonly status?: number | undefined;
   readonly operationId?: string | undefined;
   readonly description?: string | undefined;
 }
@@ -356,6 +386,19 @@ function responseOf(
       [Number(status), "schema" in value ? value.schema : value] as const
     )
     .sort(([a], [b]) => a - b);
+  // The headers each answer declares, by status.
+  const headers = new Map<number, z.ZodType>(
+    Object.entries(def.responses ?? {}).flatMap(([status, value]) =>
+      "schema" in value && value.headers
+        ? [[Number(status), value.headers] as const]
+        : []
+    ),
+  );
+  const ownStatus = def.status ?? (def.response ? 200 : 204);
+  const withHeaders = (status: number) => {
+    const schema = headers.get(status);
+    return schema ? { headers: schema } : {};
+  };
   const errors = declared.filter(([status]) => status >= 400);
   const successes = declared.filter(([status]) =>
     status >= 200 && status <= 203
@@ -369,10 +412,17 @@ function responseOf(
       ? z.number()
       : z.number().refine((status) => !own.includes(status)),
     body: response,
+    // The headers of `response` come with its own status only.
+    ...(def.responseHeaders && { headers: def.responseHeaders.optional() }),
   });
   const variants = [
     ...successes.map(([status, schema]) =>
-      z.object({ ok: z.literal(true), status: z.literal(status), body: schema })
+      z.object({
+        ok: z.literal(true),
+        status: z.literal(status),
+        body: schema,
+        ...withHeaders(status),
+      })
     ),
     success,
     ...errors.map(([status, schema]) =>
@@ -380,12 +430,20 @@ function responseOf(
         ok: z.literal(false),
         status: z.literal(status),
         body: schema,
+        ...withHeaders(status),
       })
     ),
   ];
+  const headed = [
+    ...(def.responseHeaders ? [ownStatus] : []),
+    ...headers.keys(),
+  ].sort((a, b) => a - b);
   return {
     response: variants.length === 1 ? success : z.union(variants),
-    outcome: { errors: errors.map(([status]) => status) },
+    outcome: {
+      errors: errors.map(([status]) => status),
+      ...(headed.length > 0 && { headers: headed }),
+    },
   };
 }
 

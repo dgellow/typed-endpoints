@@ -308,8 +308,12 @@ function registerEndpoint(
     {
       description: string;
       content?: Record<string, { schema: z.ZodType }> | undefined;
+      headers?: z.ZodObject | undefined;
     }
   > = {};
+  // The headers an answer declares, as OpenAPI lists them.
+  const headersOf = (schema: z.ZodType | undefined) =>
+    schema instanceof z.ZodObject ? { headers: schema } : {};
 
   if (def.response) {
     let responseSchema = def.response;
@@ -323,10 +327,13 @@ function registerEndpoint(
           schema: responseSchema,
         },
       },
+      ...headersOf(def.responseHeaders),
     };
-  } else if (def.status !== undefined) {
-    responses[String(def.status)] = {
-      description: def.status === 204 ? "No Content" : "Success",
+  } else if (def.status !== undefined || def.responseHeaders) {
+    const status = def.status ?? 204;
+    responses[String(status)] = {
+      description: status === 204 ? "No Content" : "Success",
+      ...headersOf(def.responseHeaders),
     };
   }
 
@@ -355,6 +362,11 @@ function registerEndpoint(
             schema: finalSchema,
           },
         },
+        ...headersOf(
+          isObjectWithSchema
+            ? (value as { headers?: z.ZodType | undefined }).headers
+            : undefined,
+        ),
       };
     }
   }
