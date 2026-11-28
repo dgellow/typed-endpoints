@@ -311,6 +311,33 @@ Deno.test("a create, replace or update without a body takes none", async () => {
   }
 });
 
+Deno.test("an answer without a body resolves with nothing", async () => {
+  const { client, seen, close } = await serve();
+  try {
+    const params = { id: "7" };
+    // 202, and a header: no body, so no data.
+    const accepted = await client.users.exports.create({ params });
+    assertType<Equal<typeof accepted, undefined>>();
+    assertEquals(accepted, undefined);
+    assertEquals(seen.at(-1), "POST /api/users/7/exports");
+    const result = await client.users.exports.create.result({ params });
+    if (!result.ok) throw new Error("the export failed");
+    assertType<Equal<typeof result.data, undefined>>();
+    assertEquals([result.status, result.data, result.headers.location], [
+      202,
+      undefined,
+      "/api/users/7/exports/1",
+    ]);
+
+    // 204, the default without a response.
+    const cancelled = await client.users.exports.delete({ params });
+    assertType<Equal<typeof cancelled, undefined>>();
+    assertEquals(cancelled, undefined);
+  } finally {
+    await close();
+  }
+});
+
 Deno.test("a resource without an id takes none", async () => {
   const { client, seen, close } = await serve();
   try {
