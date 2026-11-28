@@ -24,6 +24,7 @@ import { z } from "zod";
 import { apiPathToTemplate, deriveOperationId } from "../core/routes.ts";
 import type {
   DeclaredResponse,
+  DeclaredSuccessStatus,
   ErrorStatus,
   HttpMethod,
 } from "../core/types.ts";
@@ -116,6 +117,15 @@ export type ErrorStatusOf<D> = D extends
   { readonly responses?: (infer R) | undefined } ? ErrorStatus<NonNullable<R>>
   : never;
 
+/**
+ * Status codes of the successes a method definition declares besides its
+ * response: the keys of its `responses` from 200 to 203.
+ */
+export type SuccessStatusOf<D> = D extends
+  { readonly responses?: (infer R) | undefined }
+  ? DeclaredSuccessStatus<NonNullable<R>>
+  : never;
+
 /** The schema a method definition declares for status `S`. */
 export type DeclaredSchema<D, S> = D extends
   { readonly responses?: (infer R) | undefined }
@@ -123,9 +133,9 @@ export type DeclaredSchema<D, S> = D extends
   : never;
 
 /**
- * What a call to an endpoint ended with, as a value: the response, or one
- * of the error responses the endpoint declares, told apart by `ok` and
- * `status`.
+ * What a call to an endpoint ended with, as a value: the response, another
+ * success the endpoint declares, or one of the error responses it
+ * declares, told apart by `ok` and `status`.
  */
 export type EndpointOutcome<D> =
   | {
@@ -136,6 +146,16 @@ export type EndpointOutcome<D> =
     /** The response body. */
     readonly body: z.output<EndpointResponseSchema<D>>;
   }
+  | {
+    [S in SuccessStatusOf<D>]: {
+      /** The call succeeded with another success the endpoint declares. */
+      readonly ok: true;
+      /** The HTTP status. */
+      readonly status: S;
+      /** The body declared for that status. */
+      readonly body: z.output<DeclaredSchema<D, S>>;
+    };
+  }[SuccessStatusOf<D>]
   | {
     [S in ErrorStatusOf<D>]: {
       /** The server answered with a declared error status. */
@@ -319,8 +339,10 @@ function mergeRequestSchemas(
 /**
  * The response schema of a step made from an endpoint: the endpoint's
  * response, or, when the step asks for the outcome, a union of
- * `{ ok: true, status, body }` and one `{ ok: false, status, body }` per
- * declared error status.
+ * `{ ok: true, status, body }`, one `{ ok: true, status, body }` per other
+ * declared success and one `{ ok: false, status, body }` per declared error
+ * status. A status declared as a success has its schema only: the
+ * response's variant does not take it.
  */
 function responseOf(
   def: MethodDefLike,
@@ -329,23 +351,40 @@ function responseOf(
   const response = def.response ?? z.unknown();
   if (!outcome) return { response };
 
-  const errors = Object.entries(def.responses ?? {})
+  const declared = Object.entries(def.responses ?? {})
     .map(([status, value]) =>
       [Number(status), "schema" in value ? value.schema : value] as const
     )
-    .filter(([status]) => status >= 400)
     .sort(([a], [b]) => a - b);
+  const errors = declared.filter(([status]) => status >= 400);
+  const successes = declared.filter(([status]) =>
+    status >= 200 && status <= 203
+  );
 
+  // A status declared with a schema of its own is not the response's.
+  const own = successes.map(([status]) => status);
   const success = z.object({
     ok: z.literal(true),
-    status: z.number(),
+    status: own.length === 0
+      ? z.number()
+      : z.number().refine((status) => !own.includes(status)),
     body: response,
   });
-  const failures = errors.map(([status, schema]) =>
-    z.object({ ok: z.literal(false), status: z.literal(status), body: schema })
-  );
+  const variants = [
+    ...successes.map(([status, schema]) =>
+      z.object({ ok: z.literal(true), status: z.literal(status), body: schema })
+    ),
+    success,
+    ...errors.map(([status, schema]) =>
+      z.object({
+        ok: z.literal(false),
+        status: z.literal(status),
+        body: schema,
+      })
+    ),
+  ];
   return {
-    response: failures.length === 0 ? success : z.union([success, ...failures]),
+    response: variants.length === 1 ? success : z.union(variants),
     outcome: { errors: errors.map(([status]) => status) },
   };
 }

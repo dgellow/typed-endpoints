@@ -60,6 +60,16 @@ export type ErrorStatus<TResponses> = {
     : never;
 }[keyof TResponses & number];
 
+/**
+ * The statuses of a success with a body among the keys of a `responses`
+ * declaration (200 to 203): the successes a handler answers with `ok()`,
+ * besides the one a returned value is answered with.
+ */
+export type DeclaredSuccessStatus<TResponses> = {
+  [S in keyof TResponses & number]: S extends Exclude<SuccessStatus, 204> ? S
+    : never;
+}[keyof TResponses & number];
+
 /** The schema a `responses` declaration has for status `S`. */
 export type DeclaredResponse<TResponses, S> = S extends keyof TResponses
   ? TResponses[S] extends z.ZodType ? TResponses[S]

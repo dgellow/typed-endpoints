@@ -54,6 +54,19 @@ class ClientTest(unittest.TestCase):
             },
         )
 
+    def test_an_upsert_tells_its_successes_apart(self) -> None:
+        note = unique("upsert")
+        body = api.NotesUpdateBody(title="first", tags=[])
+        created = self.client.notes_update_result(note, body)
+        assert isinstance(created, api.Ok)
+        self.assertEqual(created.status, 201)
+        self.assertEqual(created.body.id, note)
+        replaced = self.client.notes_update_result(note, body)
+        assert not isinstance(replaced, api.Ok)
+        self.assertEqual(replaced.id, note)
+        # A plain call returns the body of either success.
+        self.assertEqual(self.client.notes_update(note, body).title, "first")
+
     def test_a_declared_error_is_a_value(self) -> None:
         missing = self.client.notes_retrieve_result("no-such-note")
         assert isinstance(missing, api.Fail)

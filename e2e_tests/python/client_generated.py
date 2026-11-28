@@ -57,6 +57,17 @@ class PathError(ValueError):
     """A path parameter that would make the request go to another path."""
 
 
+@dataclass(frozen=True)
+class Ok[StatusT: int, BodyT]:
+    """A success the operation declares besides its response.
+
+    Its status, and its body.
+    """
+
+    status: StatusT
+    body: BodyT
+
+
 # =============================================================================
 # Models
 # =============================================================================
@@ -412,10 +423,11 @@ TreesCreateBody.model_rebuild()
 # =============================================================================
 
 
-# What a call returns that takes the declared errors as values.
+# What a call returns that takes the declared answers as values.
 type NotesCreateResult = Note | Fail[Literal[409], NotesCreateError409]
 type NotesDeleteResult = NotesDeleteResponse | Fail[Literal[404], NotFound]
 type NotesRetrieveResult = Note | Fail[Literal[404], NotFound]
+type NotesUpdateResult = Note | Ok[Literal[201], Note]
 type NotesLikesCreateResult = object | Fail[Literal[404], NotFound]
 
 _ECHO_RETRIEVE_RESPONSE: TypeAdapter[EchoRetrieveResponse] = TypeAdapter(
@@ -449,6 +461,7 @@ _NOTES_RETRIEVE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _NOTES_UPDATE_BODY: TypeAdapter[Any] = TypeAdapter(NotesUpdateBody)
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
+_NOTES_UPDATE_SUCCESSES: dict[int, TypeAdapter[Any]] = {201: TypeAdapter(Note)}
 _NOTES_LIKES_CREATE_RESPONSE: TypeAdapter[object] = TypeAdapter(object)
 _NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
 _ODD_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(OddCreateBody)
@@ -539,6 +552,19 @@ def _result[T](
         # The status, from something that is not this API: a proxy, a
         # framework's own answer.
         raise ApiError(response.status_code, content) from None
+
+
+def _answer[T](
+    response: httpx.Response,
+    adapter: TypeAdapter[T],
+    successes: Mapping[int, TypeAdapter[Any]],
+) -> T | Ok[Any, Any]:
+    """Parse the body of a success, a declared one by the model of its status."""
+    declared = successes.get(response.status_code)
+    if declared is None:
+        return _expect(response, adapter)
+    status = response.status_code
+    return Ok(status, _parse(status, _content(response), declared))
 
 
 # Where the next page is: a query to ask with, a URL to ask, or nowhere.
@@ -678,8 +704,8 @@ class Client:
     """The operations as methods.
 
     A plain call returns the parsed response and raises `ApiError` for a status outside
-    200-299. `_result` returns a declared error as a `Fail`. `_pages` and `_items`
-    follow a paginated list to its end.
+    200-299. `_result` returns a declared success as an `Ok` and a declared error as a
+    `Fail`. `_pages` and `_items` follow a paginated list to its end.
     """
 
     def __init__(
@@ -851,7 +877,15 @@ class Client:
         response = self._send(
             "PUT", f"/api/notes/{_segment(id_)}", None, _body(_NOTES_UPDATE_BODY, body)
         )
-        return _expect(response, _NOTES_UPDATE_RESPONSE)
+        answer = _answer(response, _NOTES_UPDATE_RESPONSE, _NOTES_UPDATE_SUCCESSES)
+        return answer.body if isinstance(answer, Ok) else answer
+
+    def notes_update_result(self, id_: str, body: NotesUpdateBody) -> NotesUpdateResult:
+        """Call `PUT /api/notes/{id}`, with the declared successes as values."""
+        response = self._send(
+            "PUT", f"/api/notes/{_segment(id_)}", None, _body(_NOTES_UPDATE_BODY, body)
+        )
+        return _answer(response, _NOTES_UPDATE_RESPONSE, _NOTES_UPDATE_SUCCESSES)
 
     def notes_likes_create(self, id_: str) -> object:
         """Call `POST /api/notes/{id}/likes`."""
@@ -889,8 +923,8 @@ class AsyncClient:
     """The operations as coroutines.
 
     A plain call returns the parsed response and raises `ApiError` for a status outside
-    200-299. `_result` returns a declared error as a `Fail`. `_pages` and `_items`
-    follow a paginated list to its end.
+    200-299. `_result` returns a declared success as an `Ok` and a declared error as a
+    `Fail`. `_pages` and `_items` follow a paginated list to its end.
     """
 
     def __init__(
@@ -1072,7 +1106,17 @@ class AsyncClient:
         response = await self._send(
             "PUT", f"/api/notes/{_segment(id_)}", None, _body(_NOTES_UPDATE_BODY, body)
         )
-        return _expect(response, _NOTES_UPDATE_RESPONSE)
+        answer = _answer(response, _NOTES_UPDATE_RESPONSE, _NOTES_UPDATE_SUCCESSES)
+        return answer.body if isinstance(answer, Ok) else answer
+
+    async def notes_update_result(
+        self, id_: str, body: NotesUpdateBody
+    ) -> NotesUpdateResult:
+        """Call `PUT /api/notes/{id}`, with the declared successes as values."""
+        response = await self._send(
+            "PUT", f"/api/notes/{_segment(id_)}", None, _body(_NOTES_UPDATE_BODY, body)
+        )
+        return _answer(response, _NOTES_UPDATE_RESPONSE, _NOTES_UPDATE_SUCCESSES)
 
     async def notes_likes_create(self, id_: str) -> object:
         """Call `POST /api/notes/{id}/likes`."""

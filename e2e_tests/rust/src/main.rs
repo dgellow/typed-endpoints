@@ -24,8 +24,9 @@ impl Notes {
         self.notes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Replaces what the body speaks about; keeps `likes`.
-    fn store(&self, id: String, body: api::NotesCreateBody) -> Note {
+    /// Replaces what the body speaks about; keeps `likes`. The second
+    /// value says whether there was a note to replace.
+    fn store(&self, id: String, body: api::NotesCreateBody) -> (Note, bool) {
         let mut notes = self.notes();
         let note = Note {
             likes: notes.get(&id).map_or(0, |note| note.likes),
@@ -35,8 +36,8 @@ impl Notes {
             // Absent stays absent: `None` is left out of the response.
             pinned: body.pinned,
         };
-        notes.insert(id, note.clone());
-        note
+        let replaced = notes.insert(id, note.clone()).is_some();
+        (note, replaced)
     }
 
     fn not_found(id: String) -> api::NotFound {
@@ -88,7 +89,8 @@ impl api::Handlers for Notes {
             *created += 1;
             format!("n{created}")
         };
-        Ok(self.store(id, body))
+        let (note, _) = self.store(id, body);
+        Ok(note)
     }
 
     async fn notes_retrieve(
@@ -104,8 +106,12 @@ impl api::Handlers for Notes {
         &self,
         params: api::NotesUpdateParams,
         body: api::NotesUpdateBody,
-    ) -> Result<Note, api::InternalError> {
-        Ok(self.store(params.id, body))
+    ) -> Result<api::NotesUpdateSuccess, api::InternalError> {
+        // A 200 when it replaces the note, a 201 when it creates it.
+        Ok(match self.store(params.id, body) {
+            (note, true) => api::NotesUpdateSuccess::Ok(note),
+            (note, false) => api::NotesUpdateSuccess::Created(note),
+        })
     }
 
     async fn notes_delete(

@@ -44,6 +44,11 @@ export interface ExtractedMethod {
   /** SSE events by name, output side, as JSON carries them. */
   readonly events?: Readonly<Record<string, string>> | undefined;
   /**
+   * Bodies of the successes the method declares besides `response`
+   * (`responses` with a status of 200 to 203), by status, output side.
+   */
+  readonly successes?: Readonly<Record<string, string>> | undefined;
+  /**
    * Bodies of the error responses the method declares (`responses` with a
    * status of 400 or above), by status, output side, as JSON carries them.
    */
@@ -83,6 +88,8 @@ export interface MethodSchemas {
   readonly query?: JsonSchema | undefined;
   readonly params?: JsonSchema | undefined;
   readonly response?: JsonSchema | undefined;
+  /** Declared success bodies besides `response`, by status. */
+  readonly successes?: Readonly<Record<string, JsonSchema>> | undefined;
   /** Declared error bodies, by status. */
   readonly errors?: Readonly<Record<string, JsonSchema>> | undefined;
   /** SSE events, by name. */
@@ -261,13 +268,18 @@ export async function extractRoutes(
       const withFields = (query: string | undefined) =>
         query === undefined || query === "{}" ? {} : { query };
 
-      // Declared error responses: status 400 and above. Other entries of
-      // `responses` describe successes, which `response` already covers.
-      const errors = Object.fromEntries(
+      // Declared error responses: status 400 and above. Declared
+      // successes: 200 to 203, the ones a handler answers with `ok()`
+      // besides the success of `response`.
+      const declaredOf = (wanted: (status: number) => boolean) =>
         Object.entries(def.responses ?? {})
-          .filter(([status]) => Number(status) >= 400)
-          .sort(([a], [b]) => Number(a) - Number(b))
-          .map(([status, value]) => [
+          .filter(([status]) => wanted(Number(status)))
+          .sort(([a], [b]) => Number(a) - Number(b));
+      const isError = (status: number) => status >= 400;
+      const isSuccess = (status: number) => status >= 200 && status <= 203;
+      const rendered = (wanted: (status: number) => boolean) =>
+        Object.fromEntries(
+          declaredOf(wanted).map(([status, value]) => [
             status,
             render(
               `response ${status}`,
@@ -276,7 +288,9 @@ export async function extractRoutes(
               "json",
             ),
           ]),
-      );
+        );
+      const errors = rendered(isError);
+      const successes = rendered(isSuccess);
 
       const describe = (
         part: string,
@@ -292,9 +306,19 @@ export async function extractRoutes(
           );
         }
       };
-      const declared = Object.entries(def.responses ?? {})
-        .filter(([status]) => Number(status) >= 400)
-        .sort(([a], [b]) => Number(a) - Number(b));
+      const described = (wanted: (status: number) => boolean) =>
+        Object.fromEntries(
+          declaredOf(wanted).map(([status, value]) => [
+            status,
+            describe(
+              `response ${status}`,
+              "schema" in value ? value.schema : value,
+              "output",
+            ),
+          ]),
+        );
+      const declaredErrors = declaredOf(isError).length > 0;
+      const declaredSuccesses = declaredOf(isSuccess).length > 0;
       const schemas: MethodSchemas | undefined = options.jsonSchema
         ? {
           ...(def.body && { body: describe("body", def.body, "input") }),
@@ -303,18 +327,8 @@ export async function extractRoutes(
             { params: describe("params", def.params, "input") }),
           ...(def.response &&
             { response: describe("response", def.response, "output") }),
-          ...(declared.length > 0 && {
-            errors: Object.fromEntries(
-              declared.map(([status, value]) => [
-                status,
-                describe(
-                  `response ${status}`,
-                  "schema" in value ? value.schema : value,
-                  "output",
-                ),
-              ]),
-            ),
-          }),
+          ...(declaredSuccesses && { successes: described(isSuccess) }),
+          ...(declaredErrors && { errors: described(isError) }),
           ...(def.events && {
             events: Object.fromEntries(
               Object.entries(def.events).map(([name, schema]) => [
@@ -342,6 +356,7 @@ export async function extractRoutes(
             ]),
           ),
         }),
+        ...(Object.keys(successes).length > 0 && { successes }),
         ...(Object.keys(errors).length > 0 && { errors }),
         ...(def.__pagination !== undefined && {
           pagination: def.__pagination,

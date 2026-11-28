@@ -26,6 +26,7 @@
 //! | --- | --- | --- |
 //! | 200, or the operation's own | the handler returned a response | the response |
 //! | 204, or the operation's own | the operation has no response | none |
+//! | another declared success | the handler returned that success | its body |
 //! | a declared status | the handler returned that error | its body |
 //! | 400 | the request does not fit the contract | see below |
 //! | 415 | the body is not JSON | `{"error": "..."}` |
@@ -721,6 +722,37 @@ impl fmt::Display for InternalError {
     }
 }
 
+/// How `PUT /api/notes/{id}` succeeds: with its response, or with a success it
+/// declares besides. Each is answered with its status, its body checked against
+/// the schema of that status.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotesUpdateSuccess {
+    /// 200, with its body.
+    Ok(Note),
+    /// 201, with its body.
+    Created(Note),
+}
+
+impl NotesUpdateSuccess {
+    /// The status the success is answered with.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Ok(_) => StatusCode::OK,
+            Self::Created(_) => StatusCode::CREATED,
+        }
+    }
+
+    fn respond(&self, operation: &runtime::Operation) -> Response {
+        match self {
+            Self::Ok(body) => operation.respond(StatusCode::OK, body),
+            Self::Created(body) => {
+                operation.succeed(StatusCode::CREATED, &contract::NOTES_CREATE_RESPONSE, body)
+            }
+        }
+    }
+}
+
 /// How `POST /api/notes` fails: the errors it declares, or outside the
 /// contract.
 ///
@@ -916,6 +948,8 @@ impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for NotesLikesCr
 /// A method returns the response, or fails. What an operation declares as
 /// an error is a variant of its error type, named as the status is; any
 /// other failure is an [`InternalError`], which every error converts into.
+/// An operation that declares successes besides its response returns
+/// its success type instead, with a variant per status in the same way.
 pub trait Handlers: Send + Sync + 'static {
     /// `GET /api/echo/{+path}`
     fn echo_retrieve(
@@ -965,7 +999,7 @@ pub trait Handlers: Send + Sync + 'static {
         &self,
         params: NotesUpdateParams,
         body: NotesUpdateBody,
-    ) -> impl Future<Output = Result<Note, InternalError>> + Send;
+    ) -> impl Future<Output = Result<NotesUpdateSuccess, InternalError>> + Send;
 
     /// `POST /api/notes/{id}/likes`
     fn notes_likes_create(
@@ -1141,7 +1175,7 @@ async fn notes_update<H: Handlers>(
     let body = operation.body(&headers, bytes)?;
     let params = operation.params(path)?;
     Ok(match handlers.notes_update(params, body).await {
-        Ok(response) => operation.respond(StatusCode::OK, &response),
+        Ok(success) => success.respond(operation),
         Err(error) => operation.internal(&error),
     })
 }
@@ -3306,6 +3340,18 @@ mod runtime {
         /// success of the operation.
         pub(super) fn respond<T: Serialize>(&self, status: StatusCode, value: &T) -> Response {
             self.answer(status, self.response, value)
+        }
+
+        /// A success a handler returned that the operation declares besides
+        /// its response, as the response of that status, checked against the
+        /// schema the operation declares for it.
+        pub(super) fn succeed<T: Serialize>(
+            &self,
+            status: StatusCode,
+            schema: &'static Schema,
+            body: &T,
+        ) -> Response {
+            self.answer(status, Some(schema), body)
         }
 
         /// A failure outside the contract: logged here, answered as a 500

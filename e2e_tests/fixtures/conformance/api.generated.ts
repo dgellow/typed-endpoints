@@ -65,6 +65,8 @@ export interface Api {
       params: { id: string; };
       body: { title: string; tags: string[]; pinned?: boolean | undefined; };
       response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      status: 200;
+      successes: { 201: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; }; };
     };
     delete: {
       path: "/api/notes/{id}";

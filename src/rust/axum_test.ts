@@ -432,3 +432,151 @@ Deno.test("rust axum: a success is answered with the status the operation sets",
     "}",
   ]);
 });
+
+Deno.test("rust axum: declared successes are a success type, a variant per status", () => {
+  const QUEUED = {
+    type: "object",
+    properties: { queued: { type: "boolean" } },
+    required: ["queued"],
+  };
+  const lines = render(
+    operation({
+      operationId: "notesUpdate",
+      method: "PUT",
+      path: "/notes/{id}",
+      pathParams: [{ name: "id", catchAll: false }],
+      response: NOTE,
+      successes: { 201: NOTE, 202: QUEUED },
+      errors: { 404: NOT_FOUND },
+    }),
+    // Without a response, the operation's own success has no body.
+    operation({
+      operationId: "notesTouch",
+      method: "POST",
+      successes: { 200: { type: "string" } },
+    }),
+  );
+  assertEquals(block(lines, "pub enum NotesUpdateSuccess"), [
+    "pub enum NotesUpdateSuccess {",
+    "    /// 200, with its body.",
+    "    Ok(NotesUpdateResponse),",
+    "    /// 201, with its body.",
+    "    Created(NotesUpdateResponse201),",
+    "    /// 202, with its body.",
+    "    Accepted(NotesUpdateResponse202),",
+    "}",
+  ]);
+  // The operation's own success is checked against its response; one
+  // declared besides, against the schema of its status (here the one of
+  // the path parameters too: a schema written once is one static).
+  assertEquals(block(lines, "impl NotesUpdateSuccess {"), [
+    "impl NotesUpdateSuccess {",
+    "    /// The status the success is answered with.",
+    "    #[must_use]",
+    "    pub fn status(&self) -> StatusCode {",
+    "        match self {",
+    "            Self::Ok(_) => StatusCode::OK,",
+    "            Self::Created(_) => StatusCode::CREATED,",
+    "            Self::Accepted(_) => StatusCode::ACCEPTED,",
+    "        }",
+    "    }",
+    "",
+    "    fn respond(&self, operation: &runtime::Operation) -> Response {",
+    "        match self {",
+    "            Self::Ok(body) => operation.respond(StatusCode::OK, body),",
+    "            Self::Created(body) => {",
+    "                operation.succeed(StatusCode::CREATED, &contract::NOTES_UPDATE_PARAMS, body)",
+    "            }",
+    "            Self::Accepted(body) => operation.succeed(",
+    "                StatusCode::ACCEPTED,",
+    "                &contract::NOTES_UPDATE_RESPONSE202,",
+    "                body,",
+    "            ),",
+    "        }",
+    "    }",
+    "}",
+  ]);
+  assertEquals(block(lines, "pub enum NotesTouchSuccess"), [
+    "pub enum NotesTouchSuccess {",
+    "    /// 200, with its body.",
+    "    Ok(String),",
+    "    /// 204, without a body.",
+    "    NoContent,",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "            Self::NoContent => StatusCode::NO_CONTENT.into_response(),",
+    ),
+    true,
+  );
+
+  // The handler returns the success type and still fails with the error
+  // type; the route answers each as it says.
+  assertEquals(
+    lines.includes(
+      "    ) -> impl Future<Output = Result<NotesUpdateSuccess, NotesUpdateError>> + Send;",
+    ),
+    true,
+  );
+  assertEquals(block(lines, "async fn notes_update<H: Handlers>").slice(-5), [
+    "    Ok(match handlers.notes_update(params).await {",
+    "        Ok(success) => success.respond(operation),",
+    "        Err(error) => error.respond(operation),",
+    "    })",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "//! | another declared success | the handler returned that success | its body |",
+    ),
+    true,
+  );
+});
+
+Deno.test("rust axum: an operation without declared successes is written as before", () => {
+  const retrieve = operation({
+    operationId: "notesRetrieve",
+    path: "/notes/{id}",
+    pathParams: [{ name: "id", catchAll: false }],
+    response: NOTE,
+    errors: { 404: NOT_FOUND },
+  });
+  const alone = render(retrieve);
+  const beside = render(
+    retrieve,
+    operation({
+      operationId: "notesUpdate",
+      method: "PUT",
+      path: "/notes/{id}",
+      pathParams: [{ name: "id", catchAll: false }],
+      response: NOTE,
+      successes: { 201: NOTE },
+    }),
+  );
+  // Its route and its error type are the same next to an operation that
+  // declares successes; its handler returns the response.
+  for (
+    const start of ["async fn notes_retrieve<H", "impl NotesRetrieveError"]
+  ) {
+    assertEquals(block(beside, start), block(alone, start), start);
+  }
+  assertEquals(block(alone, "async fn notes_retrieve<H").slice(-4), [
+    "        Ok(response) => operation.respond(StatusCode::OK, &response),",
+    "        Err(error) => error.respond(operation),",
+    "    })",
+    "}",
+  ]);
+  const signature =
+    "    ) -> impl Future<Output = Result<NotesRetrieveResponse, NotesRetrieveError>> + Send;";
+  assertEquals(alone.includes(signature), true);
+  assertEquals(beside.includes(signature), true);
+  // A module without them names no success type and says nothing of one.
+  assertEquals(alone.filter((line) => line.includes("Success")), []);
+  assertEquals(
+    alone.filter((line) =>
+      line.includes("declared success") || line.includes("success type")
+    ),
+    [],
+  );
+});

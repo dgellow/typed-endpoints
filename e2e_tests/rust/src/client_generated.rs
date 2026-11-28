@@ -7,6 +7,9 @@
 //! operation declares is a variant of its error type; anything else is
 //! an [`Error`].
 //!
+//! An operation that declares successes besides its response has a
+//! success type, with a variant per status: a call returns that.
+//!
 //! # Crates
 //!
 //! `reqwest` 0.12, `serde` with `derive`, and `serde_json`.
@@ -500,6 +503,16 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MaybeAbsent<T> {
     }
 }
 
+/// How `PUT /api/notes/{id}` succeeds: with its response, or with a success it
+/// declares besides, told apart by status.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotesUpdateSuccess {
+    /// 200, with its body.
+    Ok(Note),
+    /// 201, with its body.
+    Created(Note),
+}
+
 // -----------------------------------------------------------------------------
 // Errors
 // -----------------------------------------------------------------------------
@@ -859,15 +872,26 @@ impl Client {
 
     /// `PUT /api/notes/{id}`
     ///
+    /// Returns [`NotesUpdateSuccess::Ok`] for a 200 and
+    /// [`NotesUpdateSuccess::Created`] for a 201.
+    ///
     /// # Errors
     ///
-    /// If the request cannot be sent, or the answer is not the response of the
-    /// operation.
-    pub async fn notes_update(&self, id: &str, body: &NotesUpdateBody) -> Result<Note, Error> {
+    /// If the request cannot be sent, or the answer is not a success the
+    /// operation declares.
+    pub async fn notes_update(
+        &self,
+        id: &str,
+        body: &NotesUpdateBody,
+    ) -> Result<NotesUpdateSuccess, Error> {
         let path = format!("/api/notes/{}", runtime::segment(id)?);
         let body = runtime::body(body)?;
         let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;
-        answer.success()
+        match answer.status() {
+            200 => Ok(NotesUpdateSuccess::Ok(answer.success()?)),
+            201 => Ok(NotesUpdateSuccess::Created(answer.success()?)),
+            _ => Err(answer.unexpected()),
+        }
     }
 
     /// `POST /api/notes/{id}/likes`
@@ -1195,7 +1219,7 @@ mod runtime {
 
         /// The answer as an error: its status is not one the operation
         /// declares, or its body not what is declared for it.
-        fn unexpected(&self) -> Error {
+        pub(super) fn unexpected(&self) -> Error {
             Error::Status {
                 status: self.status,
                 body: String::from_utf8_lossy(&self.body).into_owned(),

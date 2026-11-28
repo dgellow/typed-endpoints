@@ -333,7 +333,7 @@ mod runtime {
 
         /// The answer as an error: its status is not one the operation
         /// declares, or its body not what is declared for it.
-        fn unexpected(&self) -> Error {
+        pub(super) fn unexpected(&self) -> Error {
             Error::Status {
                 status: self.status,
                 body: String::from_utf8_lossy(&self.body).into_owned(),

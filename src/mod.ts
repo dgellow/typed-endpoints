@@ -3,6 +3,7 @@ export type {
   ApiDef,
   ApiMethodDef,
   DeclaredResponse,
+  DeclaredSuccessStatus,
   ErrorStatus,
   HttpMethod,
   InferBody,
@@ -161,6 +162,7 @@ export {
   buildHandlers,
   type BuildHandlersOptions,
   type DeclaredFailure,
+  type DeclaredSuccess,
   defineIntegration,
   fail,
   Failure,
@@ -169,9 +171,11 @@ export {
   type Handlers,
   type HandlerSseMethodDef,
   type Integration,
+  ok,
   type RawParams,
   type RequestAccess,
   type RouteHandler,
+  Success,
 } from "./core/handlers.ts";
 
 // Route file layouts

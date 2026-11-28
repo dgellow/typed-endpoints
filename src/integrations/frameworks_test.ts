@@ -620,7 +620,7 @@ Deno.test("fetch: a real server with Deno.serve", async () => {
 // Shared behaviour
 // =============================================================================
 
-Deno.test("every integration exports the fail() and Failure of the core", () => {
+Deno.test("every integration exports the ok(), fail(), Success and Failure of the core", () => {
   const integrations = {
     astro,
     bun,
@@ -634,6 +634,8 @@ Deno.test("every integration exports the fail() and Failure of the core", () => 
   for (const [name, integration] of Object.entries(integrations)) {
     assertEquals(integration.fail, core.fail, name);
     assertEquals(integration.Failure, core.Failure, name);
+    assertEquals(integration.ok, core.ok, name);
+    assertEquals(integration.Success, core.Success, name);
   }
 });
 

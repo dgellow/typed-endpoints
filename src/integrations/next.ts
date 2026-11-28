@@ -2,7 +2,7 @@
  * Next.js Integration (App Router route handlers)
  *
  * - endpoint() / sseEndpoint() — define typed API methods
- * - fail() — answer with an error response the endpoint declares
+ * - ok() / fail() — answer with a success or an error the endpoint declares
  * - createApiHandlers() — route handlers `(request, { params })`, to export
  *   by method name
  * - withRequest() — the same helpers typed with `NextRequest`
@@ -51,7 +51,14 @@ export type {
   Integration,
   RawParams,
 } from "../core/handlers.ts";
-export { type DeclaredFailure, fail, Failure } from "../core/handlers.ts";
+export {
+  type DeclaredFailure,
+  type DeclaredSuccess,
+  fail,
+  Failure,
+  ok,
+  Success,
+} from "../core/handlers.ts";
 
 /** The second argument of a Next.js route handler. */
 export interface NextRouteContext {

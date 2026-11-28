@@ -1069,6 +1069,57 @@ Deno.test("fromEndpoint with outcome: the response is a variant per declared err
   assertEquals(plain.response.safeParse({ id: "a" }).success, true);
 });
 
+Deno.test("fromEndpoint with outcome: a declared success is a variant of its own", () => {
+  const Note = z.object({ id: z.string(), title: z.string() });
+  const upsert = {
+    __apiDef: {
+      PUT: {
+        params: z.object({ id: z.string() }),
+        response: Note,
+        responses: { 201: Note.extend({ created: z.literal(true) }) },
+      },
+    },
+  };
+  const put = fromEndpoint(upsert, "PUT", {
+    name: "put",
+    path: "/notes/{id}",
+    outcome: true,
+  });
+  const accepts = (value: unknown) => put.response.safeParse(value).success;
+  assertEquals(
+    accepts({ ok: true, status: 200, body: { id: "a", title: "t" } }),
+    true,
+  );
+  assertEquals(
+    accepts({
+      ok: true,
+      status: 201,
+      body: { id: "a", title: "t", created: true },
+    }),
+    true,
+  );
+  // The 201 has its own schema: the body of the 200 does not pass for it.
+  assertEquals(
+    accepts({ ok: true, status: 201, body: { id: "a", title: "t" } }),
+    false,
+  );
+  const created = put.response.parse({
+    ok: true,
+    status: 201,
+    body: { id: "a", title: "t", created: true },
+  });
+  assertEquals(created, {
+    ok: true,
+    status: 201,
+    body: { id: "a", title: "t", created: true },
+  });
+
+  type Outcome = z.output<typeof put.response>;
+  type Created = Extract<Outcome, { status: 201 }>;
+  const body: Created["body"] = { id: "a", title: "t", created: true };
+  void body;
+});
+
 Deno.test("createHttpExecutor answers a declared error status as a response", async () => {
   const proto = protocol({
     name: "Items",

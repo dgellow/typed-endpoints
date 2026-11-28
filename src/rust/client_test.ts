@@ -106,6 +106,148 @@ Deno.test("rust client: a method per operation; a path parameter is an argument"
   ]);
 });
 
+Deno.test("rust client: declared successes are a success type, told apart by status", () => {
+  const update = {
+    method: "PUT",
+    path: "/notes/{id}",
+    pathParams: [{ name: "id", catchAll: false }],
+    body: NOTE,
+    response: NOTE,
+  } as const;
+  const lines = render(
+    operation({
+      operationId: "notesUpdate",
+      ...update,
+      successes: { 201: NOTE },
+    }),
+    operation({
+      operationId: "notesReplace",
+      ...update,
+      path: "/notes/{id}/replace",
+      successes: { 201: NOTE },
+      errors: { 404: NOT_FOUND },
+    }),
+    // Without a response, the operation's own success has no body.
+    operation({
+      operationId: "notesTouch",
+      method: "POST",
+      successes: { 200: { type: "string" } },
+    }),
+  );
+  assertEquals(block(lines, "pub enum NotesUpdateSuccess"), [
+    "pub enum NotesUpdateSuccess {",
+    "    /// 200, with its body.",
+    "    Ok(NotesUpdateResponse),",
+    "    /// 201, with its body.",
+    "    Created(NotesUpdateResponse201),",
+    "}",
+  ]);
+  // A status that is neither declared success is an error, not the
+  // response.
+  assertEquals(block(lines, "pub async fn notes_update(").slice(-7), [
+    "    let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;",
+    "    match answer.status() {",
+    "        200 => Ok(NotesUpdateSuccess::Ok(answer.success()?)),",
+    "        201 => Ok(NotesUpdateSuccess::Created(answer.success()?)),",
+    "        _ => Err(answer.unexpected()),",
+    "    }",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "    ) -> Result<NotesUpdateSuccess, Error> {",
+    ),
+    true,
+  );
+  assertEquals(
+    lines.includes(
+      "    /// Returns [`NotesUpdateSuccess::Ok`] for a 200 and",
+    ),
+    true,
+  );
+  // With declared errors as well: the error type, which an unexpected
+  // answer converts into.
+  assertEquals(block(lines, "pub async fn notes_replace(").slice(-7), [
+    "    match answer.status() {",
+    "        200 => Ok(NotesReplaceSuccess::Ok(answer.success()?)),",
+    "        201 => Ok(NotesReplaceSuccess::Created(answer.success()?)),",
+    "        404 => Err(NotesReplaceError::NotFound(answer.declared()?)),",
+    "        _ => Err(answer.unexpected().into()),",
+    "    }",
+    "}",
+  ]);
+  assertEquals(
+    lines.includes(
+      "    ) -> Result<NotesReplaceSuccess, NotesReplaceError> {",
+    ),
+    true,
+  );
+  assertEquals(block(lines, "pub enum NotesTouchSuccess"), [
+    "pub enum NotesTouchSuccess {",
+    "    /// 200, with its body.",
+    "    Ok(String),",
+    "    /// 204, without a body.",
+    "    NoContent,",
+    "}",
+  ]);
+  assertEquals(block(lines, "pub async fn notes_touch(").slice(-6), [
+    "    match answer.status() {",
+    "        200 => Ok(NotesTouchSuccess::Ok(answer.success()?)),",
+    "        204 => Ok(NotesTouchSuccess::NoContent),",
+    "        _ => Err(answer.unexpected()),",
+    "    }",
+    "}",
+  ]);
+});
+
+Deno.test("rust client: an operation without declared successes is written as before", () => {
+  const retrieve = operation({
+    operationId: "notesRetrieve",
+    path: "/notes/{id}",
+    pathParams: [{ name: "id", catchAll: false }],
+    response: NOTE,
+    errors: { 404: NOT_FOUND },
+  });
+  const alone = render(retrieve);
+  const beside = render(
+    retrieve,
+    operation({
+      operationId: "notesUpdate",
+      method: "PUT",
+      path: "/notes/{id}",
+      pathParams: [{ name: "id", catchAll: false }],
+      response: NOTE,
+      successes: { 201: NOTE },
+    }),
+  );
+  // Any other success is read as the response, as it was.
+  assertEquals(block(alone, "pub async fn notes_retrieve("), [
+    "pub async fn notes_retrieve(",
+    "    &self,",
+    "    id: &str,",
+    ") -> Result<NotesRetrieveResponse, NotesRetrieveError> {",
+    '    let path = format!("/notes/{}", runtime::segment(id)?);',
+    "    let answer = self.send(Method::GET, &path, &[], None).await?;",
+    "    match answer.status() {",
+    "        404 => Err(NotesRetrieveError::NotFound(answer.declared()?)),",
+    "        _ => Ok(answer.success()?),",
+    "    }",
+    "}",
+  ]);
+  assertEquals(
+    block(beside, "pub async fn notes_retrieve("),
+    block(alone, "pub async fn notes_retrieve("),
+  );
+  // A module without them names no success type and says nothing of one.
+  assertEquals(alone.filter((line) => line.includes("Success")), []);
+  assertEquals(
+    alone.filter((line) =>
+      line.includes("declared success") || line.includes("success type")
+    ),
+    [],
+  );
+});
+
 Deno.test("rust client: a declared error is a variant of the operation's error type", () => {
   const lines = render(operation({
     operationId: "notesRetrieve",

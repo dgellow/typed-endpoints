@@ -554,6 +554,48 @@ if (result.ok) {
 - A protocol step can have the same outcomes as its response: see "Steps that
   branch on an HTTP status"
 
+#### Declared successes
+
+An endpoint can answer with more than one success: an upsert is a 200 when it
+replaces and a 201 when it creates. `response` is the success a returned value
+is answered with; another one is declared in `responses` (200 to 203) and
+answered with `ok(status, body)`:
+
+```typescript
+import { endpoint, ok } from "@dgellow/typed-endpoints/fresh";
+
+PUT: endpoint({
+  params: z.object({ id: z.string() }),
+  body: NoteBody,
+  response: Note, // 200
+  responses: { 201: Note, 404: NotFound },
+  handler: (_ctx, { params, body }) => {
+    const created = !notes.has(params.id);
+    const note = save(params.id, body);
+    return created ? ok(201, note) : note;
+  },
+}),
+```
+
+`ok()` is `fail()` for a success: the status has to be one the endpoint
+declares, the body has to fit its schema, and the body is parsed with that
+schema before it is sent. `createApiHandlers()` refuses a declared success that
+is the status of `response`, and a 204 in `responses`, which has no body.
+
+The client tells the successes apart in `result()`, by status, as it does the
+errors; a plain call resolves with the body of either:
+
+```typescript
+const result = await client.notes.update.result("a", body);
+if (result.ok && result.status === 201) result.data; // the body declared for 201
+```
+
+The contract carries them (`successes`), and so do the generated servers and
+clients: FastAPI's handler returns `Ok(201, note)` and its client's `_result`
+gives one; axum's handler returns a success enum with a variant per status
+(`NotesUpdateSuccess::Created(note)`), and so does its client. A protocol step
+made with `outcome: true` has a variant per declared success.
+
 ### Pagination
 
 Define paginated endpoints with automatic query/response schema generation:
