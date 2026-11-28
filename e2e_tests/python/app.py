@@ -99,7 +99,10 @@ class Notes:
     async def echo_retrieve(
         self, params: api.EchoRetrieveParams
     ) -> api.EchoRetrieveResult:
-        """Give back the path, whole and in segments; what it has, as headers."""
+        """Give back the path, whole and in segments; what it has, as headers.
+
+        For a path that starts with as/, the rest is the media type of the body.
+        """
         if params.path == "fail":
             message = "the backend is down"
             raise BackendError(message)
@@ -111,6 +114,8 @@ class Notes:
         )
         if segments[0] == "say":
             headers.x_said = "/".join(segments[1:])
+        if segments[0] == "as":
+            headers.content_type = "/".join(segments[1:])
         return api.Reply(
             api.EchoRetrieveResponse(path=params.path, segments=segments), headers
         )

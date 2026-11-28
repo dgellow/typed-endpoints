@@ -996,6 +996,67 @@ Deno.test("headers: a header schema is an object of lower-case names", () => {
   );
 });
 
+Deno.test("headers: a content-type given replaces application/json and is JSON", async () => {
+  const Headers = z.object({ "content-type": z.string() });
+  const { GET, POST } = createApiHandlers({
+    GET: endpoint({
+      query: z.object({ type: z.string() }),
+      response: User,
+      responseHeaders: Headers,
+      handler: (_request, { query }) =>
+        withHeaders(ada, { "content-type": query.type }),
+    }),
+    POST: endpoint({
+      response: User,
+      responses: { 409: { schema: NotFound, headers: Headers } },
+      handler: () =>
+        fail(409, { error: "not_found", id: "1" }, {
+          "content-type": "application/problem+json",
+        }),
+    }),
+  });
+  // One header, the one given: not two joined.
+  const vendor = await GET(
+    new Request("http://x/u?type=application/vnd.user%2Bjson"),
+  );
+  assertEquals(vendor.headers.get("content-type"), "application/vnd.user+json");
+  assertEquals((await vendor.json()).id, ada.id);
+  const problem = await POST(new Request("http://x/u", { method: "POST" }));
+  assertEquals([problem.status, problem.headers.get("content-type")], [
+    409,
+    "application/problem+json",
+  ]);
+
+  // The body is JSON whatever the header says.
+  const { result, errors } = await captureErrors(() =>
+    GET(new Request("http://x/u?type=text/html"))
+  );
+  assertEquals([result.status, result.headers.get("content-type")], [
+    500,
+    "application/json",
+  ]);
+  assertEquals(errors.length, 1);
+});
+
+Deno.test("headers: a content-type is refused for an answer without a body", () => {
+  let refused: string | undefined;
+  try {
+    createApiHandlers({
+      POST: endpoint({
+        status: 202,
+        responseHeaders: z.object({ "content-type": z.string() }),
+        handler: () => withHeaders(undefined, { "content-type": "a/b" }),
+      }),
+    });
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  assertEquals(
+    refused,
+    "POST: `responseHeaders` names content-type, and the answer has no body to describe",
+  );
+});
+
 Deno.test("headers: a required header is required, and an undeclared one refused, at compile time", () => {
   const never = false as boolean;
   if (never) {

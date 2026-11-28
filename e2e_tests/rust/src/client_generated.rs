@@ -53,6 +53,8 @@ pub struct EchoRetrieveHeaders200 {
     pub x_nested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// The query of `GET /api/edges`.

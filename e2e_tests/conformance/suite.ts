@@ -316,6 +316,42 @@ export function conformance(
     }]);
   });
 
+  test("a content-type a handler gives names the JSON its body is", async () => {
+    const api = client();
+    // Without one, the body is application/json.
+    const plain = await send("GET", "/api/echo/a");
+    assertEquals(plain.headers.get("content-type"), "application/json");
+    await plain.body?.cancel();
+    // One given replaces it: one header, not two joined.
+    const problem = await send("GET", "/api/echo/as/application/problem+json");
+    assertEquals(
+      problem.headers.get("content-type"),
+      "application/problem+json",
+    );
+    assertEquals((await problem.json()).segments, [
+      "as",
+      "application",
+      "problem+json",
+    ]);
+    // The client reads a +json body as JSON (RFC 6839, 3.1).
+    const vendor = await api.echo.retrieve.result(
+      "as/application/vnd.echo+json; charset=utf-8",
+    );
+    if (!vendor.ok) throw new Error("the echo failed");
+    assertEquals(
+      vendor.headers["content-type"],
+      "application/vnd.echo+json; charset=utf-8",
+    );
+    assertEquals(vendor.data.segments.length, 3);
+    // The body is JSON whatever the header says: another media type is a
+    // 500, and the reason is logged.
+    const text = await send("GET", "/api/echo/as/text/plain");
+    assertEquals([text.status, await text.json()], [500, {
+      error: "Internal Server Error",
+    }]);
+    assertEquals(text.headers.get("content-type"), "application/json");
+  });
+
   test("a note has an ETag that changes when the note does", async () => {
     const api = client();
     const id = `tagged-${label}`;

@@ -180,6 +180,12 @@ class EchoRetrieveHeaders(_Json):
         validation_alias="x-said",
         serialization_alias="x-said",
     )
+    content_type: str | None = Field(
+        default=None,
+        exclude_if=_is_none,
+        validation_alias="content-type",
+        serialization_alias="content-type",
+    )
 
 
 class EdgesListQuery(_Model):
@@ -1027,6 +1033,7 @@ def _add_echo_retrieve(router: APIRouter, handlers: Handlers) -> None:
                     "x-share": {"schema": {"type": "number"}, "required": True},
                     "x-nested": {"schema": {"type": "boolean"}, "required": True},
                     "x-said": {"schema": {"type": "string"}},
+                    "content-type": {"schema": {"type": "string"}},
                 },
             },
             400: {"model": InvalidRequest},
@@ -2056,8 +2063,9 @@ def _headers(
 
     Headers the operation does not declare for the status, and headers their
     model rejects, are logged, and there are none to send: the answer is a
-    500. So are a value that is not a string, a number or a boolean, and
-    text a header cannot carry (see _header_text).
+    500. So are a value that is not a string, a number or a boolean, text a
+    header cannot carry (see _header_text), and a content-type that is not
+    JSON. A content-type given replaces application/json.
     """
     if declared is None:
         if given is None:
@@ -2089,8 +2097,24 @@ def _headers(
             )
             return None
         written[name] = text
+    content_type = written.get("content-type")
+    if content_type is not None and not _JSON_MEDIA_TYPE.fullmatch(content_type):
+        logger.error(
+            "%s: the %s answer has a JSON body, and its content-type is %s",
+            where,
+            status,
+            content_type,
+        )
+        return None
     return written
 
+
+# A JSON media type: application/json, or a subtype with the +json suffix
+# (RFC 6839, 3.1), parameters after it. A body is JSON, so a content-type a
+# handler gives says which JSON.
+_JSON_MEDIA_TYPE = re.compile(
+    r"application/(?:[!#$%&'*+.^_`|~0-9a-z-]*\+)?json[\t ]*(?:;.*)?", re.IGNORECASE
+)
 
 # What a header value carries as text: visible ASCII, with tab and space
 # between, or nothing. RFC 9110 (5.5): a field value has no leading or
