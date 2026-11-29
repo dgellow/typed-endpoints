@@ -43,6 +43,11 @@ cargo test --locked --quiet
 # The calls a protocol forbids, as the hand-written session has them: each
 # fails to build, with the error it names.
 deno run --allow-read=. --allow-write=examples --allow-run=cargo forbidden_calls.ts src/oauth_session.rs
+# The adversarial corpus (e2e_tests/corpus/cases.ts): small APIs that each
+# break one assumption, each module through rustfmt and clippy as an
+# example of this crate. A case that fails today has to fail the way it
+# records, with its ticket.
+(cd "$root" && deno run --allow-read --allow-write="$project/examples" --allow-run=cargo,rustfmt e2e_tests/rust/corpus.ts "$project")
 cargo build --locked --quiet
 
 log="$(mktemp)"

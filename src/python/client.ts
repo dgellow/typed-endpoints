@@ -742,6 +742,7 @@ export function renderPythonClient(
   ];
 
   const source = body.join("\n");
+  const withSafeInt = models.usesSafeInt ? `${SAFE_INT}\n${source}` : source;
   return [
     ...docstring(
       0,
@@ -765,9 +766,11 @@ export function renderPythonClient(
       ].join("\n"),
     ),
     "",
-    ...imports(source, IMPORTS),
+    // What the module names, `SafeInt` included: an API whose only
+    // integers are in it imports `Annotated` for it alone.
+    ...imports(withSafeInt, IMPORTS),
     "",
-    ...offered(models.usesSafeInt ? `${SAFE_INT}\n${source}` : source),
+    ...offered(withSafeInt),
     // Two empty lines before a class.
     ...(models.usesSafeInt ? [SAFE_INT, "", ""] : [""]),
     source,

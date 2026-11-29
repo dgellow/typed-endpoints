@@ -826,3 +826,47 @@ Deno.test("rust axum: an API whose contract has more lines than a call takes arg
   assertEquals(lines.includes("mod contract {"), true);
   assertEquals(lines.length > 400_000, true);
 });
+
+Deno.test("rust axum: with State alone from axum::extract, the rejection of a body is named by its path", () => {
+  // `use axum::extract::State;` beside `use axum::extract::rejection::…;`
+  // is ordered one way by rustfmt's 2021 style edition and the other way
+  // by 2024's; no order or nesting passes both.
+  const create = operation({
+    operationId: "notesCreate",
+    method: "POST",
+    body: NOTE,
+    response: NOTE,
+  });
+  const alone = render(create);
+  assertEquals(alone.filter((line) => line.startsWith("use axum::extract")), [
+    "use axum::extract::State;",
+  ]);
+  assertEquals(
+    alone.includes(
+      "    bytes: Result<Bytes, axum::extract::rejection::BytesRejection>,",
+    ),
+    true,
+  );
+  // With a path parameter, `State` is in braces with `Path`, and the
+  // rejections are imported.
+  const beside = render(
+    create,
+    operation({
+      operationId: "notesRetrieve",
+      path: "/notes/{id}",
+      pathParams: [{ name: "id", catchAll: false }],
+      response: NOTE,
+    }),
+  );
+  assertEquals(
+    beside.filter((line) => line.startsWith("use axum::extract")),
+    [
+      "use axum::extract::rejection::{BytesRejection, PathRejection};",
+      "use axum::extract::{Path, State};",
+    ],
+  );
+  assertEquals(
+    beside.includes("    bytes: Result<Bytes, BytesRejection>,"),
+    true,
+  );
+});

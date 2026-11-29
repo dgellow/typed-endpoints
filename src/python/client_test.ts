@@ -167,3 +167,12 @@ Deno.test("python client module: the pagination of a list is a value of its styl
   }
   assertEquals(refused, 'unknown pagination style "keyset"');
 });
+
+Deno.test("python client module: a SafeInt alone imports Annotated, which it is written with", () => {
+  const source = renderPythonClient(PARTIAL_APIS.safe_int_only);
+  assertEquals(source.includes("SafeInt = Annotated[int, Field("), true);
+  assertEquals(
+    /^from typing import .*\bAnnotated\b/m.test(source),
+    true,
+  );
+});

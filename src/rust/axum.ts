@@ -549,7 +549,8 @@ export function renderAxum(
   // were enough): appended one line at a time.
   append(lines, router(rendered, data.hasPatterns));
   lines.push("");
-  for (const item of rendered) lines.push(...route(item), "");
+  const rejection = bytesRejection(rendered);
+  for (const item of rendered) lines.push(...route(item, rejection), "");
   if (unnamed) {
     lines.push(
       "/// A status that has no name.",
@@ -596,7 +597,9 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
     "",
     ...(any((item) => !!item.body) ? ["use axum::body::Bytes;"] : []),
     ...group("axum::extract::rejection", [
-      ...(any((item) => !!item.body) ? ["BytesRejection"] : []),
+      ...(any((item) => !!item.body) && !stateAlone(rendered)
+        ? ["BytesRejection"]
+        : []),
       ...(any((item) => !!item.params) ? ["PathRejection"] : []),
     ]),
     ...group("axum::extract", [
@@ -619,6 +622,26 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
     "use serde::{Deserialize, Serialize};",
     ...(models.usesValue ? ["use serde_json::Value;"] : []),
   ];
+}
+
+/**
+ * Whether `State` is all the module takes from `axum::extract`. Then
+ * `use axum::extract::State;` and `use axum::extract::rejection::…;` are
+ * two lines that rustfmt orders one way under the 2021 style edition
+ * (ignoring case) and the other way under 2024 (by code point), and no
+ * order or nesting of them passes both: `BytesRejection` is written by
+ * its path instead (`bytesRejection()`). `PathRejection` comes with
+ * `Path`, which is in braces with `State`.
+ */
+function stateAlone(rendered: readonly Rendered[]): boolean {
+  return !rendered.some((item) => !!item.params || !!item.query);
+}
+
+/** The type of the rejection of a body, as the module can name it. */
+function bytesRejection(rendered: readonly Rendered[]): string {
+  return stateAlone(rendered)
+    ? "axum::extract::rejection::BytesRejection"
+    : "BytesRejection";
 }
 
 /** Whether an answer of an operation declares headers. */
@@ -1019,7 +1042,7 @@ function handlerSignature(item: Rendered): string[] {
   ];
 }
 
-function route(item: Rendered): string[] {
+function route(item: Rendered, rejection: string): string[] {
   const extractors = ["State(handlers): State<Arc<H>>"];
   // What axum itself can refuse is taken as a `Result`, and answered in
   // the shape of every other refusal.
@@ -1034,7 +1057,9 @@ function route(item: Rendered): string[] {
   if (item.body || item.stream || item.requestHeaders) {
     extractors.push("headers: HeaderMap");
   }
-  if (item.body) extractors.push("bytes: Result<Bytes, BytesRejection>");
+  if (item.body) {
+    extractors.push(`bytes: Result<Bytes, ${rejection}>`);
+  }
 
   const read = (name: string, expression: string) => [
     `    let ${name} = ${expression}?;`,

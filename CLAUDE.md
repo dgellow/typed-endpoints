@@ -32,8 +32,9 @@ permissions):
   `ruff format --check` and `ruff check` with every rule selected, then pyright
   in strict mode, over the generated modules, the hand-written handlers and the
   tests, and over the modules generated for APIs that use only a part of the
-  generators; then the conformance tests against the generated FastAPI
-  application. Python is always run through `uv`
+  generators; the adversarial corpus (`e2e_tests/python/corpus.ts`); then the
+  conformance tests against the generated FastAPI application. Python is always
+  run through `uv`
 - `./scripts/bench-codegen` — time code generation on routes shaped like a real
   API (`scripts/bench_routes.ts`; 120 and 400 resources by default, about 1,000
   and 3,500 operations): extraction, then each target rendered from one
@@ -42,12 +43,14 @@ permissions):
 - `./scripts/test-rust` — run `e2e_tests/rust` (needs `cargo` and `rustup`):
   `cargo fmt --check` (the generated module under the 2021 and 2024 style
   editions) and `cargo clippy -- -D warnings -W clippy::pedantic` over the
-  generated modules and the hand-written handlers, `cargo test` (unit tests, and
-  the samples in the generated modules' documentation), then the conformance
-  tests against the generated axum server and the generated client's tests
-  against that server and the TypeScript handlers. The toolchain is the one
-  `e2e_tests/rust/rust-toolchain.toml` pins: pedantic lints are added with every
-  Rust release, so a newer clippy is a change of its own
+  generated modules and the hand-written handlers, the adversarial corpus
+  (`e2e_tests/rust/corpus.ts`, each module an example of the crate),
+  `cargo test` (unit tests, and the samples in the generated modules'
+  documentation), then the conformance tests against the generated axum server
+  and the generated client's tests against that server and the TypeScript
+  handlers. The toolchain is the one `e2e_tests/rust/rust-toolchain.toml` pins:
+  pedantic lints are added with every Rust release, so a newer clippy is a
+  change of its own
 
 ## Environment
 
@@ -128,6 +131,7 @@ e2e_tests/          # End-to-end tests (protocol flows, Fresh server, CLI, Vite)
 e2e_tests/bun/      # Tests run by Bun (`bun:test`); excluded from Deno's tools
 e2e_tests/framework-types/ # Compile-only check against the frameworks' types
 e2e_tests/conformance/ # The suite every server passes (suite.ts), the recorded refusals
+e2e_tests/corpus/   # Adversarial corpus: small APIs that each break one assumption of a generator (cases.ts)
 e2e_tests/python/   # uv project: generated FastAPI module and client, handlers
 e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-written protocol session (src/oauth_session.rs)
 ```

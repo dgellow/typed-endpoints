@@ -501,3 +501,31 @@ Deno.test("rust client: an operation without declared headers is written as befo
     [],
   );
 });
+
+Deno.test("rust client: a request is sent on one line while rustfmt keeps the chain on one", () => {
+  // rustfmt's chain_width is 60: the pinned rustfmt keeps a chain of 59
+  // characters on its line and breaks one of 60.
+  const put = (path: string) =>
+    operation({
+      operationId: "betaUpdate",
+      method: "PUT",
+      path,
+      body: NOTE,
+      response: NOTE,
+    });
+  const chain = (path: string) =>
+    `self.send(Method::PUT, "${path}", &[], &[], Some(body)).await?`;
+  assertEquals(chain("/bet").length, 59);
+  assertEquals(
+    render(put("/bet")).includes(`        let answer = ${chain("/bet")};`),
+    true,
+  );
+  assertEquals(chain("/beta").length, 60);
+  const lines = render(put("/beta"));
+  const at = lines.indexOf("        let answer = self");
+  assertEquals(lines.slice(at, at + 3), [
+    "        let answer = self",
+    '            .send(Method::PUT, "/beta", &[], &[], Some(body))',
+    "            .await?;",
+  ]);
+});
