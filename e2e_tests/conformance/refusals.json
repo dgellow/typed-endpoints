@@ -126,10 +126,28 @@
     }
   },
   {
-    "request": "POST /api/notes a=b",
+    "request": "POST /api/notes a=b (application/x-www-form-urlencoded)",
     "status": 415,
     "body": {
       "error": "Unsupported content type \"application/x-www-form-urlencoded\": the body has to be JSON",
+      "in": "content-type",
+      "issues": []
+    }
+  },
+  {
+    "request": "POST /api/notes {\"title\":\"t\",\"tags\":[]} (text/plain)",
+    "status": 415,
+    "body": {
+      "error": "Unsupported content type \"text/plain\": the body has to be JSON",
+      "in": "content-type",
+      "issues": []
+    }
+  },
+  {
+    "request": "POST /api/notes {\"title\":\"t\",\"tags\":[]} (no content type)",
+    "status": 415,
+    "body": {
+      "error": "No content type: the body has to be JSON",
       "in": "content-type",
       "issues": []
     }

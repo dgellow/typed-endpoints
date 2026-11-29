@@ -398,6 +398,7 @@ Deno.test("validateRequest reads a missing body as undefined when it can read th
   const request = (text: string) => ({
     json: () => Promise.reject(new Error("text is read, not json")),
     text: () => Promise.resolve(text),
+    contentType: "application/json",
     url: "http://example.com",
   });
 
@@ -446,29 +447,50 @@ Deno.test("validateRequest tells a body that is not JSON from JSON that is malfo
     return result.success ? "ok" : `${result.type}: ${result.error}`;
   };
 
-  // Not JSON, and the content type says so.
+  // A body is read as JSON only when its content type says it is JSON.
+  assertEquals(await outcome('{"id":"1"}', "application/json"), "ok");
   assertEquals(
-    await outcome("id=1", "application/x-www-form-urlencoded"),
-    'content-type: Unsupported content type "application/x-www-form-urlencoded": the body has to be JSON',
+    await outcome('{"id":"1"}', "Application/JSON; charset=utf-8"),
+    "ok",
   );
-  // Malformed JSON that claims to be JSON, or claims nothing.
+  assertEquals(
+    await outcome('{"id":"1"}', "application/merge-patch+json"),
+    "ok",
+  );
+  // JSON under another type is refused, also under the types a page on
+  // another origin can send without a preflight.
+  for (
+    const type of [
+      "text/plain;charset=UTF-8",
+      "application/x-www-form-urlencoded",
+      "multipart/form-data; boundary=x",
+      "image/png",
+      "application/jsonx",
+    ]
+  ) {
+    assertEquals(
+      await outcome('{"id":"1"}', type),
+      `content-type: Unsupported content type "${type}": the body has to be JSON`,
+    );
+  }
+  // No content type is application/octet-stream (RFC 9110, 8.3), not a
+  // guess; an empty one is none.
+  assertEquals(
+    await outcome('{"id":"1"}', null),
+    "content-type: No content type: the body has to be JSON",
+  );
+  assertEquals(
+    await outcome('{"id":"1"}', ""),
+    "content-type: No content type: the body has to be JSON",
+  );
+  // Malformed JSON under a JSON type.
   assertEquals(
     await outcome("{id:", "application/json; charset=utf-8"),
     "json: Invalid JSON body",
   );
-  assertEquals(await outcome("{id:", null), "json: Invalid JSON body");
-  // What `fetch()` sends for a string body when no header is set.
+  // An empty body is no body, whatever the type: a missing value.
   assertEquals(
-    await outcome("{id:", "text/plain;charset=UTF-8"),
-    "json: Invalid JSON body",
+    await outcome("  ", "text/plain"),
+    "body: Validation error: Invalid input: expected object, received undefined",
   );
-  assertEquals(
-    await outcome("{id:", "application/merge-patch+json"),
-    "json: Invalid JSON body",
-  );
-
-  // JSON under another content type is read: `fetch()` sends a string
-  // body as text/plain unless told otherwise.
-  assertEquals(await outcome('{"id":"1"}', "text/plain;charset=UTF-8"), "ok");
-  assertEquals(await outcome('{"id":"1"}', "application/json"), "ok");
 });

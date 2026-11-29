@@ -259,7 +259,7 @@ application (`./scripts/test-python`) and the generated axum server
 difference is declared where the suite is called (`Difference`); a declared
 difference is asserted, not skipped; one that no server declares any more is
 removed with its branch. `refusals.json` records what the TypeScript handlers
-answer to 27 requests they refuse, and every server answers the same, word for
+answer to 29 requests they refuse, and every server answers the same, word for
 word.
 
 The Python generator writes one module: Pydantic models, a `Handlers` protocol,

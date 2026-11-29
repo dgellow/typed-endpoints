@@ -1251,38 +1251,31 @@ mod runtime {
         })
     }
 
-    /// Whether a body with this Content-Type is taken to be meant as JSON.
-    /// No value and text/plain count: a client that sets no header sends a
-    /// text body as text/plain.
-    fn meant_as_json(content_type: Option<&str>) -> bool {
-        let Some(content_type) = content_type else {
-            return true;
-        };
-        let media = content_type.split(';').next().unwrap_or("").trim();
-        let media = media.to_ascii_lowercase();
-        media.is_empty()
-            || media == "application/json"
-            || media.ends_with("+json")
-            || media == "text/plain"
-    }
-
-    /// The answer to a body that is not JSON.
-    fn not_json(headers: &HeaderMap) -> Response {
+    /// The refusal of a body whose Content-Type does not say it is JSON;
+    /// none for a JSON media type: application/json, or a +json subtype.
+    /// Without a Content-Type a body is application/octet-stream (RFC 9110,
+    /// 8.3), not guessed at.
+    fn unsupported_media_type(headers: &HeaderMap) -> Option<Response> {
         let content_type = headers
             .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok());
-        if meant_as_json(content_type) {
-            let body =
-                serde_json::json!({ "error": "Invalid JSON body", "in": "json", "issues": [] });
-            return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
-        }
-        let content_type = content_type.unwrap_or_default();
-        let body = serde_json::json!({
-            "error": format!("Unsupported content type \"{content_type}\": the body has to be JSON"),
-            "in": "content-type",
-            "issues": [],
-        });
-        (StatusCode::UNSUPPORTED_MEDIA_TYPE, axum::Json(body)).into_response()
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .filter(|content_type| !content_type.is_empty());
+        let error = match content_type {
+            Some(content_type) if is_json_media_type(&content_type) => return None,
+            Some(content_type) => {
+                format!("Unsupported content type \"{content_type}\": the body has to be JSON")
+            }
+            None => "No content type: the body has to be JSON".to_owned(),
+        };
+        let body = serde_json::json!({ "error": error, "in": "content-type", "issues": [] });
+        Some((StatusCode::UNSUPPORTED_MEDIA_TYPE, axum::Json(body)).into_response())
+    }
+
+    /// The answer to a body that a JSON media type announces and that is
+    /// not JSON.
+    fn not_json() -> Response {
+        let body = serde_json::json!({ "error": "Invalid JSON body", "in": "json", "issues": [] });
+        (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
     }
 
     /// One operation of the contract: what it takes and what it answers.
@@ -1364,10 +1357,14 @@ mod runtime {
             // As JavaScript reads a body: a byte that is not UTF-8 is U+FFFD.
             let text = String::from_utf8_lossy(&bytes);
             let value = if text.trim().is_empty() {
-                // No body: checked as a missing value.
+                // No body, whatever its content type says: checked as a
+                // missing value.
                 None
             } else {
-                let value = serde_json::from_str(&text).map_err(|_| not_json(headers))?;
+                if let Some(refusal) = unsupported_media_type(headers) {
+                    return Err(refusal.into());
+                }
+                let value = serde_json::from_str(&text).map_err(|_| not_json())?;
                 Some(value)
             };
             typed(Part::Body, self.body.unwrap_or(&Schema::ANY), value)
