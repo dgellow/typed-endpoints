@@ -497,3 +497,85 @@ Deno.test("generateOpenApiSpec describes a schema that refers to itself with com
     in: "query",
   }]);
 });
+
+Deno.test("generateOpenApiSpec describes an event stream by its events", async () => {
+  const routesDir = new URL("./fixtures/events/routes/api", import.meta.url)
+    .pathname;
+  // The schema of an event (OpenAPI 3.2, 4.14.4): its name, and its data
+  // as the JSON text the handlers write.
+  const tick = {
+    type: "object",
+    required: ["event", "data"],
+    properties: {
+      event: { const: "tick" },
+      data: {
+        type: "string",
+        contentMediaType: "application/json",
+        contentSchema: {
+          type: "object",
+          properties: {
+            n: {
+              type: "integer",
+              minimum: -9007199254740991,
+              maximum: 9007199254740991,
+            },
+          },
+          required: ["n"],
+          additionalProperties: false,
+        },
+      },
+      id: { type: "string" },
+      retry: { type: "integer", minimum: 0 },
+    },
+  };
+
+  // 3.1: the stream as the array of its events.
+  const v31 = await generateOpenApiSpec({ routesDir, strict: true });
+  assertEquals(v31.openapi, "3.1.0");
+  // deno-lint-ignore no-explicit-any
+  const paths31 = v31.paths as any;
+  assertEquals(paths31["/api/ticks"].get.responses, {
+    200: {
+      description: "A stream of events",
+      content: {
+        "text/event-stream": { schema: { type: "array", items: tick } },
+      },
+    },
+  });
+
+  // 3.2: the schema of each event, as it is read.
+  const v32 = await generateOpenApiSpec({
+    routesDir,
+    strict: true,
+    openapi: "3.2.0",
+  });
+  assertEquals(v32.openapi, "3.2.0");
+  // deno-lint-ignore no-explicit-any
+  const paths32 = v32.paths as any;
+  assertEquals(
+    paths32["/api/ticks"].get.responses["200"].content["text/event-stream"],
+    { itemSchema: tick },
+  );
+
+  // Several events: one of them, by name. The data of a schema that refers
+  // to itself has an `$id`, so that `#` is that schema, not the spec.
+  const feed = paths32["/api/feed"].get;
+  assertEquals(feed.operationId, "feedSubscribe");
+  const { oneOf } = feed.responses["200"].content["text/event-stream"]
+    .itemSchema;
+  assertEquals(
+    oneOf.map((variant: { properties: { event: unknown } }) =>
+      variant.properties.event
+    ),
+    [{ const: "post" }, { const: "thread" }],
+  );
+  const thread = oneOf[1].properties.data.contentSchema;
+  assertEquals(
+    thread.$id,
+    "urn:typed-endpoints:event-data:GET:%2Fapi%2Ffeed:thread",
+  );
+  assertEquals(thread.properties.replies.items, { $ref: "#" });
+  assertEquals("$id" in oneOf[0].properties.data.contentSchema, false);
+  // A query is validated: its 400 is described, as for any operation.
+  assertEquals(Object.keys(feed.responses), ["200", "400"]);
+});
