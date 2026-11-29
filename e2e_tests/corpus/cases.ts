@@ -12,6 +12,10 @@
  * - Deno (`e2e_tests/corpus_test.ts`): what a generator throws, and that
  *   the types do not depend on the order of the operations.
  *
+ * The answer cases (`ANSWER_CASES`) are requests to one operation: the
+ * generated FastAPI application and axum server have to answer each as
+ * the TypeScript handlers do, status and body.
+ *
  * A case that fails today says so (`known`), with the ticket that fixes it
  * and exactly how it fails: the generator's message, or the codes of the
  * errors the tools report. A known failure is asserted, not skipped: once
@@ -409,3 +413,96 @@ export const CASES: readonly Case[] = [
     })),
   },
 ];
+
+/** How a server answers some requests of a case differently today. */
+export interface KnownAnswers {
+  /** The ticket that fixes it. */
+  readonly issue: string;
+  /** The requests it answers differently, by index; no other. */
+  readonly differ: readonly number[];
+}
+
+/**
+ * A body schema and requests to `POST /check`: every server has to answer
+ * each as the TypeScript handlers answer it (`answers.ts`), status and
+ * body, word for word. Every member is optional, so that a request breaks
+ * the one check it is about.
+ */
+export interface AnswerCase {
+  readonly name: string;
+  readonly why: string;
+  readonly body: z.ZodObject;
+  readonly requests: readonly unknown[];
+  readonly known?:
+    | Partial<Readonly<Record<"fastapi" | "axum", KnownAnswers>>>
+    | undefined;
+}
+
+export const ANSWER_CASES: readonly AnswerCase[] = [
+  {
+    name: "checks_json_schema_loses",
+    why:
+      "what JSON Schema does not carry: which check it was, their order, regex flags, formats without a pattern",
+    body: z.object({
+      prefix: z.string().startsWith("/api/").optional(),
+      code: z.string().length(2).optional(),
+      name: z.string().max(2).min(5).optional(),
+      ratio: z.number().min(0.00001).optional(),
+      at: z.iso.time().optional(),
+      site: z.url().optional(),
+      word: z.string().regex(/^abc$/i).optional(),
+    }),
+    requests: [
+      /* 0 */ { prefix: "/api/x" },
+      /* 1 */ { prefix: "x" },
+      /* 2 */ { code: "ab" },
+      /* 3 */ { code: "abc" },
+      /* 4 */ { name: "abc" },
+      /* 5 */ { ratio: 1 },
+      /* 6 */ { ratio: 0 },
+      /* 7 */ { at: "12:30" },
+      /* 8 */ { at: "25h" },
+      /* 9 */ { site: "https://example.com/a" },
+      /* 10 */ { site: "not a url" },
+      /* 11 */ { word: "abc" },
+      /* 12 */ { word: "ABC" },
+      /* 13 */ { word: "abd" },
+    ],
+    // 1, 3: the check words its issue as JSON Schema's, not Zod's; 4: the
+    // two checks in another order; 6: 0.00001 as Python writes it; 8: the
+    // pattern of a format, not its name; 10: a format without a pattern
+    // is not checked; 12, 13: the `i` flag is lost.
+    known: {
+      fastapi: { issue: "SAM-1010", differ: [1, 3, 4, 6, 8, 10, 12, 13] },
+      axum: { issue: "SAM-1010", differ: [1, 3, 4, 8, 10, 12, 13] },
+    },
+  },
+  {
+    name: "strings_with_two_patterns",
+    why:
+      "a string with more than one pattern is an `allOf`, which the generators read as any value",
+    body: z.object({
+      twice: z.string().regex(/a/).regex(/b/).optional(),
+      ends: z.string().startsWith("a").endsWith("b").optional(),
+    }),
+    requests: [
+      /* 0 */ { twice: "ab" },
+      /* 1 */ { twice: "a" },
+      /* 2 */ { twice: 5 },
+      /* 3 */ { ends: "axb" },
+      /* 4 */ { ends: "x" },
+      /* 5 */ { ends: 5 },
+    ],
+    // 2, 5: the type is any value, so a number is accepted; 4: both
+    // patterns are checked, and worded as patterns (SAM-1010).
+    known: {
+      fastapi: { issue: "SAM-1009", differ: [2, 4, 5] },
+      axum: { issue: "SAM-1009", differ: [2, 4, 5] },
+    },
+  },
+];
+
+/** The contract of an answer case: `POST /check` with its body. */
+export function answerContract(item: AnswerCase): Contract {
+  return api(operation("check", "/check", { body: input(item.body) }));
+}

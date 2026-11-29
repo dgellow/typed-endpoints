@@ -57,8 +57,10 @@ uv run --frozen python -m unittest --quiet test_streams
 uv run --frozen python -m unittest --quiet test_client_offline
 
 # The adversarial corpus (e2e_tests/corpus/cases.ts): small APIs that each
-# break one assumption, through ruff, pyright and an import. A case that
-# fails today has to fail the way it records, with its ticket.
+# break one assumption, through ruff, pyright and an import; then the
+# answer cases, through FastAPI's test client, against what the TypeScript
+# handlers answer. A case that fails today has to fail the way it records,
+# with its ticket.
 (cd "$root" && deno run --allow-read --allow-write="$project" --allow-run=uv e2e_tests/python/corpus.ts "$project")
 
 # A free port, then the application on it.

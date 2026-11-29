@@ -8,8 +8,14 @@
  */
 
 import { assertEquals, assertNotEquals } from "@std/assert";
-import { CASES, MUTUAL_RECURSION, TARGETS } from "./corpus/cases.ts";
+import {
+  ANSWER_CASES,
+  CASES,
+  MUTUAL_RECURSION,
+  TARGETS,
+} from "./corpus/cases.ts";
 import { generate, judge } from "./corpus/judge.ts";
+import { judgeAnswers, typescriptAnswers } from "./corpus/answers.ts";
 import type { Target } from "./corpus/cases.ts";
 
 Deno.test("corpus: every case has a distinct file name", () => {
@@ -146,4 +152,48 @@ Deno.test("corpus: a known failure holds only as long as it fails the way it rec
     }),
     undefined,
   );
+});
+
+Deno.test("corpus: answers agree as values, and a known difference holds only where it records", () => {
+  const refused = { status: 400, body: { in: "body", issues: [] } };
+  const accepted = { status: 204, body: null };
+  // The order of an object's members is not part of the answer.
+  assertEquals(
+    judgeAnswers(undefined, [refused], [{
+      status: 400,
+      body: { issues: [], in: "body" },
+    }]),
+    undefined,
+  );
+  assertEquals(
+    judgeAnswers({ issue: "SAM-1", differ: [1] }, [refused, refused], [
+      refused,
+      accepted,
+    ]),
+    undefined,
+  );
+  // Fixed, or different elsewhere: the record has to change.
+  assertEquals(
+    judgeAnswers({ issue: "SAM-1", differ: [1] }, [refused, refused], [
+      refused,
+      refused,
+    ])?.split("\n")[0],
+    "expected (SAM-1) to differ at 1; differs at none",
+  );
+});
+
+Deno.test("corpus: the TypeScript handlers refuse a request that breaks a check, and accept the others", async () => {
+  // Each answer case pairs requests that pass with requests that break
+  // one check: a request a case means to refuse that Zod accepts would
+  // test nothing.
+  for (const item of ANSWER_CASES) {
+    const answers = await typescriptAnswers(item);
+    assertEquals(
+      answers.every((answer) => answer.status === 204 || answer.status === 400),
+      true,
+      item.name,
+    );
+    assertEquals(answers.some((answer) => answer.status === 204), true);
+    assertEquals(answers.some((answer) => answer.status === 400), true);
+  }
 });

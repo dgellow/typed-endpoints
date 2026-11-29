@@ -9,8 +9,19 @@
  * after.
  */
 
-import { CASES, type Target } from "../corpus/cases.ts";
+import {
+  ANSWER_CASES,
+  answerContract,
+  CASES,
+  type Target,
+} from "../corpus/cases.ts";
 import { generate, type Outcome, report } from "../corpus/judge.ts";
+import {
+  type Answer,
+  judgeAnswers,
+  typescriptAnswers,
+} from "../corpus/answers.ts";
+import { renderFastApi } from "../../src/python/index.ts";
 
 const [project] = Deno.args;
 if (!project) throw new Error("usage: corpus.ts <uv project>");
@@ -98,6 +109,80 @@ except Exception as error:  # noqa: BLE001
     await Deno.remove(`${project}/${module}.py`).catch(() => {});
   }
 }
+
+// What the generated application answers to the requests of each answer
+// case, through FastAPI's test client, against what the TypeScript
+// handlers answer.
+const RUNNER = `import json
+import sys
+
+from fastapi.testclient import TestClient
+
+api = __import__(sys.argv[1])
+
+
+class Handlers:
+    async def check(self, body: object) -> None:
+        return None
+
+
+client = TestClient(api.create_app(Handlers()))
+answers = []
+with open(sys.argv[2]) as requests:
+    for body in json.load(requests):
+        response = client.post("/check", json=body)
+        answers.append(
+            {
+                "status": response.status_code,
+                "body": response.json() if response.content else None,
+            }
+        )
+print(json.dumps(answers))
+`;
+const answerRows: string[] = [];
+let answersWrong = 0;
+for (const item of ANSWER_CASES) {
+  const module = `corpus_answers_${item.name}`;
+  const files = [`${module}.py`, "corpus_run.py", "corpus_requests.json"];
+  try {
+    await Deno.writeTextFile(
+      `${project}/${module}.py`,
+      renderFastApi(answerContract(item)),
+    );
+    await Deno.writeTextFile(`${project}/corpus_run.py`, RUNNER);
+    await Deno.writeTextFile(
+      `${project}/corpus_requests.json`,
+      JSON.stringify(item.requests),
+    );
+    const actual = JSON.parse(
+      await uv("python", "corpus_run.py", module, "corpus_requests.json"),
+    ) as Answer[];
+    const known = item.known?.fastapi;
+    const difference = judgeAnswers(
+      known,
+      await typescriptAnswers(item),
+      actual,
+    );
+    if (difference === undefined) {
+      answerRows.push(
+        `answers ${item.name} (fastapi): ${
+          known
+            ? `differ as known (${known.issue}) at ${known.differ.join(", ")}`
+            : "the same"
+        }`,
+      );
+    } else {
+      answersWrong++;
+      console.error(`answers ${item.name} (fastapi): ${difference}`);
+    }
+  } finally {
+    for (const file of files) {
+      await Deno.remove(`${project}/${file}`).catch(() => {});
+    }
+  }
+}
+for (const row of answerRows) console.log(row);
+if (answersWrong > 0) Deno.exit(1);
 
 report(CASES.flatMap((item) =>
   PYTHON_TARGETS.map((target) => {
