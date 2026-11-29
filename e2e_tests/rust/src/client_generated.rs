@@ -356,6 +356,33 @@ pub struct TreesCreateResponse {
     pub root: TreesCreateResponseRoot,
 }
 
+/// The request headers of `GET /api/whoami`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct WhoamiListRequestHeaders {
+    /// Matches `^Bearer \S+$`.
+    pub authorization: String,
+    /// At least 1, `1` when left out.
+    #[serde(default = "default_whoami_list_request_headers_x_attempt")]
+    pub x_attempt: u64,
+    /// A UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_trace_id: Option<String>,
+}
+
+fn default_whoami_list_request_headers_x_attempt() -> u64 {
+    1
+}
+
+/// The response of `GET /api/whoami`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WhoamiListResponse {
+    pub token: String,
+    pub attempt: i64,
+    #[serde(rename = "traceId", default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+}
+
 /// The value `"neg"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum OddCreateBodyExprNegOp {
@@ -809,10 +836,11 @@ impl Client {
         method: Method,
         path: &str,
         query: &[(String, String)],
+        headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<runtime::Answer, Error> {
         let url = format!("{}{path}", self.base_url);
-        runtime::send(&self.http, method, &url, query, body).await
+        runtime::send(&self.http, method, &url, query, headers, body).await
     }
 
     /// `GET /api/echo/{+path}`
@@ -823,7 +851,7 @@ impl Client {
     /// operation.
     pub async fn echo_retrieve(&self, path: &str) -> Result<EchoRetrieveReply, Error> {
         let path = format!("/api/echo/{}", runtime::rest(path)?);
-        let answer = self.send(Method::GET, &path, &[], None).await?;
+        let answer = self.send(Method::GET, &path, &[], &[], None).await?;
         Ok(WithHeaders {
             body: answer.success()?,
             headers: answer.headers()?,
@@ -838,7 +866,9 @@ impl Client {
     /// operation.
     pub async fn edges_list(&self, query: &EdgesListQuery) -> Result<EdgesListResponse, Error> {
         let query = runtime::pairs(query)?;
-        let answer = self.send(Method::GET, "/api/edges", &query, None).await?;
+        let answer = self
+            .send(Method::GET, "/api/edges", &query, &[], None)
+            .await?;
         answer.success()
     }
 
@@ -851,7 +881,7 @@ impl Client {
     pub async fn edges_create(&self, body: &EdgesCreateBody) -> Result<EdgesCreateResponse, Error> {
         let body = runtime::body(body)?;
         let answer = self
-            .send(Method::POST, "/api/edges", &[], Some(body))
+            .send(Method::POST, "/api/edges", &[], &[], Some(body))
             .await?;
         answer.success()
     }
@@ -864,7 +894,9 @@ impl Client {
     /// operation.
     pub async fn notes_list(&self, query: &NotesListQuery) -> Result<NotesListResponse, Error> {
         let query = runtime::pairs(query)?;
-        let answer = self.send(Method::GET, "/api/notes", &query, None).await?;
+        let answer = self
+            .send(Method::GET, "/api/notes", &query, &[], None)
+            .await?;
         answer.success()
     }
 
@@ -877,6 +909,7 @@ impl Client {
             Method::GET,
             Ok(String::from("/api/notes")),
             runtime::pairs(query),
+            Ok(Vec::new()),
             &NOTES_LIST_PAGINATION,
         )
     }
@@ -899,7 +932,7 @@ impl Client {
     ) -> Result<NotesCreateReply, NotesCreateError> {
         let body = runtime::body(body)?;
         let answer = self
-            .send(Method::POST, "/api/notes", &[], Some(body))
+            .send(Method::POST, "/api/notes", &[], &[], Some(body))
             .await?;
         match answer.status() {
             409 => Err(NotesCreateError::Conflict(answer.declared()?)),
@@ -923,7 +956,9 @@ impl Client {
     ) -> Result<NotesDeleteResponse, NotesDeleteError> {
         let path = format!("/api/notes/{}", runtime::segment(id)?);
         let body = runtime::body(body)?;
-        let answer = self.send(Method::DELETE, &path, &[], Some(body)).await?;
+        let answer = self
+            .send(Method::DELETE, &path, &[], &[], Some(body))
+            .await?;
         match answer.status() {
             404 => Err(NotesDeleteError::NotFound(answer.declared()?)),
             _ => Ok(answer.success()?),
@@ -938,7 +973,7 @@ impl Client {
     /// [`NotesRetrieveError::Other`].
     pub async fn notes_retrieve(&self, id: &str) -> Result<NotesRetrieveReply, NotesRetrieveError> {
         let path = format!("/api/notes/{}", runtime::segment(id)?);
-        let answer = self.send(Method::GET, &path, &[], None).await?;
+        let answer = self.send(Method::GET, &path, &[], &[], None).await?;
         match answer.status() {
             404 => Err(NotesRetrieveError::NotFound(answer.declared()?)),
             _ => Ok(WithHeaders {
@@ -964,7 +999,7 @@ impl Client {
     ) -> Result<NotesUpdateSuccess, Error> {
         let path = format!("/api/notes/{}", runtime::segment(id)?);
         let body = runtime::body(body)?;
-        let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;
+        let answer = self.send(Method::PUT, &path, &[], &[], Some(body)).await?;
         match answer.status() {
             200 => Ok(NotesUpdateSuccess::Ok(answer.success()?)),
             201 => Ok(NotesUpdateSuccess::Created(answer.success()?)),
@@ -980,7 +1015,7 @@ impl Client {
     /// [`NotesLikesCreateError::Other`].
     pub async fn notes_likes_create(&self, id: &str) -> Result<(), NotesLikesCreateError> {
         let path = format!("/api/notes/{}/likes", runtime::segment(id)?);
-        let answer = self.send(Method::POST, &path, &[], None).await?;
+        let answer = self.send(Method::POST, &path, &[], &[], None).await?;
         match answer.status() {
             404 => Err(NotesLikesCreateError::NotFound(answer.declared()?)),
             _ => Ok(answer.done()?),
@@ -995,7 +1030,9 @@ impl Client {
     /// operation.
     pub async fn odd_create(&self, body: &OddCreateBody) -> Result<OddCreateResponse, Error> {
         let body = runtime::body(body)?;
-        let answer = self.send(Method::POST, "/api/odd", &[], Some(body)).await?;
+        let answer = self
+            .send(Method::POST, "/api/odd", &[], &[], Some(body))
+            .await?;
         answer.success()
     }
 
@@ -1011,7 +1048,7 @@ impl Client {
     ) -> Result<ShapesCreateResponse, Error> {
         let body = runtime::body(body)?;
         let answer = self
-            .send(Method::POST, "/api/shapes", &[], Some(body))
+            .send(Method::POST, "/api/shapes", &[], &[], Some(body))
             .await?;
         answer.success()
     }
@@ -1025,7 +1062,24 @@ impl Client {
     pub async fn trees_create(&self, body: &TreesCreateBody) -> Result<TreesCreateResponse, Error> {
         let body = runtime::body(body)?;
         let answer = self
-            .send(Method::POST, "/api/trees", &[], Some(body))
+            .send(Method::POST, "/api/trees", &[], &[], Some(body))
+            .await?;
+        answer.success()
+    }
+
+    /// `GET /api/whoami`
+    ///
+    /// # Errors
+    ///
+    /// If the request cannot be sent, or the answer is not the response of the
+    /// operation.
+    pub async fn whoami_list(
+        &self,
+        headers: &WhoamiListRequestHeaders,
+    ) -> Result<WhoamiListResponse, Error> {
+        let headers = runtime::headers(headers)?;
+        let answer = self
+            .send(Method::GET, "/api/whoami", &[], &headers, None)
             .await?;
         answer.success()
     }
@@ -1042,6 +1096,8 @@ pub struct Pages<'a, P> {
     /// The method of the client, for messages.
     call: &'static str,
     method: Method,
+    /// The headers of the call, sent with every page.
+    headers: Vec<(String, String)>,
     meta: &'static runtime::Pagination,
     /// What to ask for next; nothing once the list has ended.
     next: Option<Result<runtime::Ask, Error>>,
@@ -1058,19 +1114,27 @@ impl<'a, P: DeserializeOwned> Pages<'a, P> {
         method: Method,
         path: Result<String, Error>,
         query: Result<Vec<(String, String)>, Error>,
+        headers: Result<Vec<(String, String)>, Error>,
         meta: &'static runtime::Pagination,
     ) -> Self {
         // A request that cannot be written is the error of the first call.
-        let first = path.and_then(|path| {
-            Ok(runtime::Ask {
-                url: format!("{}{path}", client.base_url),
-                query: query?,
-            })
-        });
+        let (first, headers) = match headers {
+            Ok(headers) => (
+                path.and_then(|path| {
+                    Ok(runtime::Ask {
+                        url: format!("{}{path}", client.base_url),
+                        query: query?,
+                    })
+                }),
+                headers,
+            ),
+            Err(error) => (Err(error), Vec::new()),
+        };
         Self {
             client,
             call,
             method,
+            headers,
             meta,
             next: Some(first),
             size: None,
@@ -1104,6 +1168,7 @@ impl<'a, P: DeserializeOwned> Pages<'a, P> {
             self.method.clone(),
             &ask.url,
             &ask.query,
+            &self.headers,
             None,
         )
         .await?;
@@ -1248,15 +1313,26 @@ mod runtime {
     /// A query as the pairs of a query string. A member that is not set is
     /// left out, and a list repeats its name.
     pub(super) fn pairs<Q: Serialize>(query: &Q) -> Result<Vec<(String, String)>, Error> {
+        written("query", query)
+    }
+
+    /// The headers of a request as names and values, as [pairs] writes a
+    /// query: a header that is not set is not sent.
+    pub(super) fn headers<H: Serialize>(headers: &H) -> Result<Vec<(String, String)>, Error> {
+        written("headers", headers)
+    }
+
+    /// The members of a query or of headers as names and texts.
+    fn written<T: Serialize>(part: &str, value: &T) -> Result<Vec<(String, String)>, Error> {
         let unwritable = |name: &str| {
             Error::Request(format!(
-                "the query member {name:?} is not a value or a list of values"
+                "the {part} member {name:?} is not a value or a list of values"
             ))
         };
-        let Value::Object(members) = serde_json::to_value(query)
-            .map_err(|error| Error::Request(format!("the query cannot be written: {error}")))?
+        let Value::Object(members) = serde_json::to_value(value)
+            .map_err(|error| Error::Request(format!("the {part} cannot be written: {error}")))?
         else {
-            return Err(Error::Request("the query is not an object".to_owned()));
+            return Err(Error::Request(format!("the {part} is not an object")));
         };
         let mut pairs = Vec::with_capacity(members.len());
         for (name, value) in members {
@@ -1342,17 +1418,22 @@ mod runtime {
         }
     }
 
-    /// Sends a request and reads its answer whole.
+    /// Sends a request and reads its answer whole. A header given here
+    /// is sent in place of one of the same name the HTTP client has.
     pub(super) async fn send(
         http: &reqwest::Client,
         method: Method,
         url: &str,
         query: &[(String, String)],
+        headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<Answer, Error> {
         let mut request = http.request(method, url);
         if !query.is_empty() {
             request = request.query(query);
+        }
+        for (name, value) in headers {
+            request = request.header(name, value);
         }
         if let Some(body) = body {
             request = request

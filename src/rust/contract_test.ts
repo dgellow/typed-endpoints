@@ -224,7 +224,7 @@ Deno.test("rust contract: the same schema twice is one static; operations name t
   });
   assertEquals(operation, "NOTES_RETRIEVE");
   const lines = data.render();
-  assertEquals(lines.slice(0, 14), [
+  assertEquals(lines.slice(0, 15), [
     "/// The contract as data: the operations, and the schemas the runtime",
     "/// checks their requests and responses against.",
     "#[rustfmt::skip]",
@@ -237,6 +237,7 @@ Deno.test("rust contract: the same schema twice is one static; operations name t
     "        params: None,",
     "        query: None,",
     "        body: None,",
+    "        headers: None,",
     "        response: Some(&NOTE),",
     "    };",
     "",

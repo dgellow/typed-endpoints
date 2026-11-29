@@ -471,6 +471,33 @@ pub struct TreesCreateResponse {
     pub root: TreesCreateResponseRoot,
 }
 
+/// The request headers of `GET /api/whoami`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct WhoamiListRequestHeaders {
+    /// Matches `^Bearer \S+$`.
+    pub authorization: String,
+    /// At least 1, `1` when left out.
+    #[serde(default = "default_whoami_list_request_headers_x_attempt")]
+    pub x_attempt: u64,
+    /// A UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_trace_id: Option<String>,
+}
+
+fn default_whoami_list_request_headers_x_attempt() -> u64 {
+    1
+}
+
+/// The response of `GET /api/whoami`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WhoamiListResponse {
+    pub token: String,
+    pub attempt: i64,
+    #[serde(rename = "traceId", default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+}
+
 /// The value `"neg"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum OddCreateBodyExprNegOp {
@@ -1092,6 +1119,12 @@ pub trait Handlers: Send + Sync + 'static {
         &self,
         body: TreesCreateBody,
     ) -> impl Future<Output = Result<TreesCreateResponse, InternalError>> + Send;
+
+    /// `GET /api/whoami`
+    fn whoami_list(
+        &self,
+        headers: WhoamiListRequestHeaders,
+    ) -> impl Future<Output = Result<WhoamiListResponse, InternalError>> + Send;
 }
 
 // -----------------------------------------------------------------------------
@@ -1130,6 +1163,7 @@ pub fn router_from_arc<H: Handlers>(handlers: Arc<H>) -> axum::Router {
         .route("/api/shapes", post(shapes_create::<H>))
         .route("/api/ticks", get(ticks_list::<H>))
         .route("/api/trees", post(trees_create::<H>))
+        .route("/api/whoami", get(whoami_list::<H>))
         .layer(axum::middleware::from_fn(runtime::well_formed))
         .with_state(handlers)
 }
@@ -1315,6 +1349,18 @@ async fn trees_create<H: Handlers>(
     })
 }
 
+async fn whoami_list<H: Handlers>(
+    State(handlers): State<Arc<H>>,
+    headers: HeaderMap,
+) -> Result<Response, runtime::Refused> {
+    let operation = &contract::WHOAMI_LIST;
+    let headers = operation.headers(&headers)?;
+    Ok(match handlers.whoami_list(headers).await {
+        Ok(response) => operation.respond(StatusCode::OK, &response),
+        Err(error) => operation.internal(&error),
+    })
+}
+
 /// The contract as data: the operations, and the schemas the runtime
 /// checks their requests and responses against.
 #[rustfmt::skip]
@@ -1326,6 +1372,7 @@ mod contract {
         params: Some(&ECHO_RETRIEVE_PARAMS),
         query: None,
         body: None,
+        headers: None,
         response: Some(&ECHO_RETRIEVE_RESPONSE),
     };
 
@@ -1334,6 +1381,7 @@ mod contract {
         params: None,
         query: Some(&EDGES_LIST_QUERY),
         body: None,
+        headers: None,
         response: Some(&EDGES_LIST_RESPONSE),
     };
 
@@ -1342,6 +1390,7 @@ mod contract {
         params: None,
         query: None,
         body: Some(&EDGES_CREATE_BODY),
+        headers: None,
         response: Some(&EDGES_CREATE_RESPONSE),
     };
 
@@ -1350,6 +1399,7 @@ mod contract {
         params: None,
         query: Some(&NOTES_LIST_QUERY),
         body: None,
+        headers: None,
         response: Some(&NOTES_LIST_RESPONSE),
     };
 
@@ -1358,6 +1408,7 @@ mod contract {
         params: None,
         query: None,
         body: Some(&NOTES_CREATE_BODY),
+        headers: None,
         response: Some(&NOTES_CREATE_RESPONSE),
     };
 
@@ -1366,6 +1417,7 @@ mod contract {
         params: Some(&NOTES_DELETE_PARAMS),
         query: None,
         body: Some(&NOTES_DELETE_BODY),
+        headers: None,
         response: Some(&NOTES_DELETE_RESPONSE),
     };
 
@@ -1374,6 +1426,7 @@ mod contract {
         params: Some(&NOTES_DELETE_PARAMS),
         query: None,
         body: None,
+        headers: None,
         response: Some(&NOTES_CREATE_RESPONSE),
     };
 
@@ -1382,6 +1435,7 @@ mod contract {
         params: Some(&NOTES_DELETE_PARAMS),
         query: None,
         body: Some(&NOTES_CREATE_BODY),
+        headers: None,
         response: Some(&NOTES_CREATE_RESPONSE),
     };
 
@@ -1390,6 +1444,7 @@ mod contract {
         params: Some(&NOTES_DELETE_PARAMS),
         query: None,
         body: None,
+        headers: None,
         response: None,
     };
 
@@ -1398,6 +1453,7 @@ mod contract {
         params: None,
         query: None,
         body: Some(&ODD_CREATE_BODY),
+        headers: None,
         response: Some(&ODD_CREATE_RESPONSE),
     };
 
@@ -1406,6 +1462,7 @@ mod contract {
         params: None,
         query: None,
         body: Some(&SHAPES_CREATE_BODY),
+        headers: None,
         response: Some(&SHAPES_CREATE_RESPONSE),
     };
 
@@ -1414,6 +1471,7 @@ mod contract {
         params: None,
         query: Some(&TICKS_LIST_QUERY),
         body: None,
+        headers: None,
         response: None,
     };
 
@@ -1422,7 +1480,17 @@ mod contract {
         params: None,
         query: None,
         body: Some(&TREES_CREATE_BODY),
+        headers: None,
         response: Some(&TREES_CREATE_RESPONSE),
+    };
+
+    pub(super) static WHOAMI_LIST: Operation = Operation {
+        name: "GET /api/whoami",
+        params: None,
+        query: None,
+        body: None,
+        headers: Some(&WHOAMI_LIST_REQUEST_HEADERS),
+        response: Some(&WHOAMI_LIST_RESPONSE),
     };
 
     pub(super) static ECHO_RETRIEVE_PARAMS: Schema = Schema {
@@ -2253,8 +2321,46 @@ mod contract {
         ..Schema::ANY
     };
 
+    pub(super) static WHOAMI_LIST_REQUEST_HEADERS: Schema = Schema {
+        types: &[Type::Object],
+        properties: Some(&[
+            ("authorization", Schema { types: &[Type::String], pattern: Some(&PATTERN_9), ..Schema::ANY }),
+            ("x-attempt", Schema {
+                types: &[Type::Integer],
+                minimum: Some(1.0),
+                maximum: Some(9_007_199_254_740_991.0),
+                ..Schema::ANY
+            }),
+            ("x-trace-id", Schema {
+                types: &[Type::String],
+                pattern: Some(&PATTERN_5),
+                format: Some("uuid"),
+                ..Schema::ANY
+            }),
+        ]),
+        required: &["authorization"],
+        ..Schema::ANY
+    };
+
+    pub(super) static WHOAMI_LIST_RESPONSE: Schema = Schema {
+        types: &[Type::Object],
+        properties: Some(&[
+            ("token", Schema { types: &[Type::String], ..Schema::ANY }),
+            ("attempt", Schema {
+                types: &[Type::Integer],
+                minimum: Some(-9_007_199_254_740_991.0),
+                maximum: Some(9_007_199_254_740_991.0),
+                ..Schema::ANY
+            }),
+            ("traceId", Schema { types: &[Type::String], ..Schema::ANY }),
+        ]),
+        required: &["token", "attempt"],
+        additional: Additional::Refused,
+        ..Schema::ANY
+    };
+
     /// Every pattern of the contract: compiled when the router is built.
-    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6, &PATTERN_7, &PATTERN_8];
+    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6, &PATTERN_7, &PATTERN_8, &PATTERN_9];
 
     static PATTERN_1: Pattern = Pattern::new(r"^\d+$");
 
@@ -2271,6 +2377,8 @@ mod contract {
     static PATTERN_7: Pattern = Pattern::new(r"^\/api\/notes\/.*");
 
     static PATTERN_8: Pattern = Pattern::new(r#"^"[!#-~]*"$"#);
+
+    static PATTERN_9: Pattern = Pattern::new(r"^Bearer \S+$");
 }
 
 /// Checks requests and responses against the contract. The module's API is
@@ -2495,6 +2603,7 @@ mod runtime {
         Body,
         Query,
         Params,
+        Headers,
     }
 
     impl Part {
@@ -2503,6 +2612,7 @@ mod runtime {
                 Part::Body => "body",
                 Part::Query => "query",
                 Part::Params => "params",
+                Part::Headers => "headers",
             }
         }
 
@@ -2511,12 +2621,13 @@ mod runtime {
                 Part::Body => "Validation error",
                 Part::Query => "Query validation error",
                 Part::Params => "Params validation error",
+                Part::Headers => "Header validation error",
             }
         }
 
         /// Whether the values of the part arrive as text.
         fn is_text(self) -> bool {
-            matches!(self, Part::Query | Part::Params)
+            matches!(self, Part::Query | Part::Params | Part::Headers)
         }
     }
 
@@ -2704,7 +2815,7 @@ mod runtime {
     }
 
     /// What is wrong with a value: nothing, if it fits. The last argument
-    /// says whether the value arrived as text (a query, a path).
+    /// says whether the value arrived as text (a query, a path, headers).
     fn issues_of(schema: &'static Schema, value: Option<&Value>, text: bool) -> Vec<Issue> {
         let mut checker = Checker {
             issues: Vec::new(),
@@ -2728,7 +2839,7 @@ mod runtime {
         /// Where the value being checked is. It borrows the names: a path
         /// is written out for an issue, and for nothing else.
         path: Vec<Step<'a>>,
-        /// Whether the values arrived as text (a query, a path).
+        /// Whether the values arrived as text (a query, a path, headers).
         text: bool,
     }
 
@@ -3184,10 +3295,10 @@ mod runtime {
         infinite.then_some(name)
     }
 
-    /// Query and path values arrive as text. Where the schema asks for a
-    /// number, a boolean or a list, the text is turned into one before it
-    /// is checked; text that is not one is left as it is and fails the
-    /// check.
+    /// Query, path and header values arrive as text. Where the schema asks
+    /// for a number, a boolean or a list, the text is turned into one
+    /// before it is checked; text that is not one is left as it is and
+    /// fails the check.
     fn from_text(schema: &'static Schema, value: Value) -> Value {
         let schema = schema.resolved();
         match value {
@@ -3388,6 +3499,7 @@ mod runtime {
         pub(super) params: Option<&'static Schema>,
         pub(super) query: Option<&'static Schema>,
         pub(super) body: Option<&'static Schema>,
+        pub(super) headers: Option<&'static Schema>,
         pub(super) response: Option<&'static Schema>,
     }
 
@@ -3441,6 +3553,34 @@ mod runtime {
             }
             typed(
                 Part::Query,
+                schema,
+                Some(from_text(schema, Value::Object(members))),
+            )
+        }
+
+        /// The headers of a request as the type a handler receives, by
+        /// lower-case name. A header sent several times is one, its values
+        /// joined by commas (RFC 9110, 5.3). A byte is the character of the
+        /// same number, as JavaScript reads a header: text other than ASCII
+        /// is not what a header carries, and is not guessed at.
+        pub(super) fn headers<T: DeserializeOwned>(
+            &self,
+            headers: &HeaderMap,
+        ) -> Result<T, Refused> {
+            let schema = self.headers.unwrap_or(&Schema::ANY);
+            let members = headers
+                .keys()
+                .map(|name| {
+                    let values: Vec<String> = headers
+                        .get_all(name)
+                        .iter()
+                        .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
+                        .collect();
+                    (name.as_str().to_owned(), Value::String(values.join(", ")))
+                })
+                .collect();
+            typed(
+                Part::Headers,
                 schema,
                 Some(from_text(schema, Value::Object(members))),
             )

@@ -70,7 +70,8 @@ Deno.test("fastapi module: a module without a request part has no contract and n
   assertEquals(source.includes("router = APIRouter()"), true);
 });
 
-Deno.test("fastapi module: a route reads the body, the query, then the path", () => {
+Deno.test("fastapi module: a route reads the body, the query, the path, then the headers", () => {
+  const [MINE] = PARTIAL_APIS.request_headers_only.operations;
   const source = renderFastApi(contract({
     ...CREATE,
     operationId: "notesReplace",
@@ -78,6 +79,7 @@ Deno.test("fastapi module: a route reads the body, the query, then the path", ()
     path: "/notes/{id}",
     pathParams: [{ name: "id", catchAll: false }],
     query: SEARCH.query!,
+    requestHeaders: MINE!.requestHeaders!,
   }));
   // The last one: the first is the method of `Handlers`.
   const start = source.lastIndexOf("    async def notes_replace(");
@@ -88,9 +90,12 @@ Deno.test("fastapi module: a route reads the body, the query, then the path", ()
       "        body = await _body(request, _NOTES_REPLACE_BODY)",
       "        query = _query(request, _NOTES_REPLACE_QUERY)",
       "        params = _params(request, _NOTES_REPLACE_PARAMS)",
+      "        headers = _request_headers(request, _NOTES_REPLACE_REQUEST_HEADERS)",
       "        return await _respond(",
       '            "PUT /notes/{id}",',
-      "            handlers.notes_replace(params=params, query=query, body=body),",
+      "            handlers.notes_replace(",
+      "                params=params, query=query, body=body, headers=headers",
+      "            ),",
       "            _NOTES_REPLACE_RESPONSE,",
       "            _NOTES_REPLACE_ERRORS,",
       "        )",

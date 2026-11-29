@@ -690,7 +690,10 @@ The OpenAPI spec lists them as header parameters, and the contract has them as
 and a call passes them in `options.headers`, required when one is:
 `client.projects.create(body, { headers: { authorization } })` does not compile
 without `authorization`. `options.headers` also takes any other header, and adds
-to the headers given to `createClient()`.
+to the headers given to `createClient()`. The generated FastAPI and axum servers
+check the headers as the TypeScript handlers do and give the handler a model or
+a struct of them, and the Python and Rust clients take them as an argument (see
+"Other Languages").
 
 #### Response headers
 
@@ -1370,7 +1373,8 @@ What is kept the same on both sides:
 | Lengths, bounds, patterns, literals, closed objects                | Zod                                                       | the contract's schema, checked by the module; the Pydantic fields state the same constraints                                                                                                                                 |
 | A member that may be left out                                      | `undefined`, absent from the response                     | `None`, which is not written. Where the member may also be null, `None` is `null` when it was set and absent when it was not                                                                                                 |
 | What a handler returns or yields                                   | parsed by the schema before it is sent                    | validated again as plain data, also when it is a model instance: Pydantic trusts an instance, and one built with `model_construct()` or changed afterwards may not fit its model                                             |
-| A request that fails validation                                    | 400 `{ error, in, issues: [{ path, message, code }] }`    | the same answer, word for word: the 27 recorded refusals                                                                                                                                                                     |
+| Request headers                                                    | by lower-case name; several of one name joined with `,`   | the same, coerced from text as a query is; a byte that is not ASCII is the character of its number, as fetch's `Headers` read it (`0xE9` is `é`)                                                                             |
+| A request that fails validation                                    | 400 `{ error, in, issues: [{ path, message, code }] }`    | the same answer, word for word: the 32 recorded refusals                                                                                                                                                                     |
 | A field name that is not a Python attribute name                   | as written (`from`, `data-id`, `createdAt`)               | a snake-case attribute (`from_`, `data_id`, `created_at`) with the wire name as alias; a request is read by wire names only                                                                                                  |
 | The same object in two operations, or on the two sides of a schema | one type                                                  | one class, with a name per place. A handler passes a part of the request on as a part of the response (`root=body`). With a default the sides are two classes: a request may leave the member out, a response has to have it |
 
@@ -1380,9 +1384,9 @@ declared errors, the 400 of a request the contract refuses and, with a body, the
 415 of one that does not claim to be JSON. FastAPI describes a request from the
 arguments of a route function, and these functions take the request as it is, so
 the module describes it from the contract (`openapi_extra`): the parameters of
-the path and the query, and the schema of the body. A reference in a schema is
-written out, because it would not resolve in FastAPI's document; a schema that
-refers to itself is described down to that reference.
+the path, the query and the headers, and the schema of the body. A reference in
+a schema is written out, because it would not resolve in FastAPI's document; a
+schema that refers to itself is described down to that reference.
 
 What differs, and what does not cross:
 
@@ -1442,17 +1446,20 @@ for item in client.notes_list_items(api.NotesListQuery(tag=["urgent"])):
 | `notes.retrieve.result(id)`                | `notes_retrieve_result(id)`: the response, or `Fail[Literal[404], NotFound]`; a status the operation does not declare still raises                  |
 | `notes.list.pages()`, `notes.list.items()` | `notes_list_pages()`, `notes_list_items()`: iterators (async iterators on `AsyncClient`) that find the next page by the endpoint's pagination style |
 
-Methods are named after the operation id; there is no resource hierarchy. A body
-field that was not set is not sent, and responses are parsed by strict models,
-which take a member the client does not know and ignore it. A response that is
-not what the operation declares is an `ApiError` too: a declared status with
-another body (a proxy's 404), and a success that does not parse
-(`ResponseError`). A path parameter that is empty, `.` or `..` is refused before
-a request is sent (`PathError`). A client is a context manager, and closes the
-`httpx` client only if it made it. The URL of a next page is resolved against
-the page that names it, and followed only on the same origin. The client's tests
-run against the fixture's TypeScript handlers and against the generated FastAPI
-application.
+Methods are named after the operation id; there is no resource hierarchy.
+Request headers are a keyword argument, `headers=`, a model of them, required
+when the endpoint requires one; a header of the call is sent in place of one of
+the same name given to the client, whatever its case, and with every page of a
+list. A body field that was not set is not sent, and responses are parsed by
+strict models, which take a member the client does not know and ignore it. A
+response that is not what the operation declares is an `ApiError` too: a
+declared status with another body (a proxy's 404), and a success that does not
+parse (`ResponseError`). A path parameter that is empty, `.` or `..` is refused
+before a request is sent (`PathError`). A client is a context manager, and
+closes the `httpx` client only if it made it. The URL of a next page is resolved
+against the page that names it, and followed only on the same origin. The
+client's tests run against the fixture's TypeScript handlers and against the
+generated FastAPI application.
 
 The module is built from a contract, which is also available on its own:
 `generateContract()` (`--format contract`) describes every operation with its
@@ -1583,19 +1590,19 @@ The contract is in the module as data the compiler checks (`static` values of a
 interprets it and words its issues as Zod does. That turned out closer to the
 TypeScript handlers than mapping the schema onto the validation library of the
 language, which is what the Python generator did first, and the Python module
-was changed to do the same. The conformance suite sends 29 requests that have to
+was changed to do the same. The conformance suite sends 32 requests that have to
 be refused (`e2e_tests/conformance/refusals.json` records what the TypeScript
 handlers answer). Compared as JSON values (the last column was measured on the
 first 27, before Pydantic's validation of requests was replaced):
 
 |                                                 | axum | FastAPI | FastAPI, validated by Pydantic |
 | ----------------------------------------------- | ---- | ------- | ------------------------------ |
-| Same status, same issues, same words            | 29   | 29      | 1                              |
-| Same status, same issue paths in the same order | 29   | 29      | 19                             |
-| Same status                                     | 29   | 29      | 26                             |
+| Same status, same issues, same words            | 32   | 32      | 1                              |
+| Same status, same issue paths in the same order | 32   | 32      | 19                             |
+| Same status                                     | 32   | 32      | 26                             |
 | Differences the suite declares                  | 0    | 1       | 8                              |
 
-As text the axum answers differ from the TypeScript ones in 25 of the 29: the
+As text the axum answers differ from the TypeScript ones in 28 of the 32: the
 members of an object are written in alphabetical order.
 
 **A Rust client.** `generateRustClient()` (`--format rust-client`) writes a
@@ -1627,6 +1634,7 @@ while let Some(note) = items.next().await? {
 | `notes.retrieve(id)`                       | `notes_retrieve(id)`: `Result<Note, NotesRetrieveError>`                                                                           |
 | `notes.retrieve.result(id)`                | the same call: a declared error is a variant of the operation's error type (`NotFound(NotFound)`), anything else is `Other(Error)` |
 | `notes.list.pages()`, `notes.list.items()` | `notes_list_pages()`, `notes_list_items()`: `next().await` gives the next page or item, by the endpoint's pagination style         |
+| `{ headers: { authorization } }`           | an argument, `headers: &WhoamiListRequestHeaders`; a header is sent in place of one of the same name the reqwest client has        |
 | a `TypeError` for an id that is `..`       | `Error::Request`, before a request is sent                                                                                         |
 
 The module needs `reqwest` 0.12, `serde` and `serde_json`; it uses none of
@@ -1639,11 +1647,12 @@ and holds it to the same rustfmt and clippy checks as the server module.
 
 What does not cross, or not yet:
 
-- A handler gets the path parameters, the query and the body, and nothing else
-  of the request: no header, no cookie, nothing a layer put into the request's
+- A handler gets the path parameters, the query, the body and the headers the
+  operation declares (a struct, as the query is), and nothing else of the
+  request: no other header, no cookie, nothing a layer put into the request's
   extensions
-- A success is always a 200 or, without a response schema, a 204. There are no
-  response headers and no response written by hand
+- A handler answers with what the operation declares; there is no response
+  written by hand
 - A constant that is not a string (`z.literal(2)`) is an `i64` in the type; the
   check against the contract still refuses 3
 - The contract does not say whether a query member is coerced

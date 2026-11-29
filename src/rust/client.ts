@@ -87,6 +87,8 @@ interface Rendered {
   readonly method: string;
   readonly query?: string | undefined;
   readonly body?: string | undefined;
+  /** The type of the headers of the request. */
+  readonly requestHeaders?: string | undefined;
   readonly response?: string | undefined;
   /**
    * The type of the headers of its success, when the operation declares
@@ -161,6 +163,13 @@ export function renderRustClient(
 
     const query = part("Query", "query", operation.query, true);
     const body = part("Body", "body", operation.body, false);
+    // Text, as a query is.
+    const requestHeaders = part(
+      "RequestHeaders",
+      "request headers",
+      operation.requestHeaders,
+      true,
+    );
     // The headers an answer declares, by its status: read with it.
     const headersOf = (status: string) => {
       const headers = part(
@@ -221,6 +230,7 @@ export function renderRustClient(
       method: snakeCase(operation.operationId),
       ...(query && { query }),
       ...(body && { body }),
+      ...(requestHeaders && { requestHeaders }),
       ...(response && { response }),
       ...(successes.length === 0 && ownHeaders),
       ...(successes.length === 0 && ownHeaders && response &&
@@ -347,10 +357,11 @@ export function renderRustClient(
     "        method: Method,",
     "        path: &str,",
     "        query: &[(String, String)],",
+    "        headers: &[(String, String)],",
     "        body: Option<Vec<u8>>,",
     "    ) -> Result<runtime::Answer, Error> {",
     '        let url = format!("{}{path}", self.base_url);',
-    "        runtime::send(&self.http, method, &url, query, body).await",
+    "        runtime::send(&self.http, method, &url, query, headers, body).await",
     "    }",
   ];
   for (const item of rendered) lines.push("", ...methods(item));
@@ -577,6 +588,7 @@ function methods(item: Rendered): string[] {
     ...operation.pathParams.map(({ name }) => `${argument(name)}: &str`),
     ...(item.body ? [`body: &${item.body}`] : []),
     ...(item.query ? [`query: &${item.query}`] : []),
+    ...(item.requestHeaders ? [`headers: &${item.requestHeaders}`] : []),
   ];
   const { format, args } = pathParts(operation);
   const method = `Method::${operation.method}`;
@@ -594,11 +606,15 @@ function methods(item: Rendered): string[] {
   const pathArg = args.length === 0 ? rustString(format) : "&path";
   const send = [
     ...(item.query ? ["        let query = runtime::pairs(query)?;"] : []),
+    ...(item.requestHeaders
+      ? ["        let headers = runtime::headers(headers)?;"]
+      : []),
     ...(item.body ? ["        let body = runtime::body(body)?;"] : []),
     ...sending([
       method,
       pathArg,
       item.query ? "&query" : "&[]",
+      item.requestHeaders ? "&headers" : "&[]",
       item.body ? "Some(body)" : "None",
     ]),
   ];
@@ -698,6 +714,7 @@ function methods(item: Rendered): string[] {
         method,
         pathResult,
         item.query ? "runtime::pairs(query)" : "Ok(Vec::new())",
+        item.requestHeaders ? "runtime::headers(headers)" : "Ok(Vec::new())",
         `&${item.pages!.meta}`,
       ], close);
     lines.push(

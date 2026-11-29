@@ -60,6 +60,8 @@ export interface Refusal {
    * body goes as bytes, to which `fetch()` adds no type of its own.
    */
   readonly type?: string | null | undefined;
+  /** Headers sent besides the content type, by name. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
 }
 
 const ODD = {
@@ -163,6 +165,23 @@ export const REFUSALS: readonly Refusal[] = [
   }),
   post("/api/odd", {}),
   post("/api/trees", { name: "r", children: [{ name: "c" }, 3] }),
+  // Headers: one that has to be there and is not; then each one wrong.
+  // A header is text, read as a number where its schema asks for one.
+  { method: "GET", path: "/api/whoami" },
+  {
+    method: "GET",
+    path: "/api/whoami",
+    headers: {
+      Authorization: "Basic dTpw",
+      "X-Attempt": "0",
+      "X-Trace-Id": "nope",
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/whoami",
+    headers: { Authorization: "Bearer t", "X-Attempt": "two" },
+  },
 ];
 
 /** What a server answers to a request it refuses. */
@@ -175,19 +194,24 @@ export interface RefusalAnswer {
 /** Send every request of `REFUSALS`; what came back. */
 export async function refusals(baseUrl: string): Promise<RefusalAnswer[]> {
   const answers: RefusalAnswer[] = [];
-  for (const { method, path, body, type } of REFUSALS) {
+  for (const { method, path, body, type, headers = {} } of REFUSALS) {
     const response = await fetch(`${baseUrl}${path}`, {
       method,
       ...(body !== undefined && type === null &&
         { body: new TextEncoder().encode(body) }),
-      ...(body !== undefined && type !== null && {
-        body,
-        headers: { "Content-Type": type ?? "application/json" },
-      }),
+      ...(body !== undefined && type !== null && { body }),
+      headers: {
+        ...headers,
+        ...(body !== undefined && type !== null &&
+          { "Content-Type": type ?? "application/json" }),
+      },
     });
     const sent = type === undefined ? "" : ` (${type ?? "no content type"})`;
+    const named = Object.entries(headers).map(([name, value]) =>
+      ` ${name}: ${value}`
+    ).join(",");
     answers.push({
-      request: `${method} ${path}${
+      request: `${method} ${path}${named}${
         body === undefined ? "" : ` ${body}`
       }${sent}`,
       status: response.status,
@@ -430,6 +454,46 @@ export function conformance(
       status: 404,
       error: { error: "not_found", id: "no-such-note" },
     });
+  });
+
+  test("request headers are read whatever their case, and typed for the call", async () => {
+    const api = client();
+    // The client requires the header the endpoint requires.
+    // @ts-expect-error: `authorization` has to be given.
+    await assertRejects(() => api.whoami.list());
+    const notText = { authorization: 1 };
+    // @ts-expect-error: and it is text.
+    await assertRejects(() => api.whoami.list({ headers: notText }));
+
+    // A header left out is its default, or absent.
+    assertEquals(
+      await api.whoami.list({ headers: { authorization: "Bearer abc" } }),
+      { token: "abc", attempt: 1 },
+    );
+    const traceId = "0b6f3c1e-8d2a-4f5b-9c7e-1a2b3c4d5e6f";
+    const given = await api.whoami.list({
+      headers: {
+        authorization: "Bearer abc.def",
+        "x-attempt": 3,
+        "x-trace-id": traceId,
+      },
+    });
+    assertType<
+      Equal<
+        typeof given,
+        { token: string; attempt: number; traceId?: string | undefined }
+      >
+    >();
+    assertEquals(given, { token: "abc.def", attempt: 3, traceId });
+
+    // A name is the same name in any case; the number is read from text.
+    const response = await fetch(`${baseUrl()}/api/whoami`, {
+      headers: { AUTHORIZATION: "Bearer x", "X-ATTEMPT": "0x10" },
+    });
+    assertEquals([response.status, await response.json()], [200, {
+      token: "x",
+      attempt: 16,
+    }]);
   });
 
   test("declared errors come back as values, typed by status", async () => {
@@ -1040,6 +1104,66 @@ export function conformance(
       "Too big: expected int to be <=9007199254740991",
       "Too big: expected number to be <=100",
     ]);
+  });
+
+  /**
+   * Send a GET with these header lines as they are, which `fetch()` would
+   * not: it joins the values of one name before it sends them, and sends
+   * text only. The status and the body of the answer.
+   */
+  const sendHeaderLines = async (path: string, lines: Uint8Array[]) => {
+    const { hostname, port } = new URL(baseUrl());
+    const connection = await Deno.connect({ hostname, port: Number(port) });
+    const text = (line: string) => new TextEncoder().encode(line);
+    const request = [
+      text(`GET ${path} HTTP/1.1\r\nHost: ${hostname}\r\n`),
+      text("Connection: close\r\n"),
+      ...lines.flatMap((line) => [line, text("\r\n")]),
+      text("\r\n"),
+    ];
+    await connection.write(
+      new Uint8Array(request.flatMap((bytes) => [...bytes])),
+    );
+    const answer = new TextDecoder().decode(
+      await new Response(connection.readable).arrayBuffer(),
+    );
+    const [head = "", body = ""] = answer.split("\r\n\r\n", 2);
+    return [Number(head.split(" ")[1]), JSON.parse(body)];
+  };
+
+  test("edge: a header sent twice is one, its values joined by commas", async () => {
+    const line = (text: string) => new TextEncoder().encode(text);
+    // "2, 3", which is not a number.
+    assertEquals(
+      await sendHeaderLines("/api/whoami", [
+        line("Authorization: Bearer t"),
+        line("X-Attempt: 2"),
+        line("X-Attempt: 3"),
+      ]),
+      [400, {
+        error:
+          "Header validation error: x-attempt: Invalid input: expected number, received NaN",
+        in: "headers",
+        issues: [{
+          path: ["x-attempt"],
+          message: "Invalid input: expected number, received NaN",
+          code: "invalid_type",
+        }],
+      }],
+    );
+  });
+
+  test("edge: a byte of a header that is not ASCII is the character of its number", async () => {
+    // As fetch's `Headers` read it (isomorphic decode): 0xE9 is "é", not
+    // the start of a UTF-8 sequence.
+    const value = new Uint8Array([
+      ...new TextEncoder().encode("Authorization: Bearer caf"),
+      0xe9,
+    ]);
+    assertEquals(await sendHeaderLines("/api/whoami", [value]), [200, {
+      token: "café",
+      attempt: 1,
+    }]);
   });
 
   test("edge: a path that cannot be decoded is refused", async () => {

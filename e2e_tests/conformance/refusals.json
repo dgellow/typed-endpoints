@@ -740,5 +740,70 @@
         }
       ]
     }
+  },
+  {
+    "request": "GET /api/whoami",
+    "status": 400,
+    "body": {
+      "error": "Header validation error: authorization: Invalid input: expected string, received undefined",
+      "in": "headers",
+      "issues": [
+        {
+          "path": [
+            "authorization"
+          ],
+          "message": "Invalid input: expected string, received undefined",
+          "code": "invalid_type"
+        }
+      ]
+    }
+  },
+  {
+    "request": "GET /api/whoami Authorization: Basic dTpw, X-Attempt: 0, X-Trace-Id: nope",
+    "status": 400,
+    "body": {
+      "error": "Header validation error: authorization: Invalid string: must match pattern /^Bearer \\S+$/, x-attempt: Too small: expected number to be >=1, x-trace-id: Invalid UUID",
+      "in": "headers",
+      "issues": [
+        {
+          "path": [
+            "authorization"
+          ],
+          "message": "Invalid string: must match pattern /^Bearer \\S+$/",
+          "code": "invalid_format"
+        },
+        {
+          "path": [
+            "x-attempt"
+          ],
+          "message": "Too small: expected number to be >=1",
+          "code": "too_small"
+        },
+        {
+          "path": [
+            "x-trace-id"
+          ],
+          "message": "Invalid UUID",
+          "code": "invalid_format"
+        }
+      ]
+    }
+  },
+  {
+    "request": "GET /api/whoami Authorization: Bearer t, X-Attempt: two",
+    "status": 400,
+    "body": {
+      "error": "Header validation error: x-attempt: Invalid input: expected number, received NaN",
+      "in": "headers",
+      "issues": [
+        {
+          "path": [
+            "x-attempt"
+          ],
+          "message": "Invalid input: expected number, received NaN",
+          "code": "invalid_type"
+        }
+      ]
+    }
   }
 ]

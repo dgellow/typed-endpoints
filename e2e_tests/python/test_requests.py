@@ -317,6 +317,20 @@ class Description(unittest.TestCase):
             {"default": 2, "type": "integer", "minimum": 1, "maximum": 100},
         )
 
+    def test_request_headers_are_parameters_in_a_header(self) -> None:
+        headers = self.paths["/api/whoami"]["get"]["parameters"]
+        self.assertEqual(
+            [(one["name"], one["in"], one["required"]) for one in headers],
+            [
+                ("authorization", "header", True),
+                ("x-attempt", "header", False),
+                ("x-trace-id", "header", False),
+            ],
+        )
+        self.assertEqual(
+            headers[0]["schema"], {"type": "string", "pattern": r"^Bearer \S+$"}
+        )
+
     def test_a_reference_is_written_out_where_it_would_not_resolve(self) -> None:
         # A schema refers to its own document, which is not the one FastAPI
         # serves. One that refers to itself is described down to that.

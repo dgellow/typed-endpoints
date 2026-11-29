@@ -174,6 +174,16 @@ class Notes:
             yield api.TicksListTickEvent(data=api.TicksListTickData(n=n), id=str(n))
         yield api.TicksListDoneEvent(data=api.TicksListDoneData(total=query.count))
 
+    async def whoami_list(
+        self, headers: api.WhoamiListRequestHeaders
+    ) -> api.WhoamiListResult:
+        """Say who is asking: the token of the credential, and the attempt."""
+        return api.WhoamiListResponse(
+            token=headers.authorization.removeprefix("Bearer "),
+            attempt=headers.x_attempt,
+            trace_id=headers.x_trace_id,
+        )
+
     async def edges_list(self, query: api.EdgesListQuery) -> api.EdgesListResult:
         """Give back the labels of the query."""
         return api.EdgesListResponse(labels=query.label)

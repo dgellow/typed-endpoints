@@ -58,7 +58,7 @@ class InvalidRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     error: str
-    part: Literal["body", "query", "params", "json", "content-type"] = Field(
+    part: Literal["body", "query", "params", "headers", "json", "content-type"] = Field(
         validation_alias="in", serialization_alias="in"
     )
     issues: list[InvalidRequestIssue]
@@ -504,6 +504,34 @@ class TreesCreateResponse(_Json):
     root: TreesCreateResponseRoot
 
 
+class WhoamiListRequestHeaders(_Model):
+    """The request headers of `GET /api/whoami`."""
+
+    authorization: str = Field(pattern=_pattern(r"^Bearer \S+$"))
+    x_attempt: int = Field(
+        default=1,
+        ge=1,
+        le=9007199254740991,
+        validation_alias="x-attempt",
+        serialization_alias="x-attempt",
+    )
+    x_trace_id: str | None = Field(
+        default=None,
+        pattern=_pattern(_UUID_PATTERN),
+        exclude_if=_is_none,
+        validation_alias="x-trace-id",
+        serialization_alias="x-trace-id",
+    )
+
+
+class WhoamiListResponse(_Json):
+    """The response of `GET /api/whoami`."""
+
+    token: str
+    attempt: SafeInt
+    trace_id: str | None = Field(default=None, exclude_if=_is_none)
+
+
 OddCreateBodyChain.model_rebuild()
 OddCreateBodyExpr2.model_rebuild()
 OddCreateBodyExpr3.model_rebuild()
@@ -554,6 +582,7 @@ type NotesLikesCreateResult = Fail[Literal[404], NotFound] | Response | None
 type OddCreateResult = OddCreateResponse | Response
 type ShapesCreateResult = ShapesCreateResponse | Response
 type TreesCreateResult = TreesCreateResponse | Response
+type WhoamiListResult = WhoamiListResponse | Response
 
 
 class Handlers(Protocol):
@@ -629,6 +658,10 @@ class Handlers(Protocol):
 
     async def trees_create(self, body: TreesCreateBody) -> TreesCreateResult:
         """Answer `POST /api/trees`."""
+        ...
+
+    async def whoami_list(self, headers: WhoamiListRequestHeaders) -> WhoamiListResult:
+        """Answer `GET /api/whoami`."""
         ...
 
 
@@ -940,6 +973,27 @@ _TREES_CREATE_BODY: _Part[TreesCreateBody] = _Part(
     },
     TypeAdapter(TreesCreateBody),
 )
+_WHOAMI_LIST_REQUEST_HEADERS: _Part[WhoamiListRequestHeaders] = _Part(
+    {
+        "type": "object",
+        "properties": {
+            "authorization": {"type": "string", "pattern": r"^Bearer \S+$"},
+            "x-attempt": {
+                "default": 1,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+            },
+            "x-trace-id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": _UUID_PATTERN,
+            },
+        },
+        "required": ["authorization"],
+    },
+    TypeAdapter(WhoamiListRequestHeaders),
+)
 
 
 # =============================================================================
@@ -1010,6 +1064,9 @@ _TICKS_LIST_EVENTS: dict[str, TypeAdapter[Any]] = {
 }
 _TREES_CREATE_ANSWERS = _Answers(
     response=TypeAdapter(TreesCreateResponse), declared={}, headers={}
+)
+_WHOAMI_LIST_ANSWERS = _Answers(
+    response=TypeAdapter(WhoamiListResponse), declared={}, headers={}
 )
 
 
@@ -1303,6 +1360,23 @@ def _add_trees_create(router: APIRouter, handlers: Handlers) -> None:
         )
 
 
+def _add_whoami_list(router: APIRouter, handlers: Handlers) -> None:
+    @router.get(
+        "/api/whoami",
+        operation_id="whoamiList",
+        response_model=None,
+        responses={200: {"model": WhoamiListResponse}, 400: {"model": InvalidRequest}},
+        openapi_extra=_described(headers=_WHOAMI_LIST_REQUEST_HEADERS),
+    )
+    async def whoami_list(request: Request) -> Response:
+        headers = _request_headers(request, _WHOAMI_LIST_REQUEST_HEADERS)
+        return await _respond(
+            "GET /api/whoami",
+            handlers.whoami_list(headers=headers),
+            _WHOAMI_LIST_ANSWERS,
+        )
+
+
 def create_router(handlers: Handlers) -> APIRouter:
     """Make a router whose routes call the given handlers.
 
@@ -1323,6 +1397,7 @@ def create_router(handlers: Handlers) -> APIRouter:
     _add_shapes_create(router, handlers)
     _add_ticks_list(router, handlers)
     _add_trees_create(router, handlers)
+    _add_whoami_list(router, handlers)
     return router
 
 
@@ -1695,12 +1770,13 @@ def _issues(schema: _Schema, value: object, *, text: bool) -> list[InvalidReques
     return checker.issues
 
 
-type _PartName = Literal["body", "query", "params"]
+type _PartName = Literal["body", "query", "params", "headers"]
 
 _PREFIX = {
     "body": "Validation error",
     "query": "Query validation error",
     "params": "Params validation error",
+    "headers": "Header validation error",
 }
 
 
@@ -1760,7 +1836,7 @@ def _is_malformed(path: object) -> bool:
 def _refusal(
     status: int,
     error: str,
-    part: Literal["body", "query", "params", "json", "content-type"],
+    part: Literal["body", "query", "params", "headers", "json", "content-type"],
     issues: list[InvalidRequestIssue],
 ) -> JSONResponse:
     """Answer a request that is refused: which part, and each issue."""
@@ -1827,9 +1903,9 @@ def _number_from_text(text: str) -> float | None:
 def _from_text(root: _Schema, schema: _Schema, value: object) -> object:
     """Turn a value that arrived as text into what its schema asks for.
 
-    Query and path values are text. Where the schema asks for a number, a
-    boolean or a list, the text becomes one before it is checked; text that
-    is not one stays as it is and fails the check.
+    Query, path and header values are text. Where the schema asks for a
+    number, a boolean or a list, the text becomes one before it is checked;
+    text that is not one stays as it is and fails the check.
     """
     schema = _resolved(root, schema)
     if isinstance(value, str):
@@ -1959,6 +2035,19 @@ def _params[T](request: Request, part: _Part[T]) -> T:
     return _typed("params", part, _from_text(part.schema, part.schema, members))
 
 
+def _request_headers[T](request: Request, part: _Part[T]) -> T:
+    """Read the headers of a request as their type.
+
+    By lower-case name. A header sent several times is one, its values
+    joined by commas (RFC 9110, 5.3).
+    """
+    given = request.headers
+    members: dict[str, object] = {
+        name: ", ".join(given.getlist(name)) for name in given
+    }
+    return _typed("headers", part, _from_text(part.schema, part.schema, members))
+
+
 # What is not a schema in a schema: the values it names.
 _VALUES = frozenset({"const", "default", "enum", "required"})
 
@@ -2013,6 +2102,7 @@ def _described(
     params: _Part[Any] | None = None,
     query: _Part[Any] | None = None,
     body: _Part[Any] | None = None,
+    headers: _Part[Any] | None = None,
 ) -> dict[str, Any]:
     """Describe the request of an operation, for the description FastAPI serves.
 
@@ -2021,7 +2111,11 @@ def _described(
     what it has to be.
     """
     described: dict[str, Any] = {}
-    parameters = [*_parameters("path", params), *_parameters("query", query)]
+    parameters = [
+        *_parameters("path", params),
+        *_parameters("query", query),
+        *_parameters("header", headers),
+    ]
     if parameters:
         described["parameters"] = parameters
     if body is not None:
@@ -2129,11 +2223,6 @@ def _headers(
 # data with no charset, which a client cannot read as text.
 _HEADER_TEXT = re.compile(r"(?:[\x21-\x7e](?:[\t\x20-\x7e]*[\x21-\x7e])?)?")
 
-# Where JavaScript writes a number with an exponent: from 1e21 up, and below
-# 1e-6.
-_EXPONENT_FROM = 1e21
-_EXPONENT_BELOW = 1e-6
-
 
 def _header_text(value: object) -> str | None:
     """Write a header's value as the TypeScript handlers do, or give None.
@@ -2152,6 +2241,12 @@ def _header_text(value: object) -> str | None:
     else:
         return None
     return text if _HEADER_TEXT.fullmatch(text) else None
+
+
+# Where JavaScript writes a number with an exponent: from 1e21 up, and below
+# 1e-6.
+_EXPONENT_FROM = 1e21
+_EXPONENT_BELOW = 1e-6
 
 
 def _javascript_number(number: float) -> str:

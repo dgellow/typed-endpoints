@@ -38,6 +38,7 @@ import {
   type ImportTable,
   signature,
 } from "./format.ts";
+import { JAVASCRIPT_NUMBER } from "./javascript_number.ts";
 import {
   argumentName,
   ownStatus,
@@ -60,6 +61,7 @@ const IMPORTS: readonly ImportTable[] = [
     ["re", []],
     ["collections.abc", ["AsyncIterator", "Iterator", "Mapping"]],
     ["dataclasses", ["dataclass"]],
+    ["decimal", ["Decimal"]],
     ["types", ["TracebackType"]],
     ["typing", ["Annotated", "Any", "Literal", "Self", "cast"]],
     ["urllib.parse", ["quote"]],
@@ -165,6 +167,28 @@ def _query(query: BaseModel | None) -> dict[str, Any]:
         mode="json", by_alias=True, exclude_unset=True
     )
     return {key: value for key, value in values.items() if value is not None}
+`.trim();
+
+/** Writing the headers of a request. */
+const REQUEST_HEADERS = `
+def _request_headers(headers: BaseModel | None) -> dict[str, str]:
+    """Write the headers of a request as text, as JavaScript writes a value."""
+    if headers is None:
+        return {}
+    values: dict[str, object] = headers.model_dump(
+        mode="json", by_alias=True, exclude_unset=True
+    )
+    return {
+        name: _header_text(value) for name, value in values.items() if value is not None
+    }
+
+
+def _header_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return _javascript_number(value)
+    return str(value)
 `.trim();
 
 /** Writing a body. */
@@ -447,6 +471,11 @@ interface Rendered {
   readonly method: string;
   readonly query?: string | undefined;
   readonly body?: string | undefined;
+  /** The headers of the request: their model, and whether one is required. */
+  readonly requestHeaders?: {
+    readonly type: string;
+    readonly required: boolean;
+  } | undefined;
   readonly response?: string | undefined;
   readonly errors: ReadonlyMap<string, string>;
   /** Successes declared besides the response, by status: their types. */
@@ -504,6 +533,12 @@ export function renderPythonClient(
     // a schema is one class, named after where it is first.
     const query = part("Query", "query", operation.query, false);
     const body = part("Body", "body", operation.body, true);
+    const requestHeaders = part(
+      "RequestHeaders",
+      "request headers",
+      operation.requestHeaders,
+      false,
+    );
     const response = part("Response", "response", operation.response, true);
     const itemSchema = operation.pagination && operation.response
       ? itemsSchema(operation.response, operation.pagination.items)
@@ -567,6 +602,13 @@ export function renderPythonClient(
       method: snakeCase(operation.operationId),
       ...(query && { query }),
       ...(body && { body }),
+      ...(requestHeaders && {
+        requestHeaders: {
+          type: requestHeaders,
+          required: ((operation.requestHeaders as { required?: unknown[] })
+            .required ?? []).length > 0,
+        },
+      }),
       ...(response && { response }),
       errors,
       successes,
@@ -583,11 +625,13 @@ export function renderPythonClient(
   const params = rendered.flatMap((item) => item.operation.pathParams);
   const succeeds = rendered.some((item) => item.successes.size > 0);
   const headed = rendered.some((item) => item.headers.size > 0);
+  const asks = rendered.some((item) => item.requestHeaders);
   const fixed = [
     ...(params.some((param) => !param.catchAll) ? [SEGMENT] : []),
     ...(params.some((param) => param.catchAll) ? [REST] : []),
     ...(rendered.some((item) => item.query) ? [QUERY] : []),
     ...(rendered.some((item) => item.body) ? [BODY] : []),
+    ...(asks ? [REQUEST_HEADERS, JAVASCRIPT_NUMBER] : []),
     ...(rendered.length > 0 ? [RESPONSES] : []),
     ...(rendered.some((item) => item.errors.size > 0) ? [RESULT] : []),
     ...(rendered.some((item) => item.successes.size > 0) ? [ANSWER] : []),
@@ -621,6 +665,7 @@ export function renderPythonClient(
     succeeds,
     headed,
     paginated,
+    asks,
   };
   const modelLines = models.render();
   const body: string[] = [
@@ -824,6 +869,8 @@ function clientClass(
     readonly succeeds: boolean;
     readonly headed: boolean;
     readonly paginated: boolean;
+    /** Whether an operation takes request headers. */
+    readonly asks: boolean;
   },
 ): string[] {
   const name = isAsync ? "AsyncClient" : "Client";
@@ -899,20 +946,52 @@ function clientClass(
     '        """Close the client."""',
     `        ${wait}self.${isAsync ? "aclose" : "close"}()`,
     "",
+    "    def _request(",
+    "        self,",
+    "        method: str,",
+    "        path: str,",
+    "        query: Mapping[str, Any] | None = None,",
+    "        body: object = None,",
+    ...(features.asks
+      ? ["        headers: Mapping[str, str] | None = None,"]
+      : []),
+    "    ) -> httpx.Request:",
+    ...(features.asks
+      ? [
+        '        """Build a request with the headers of the client and of the call.',
+        "",
+        "        A header of the call replaces the client's of the same name, whatever",
+        "        its case.",
+        '        """',
+        "        sent = httpx.Headers(self._headers)",
+        "        sent.update(headers or {})",
+      ]
+      : []),
+    "        return self._http.build_request(",
+    "            method,",
+    "            self._base_url + path,",
+    "            params=query or None,",
+    "            json=body,",
+    `            headers=${features.asks ? "sent" : "self._headers"},`,
+    "        )",
+    "",
     `    ${def} _send(`,
     "        self,",
     "        method: str,",
     "        path: str,",
     "        query: Mapping[str, Any] | None = None,",
     "        body: object = None,",
+    ...(features.asks
+      ? ["        headers: Mapping[str, str] | None = None,"]
+      : []),
     "    ) -> httpx.Response:",
-    `        return ${wait}self._http.request(`,
-    "            method,",
-    "            self._base_url + path,",
-    "            params=query or None,",
-    "            json=body,",
-    "            headers=self._headers,",
-    "        )",
+    ...fit(
+      8,
+      "return ",
+      `${wait}self._http.send(self._request(method, path, query, body${
+        features.asks ? ", headers" : ""
+      }))`,
+    ),
   ];
   if (features.paginated) {
     lines.push(
@@ -920,23 +999,19 @@ function clientClass(
       `    ${def} _pages(`,
       "        self,",
       "        call: str,",
-      "        method: str,",
-      "        path: str,",
+      "        first: httpx.Request,",
       "        query: dict[str, Any],",
       "        meta: Mapping[str, Any],",
       `    ) -> ${iterator}[object]:`,
-      '        """Yield every page of a list, as parsed JSON."""',
-      "        url: httpx.URL | None = None",
+      '        """Yield every page of a list, as parsed JSON.',
+      "",
+      "        A page after the first is asked for as the first was, with the next",
+      "        query or at the next URL.",
+      '        """',
+      "        request = first",
       "        size: int | None = None",
       "        while True:",
-      "            if url is None:",
-      `                response = ${wait}self._send(method, path, query)`,
-      "            else:",
-      ...fit(
-        16,
-        "response = ",
-        `${wait}self._http.request(method, url, headers=self._headers)`,
-      ),
+      `            response = ${wait}self._http.send(request)`,
       "            if not response.is_success:",
       "                raise ApiError(response.status_code, _content(response))",
       "            page = _content(response)",
@@ -948,8 +1023,10 @@ function clientClass(
       "                return",
       '            if step[0] == "query":',
       "                query = step[1]",
+      "                url = first.url.copy_with(params=query)",
       "            else:",
       "                url = _same_origin(call, response.url, step[1])",
+      "            request = self._http.build_request(first.method, url, headers=first.headers)",
     );
   }
 
@@ -971,18 +1048,31 @@ function operationMethods(
     ...new Set([item.response ?? "object", ...item.successes.values()]),
   ].join(" | ");
 
+  // Headers by keyword: required when one of them is, wherever the
+  // arguments with a default end.
+  const { requestHeaders } = item;
   const parameters = [
     "self",
     ...operation.pathParams.map(({ name }) => `${argumentName(name)}: str`),
     ...(item.body ? [`body: ${item.body}`] : []),
     ...(item.query ? [`query: ${item.query} | None = None`] : []),
+    ...(requestHeaders
+      ? [
+        "*",
+        requestHeaders.required
+          ? `headers: ${requestHeaders.type}`
+          : `headers: ${requestHeaders.type} | None = None`,
+      ]
+      : []),
   ];
+  const sent = requestHeaders ? ["headers=_request_headers(headers)"] : [];
   const send = `${wait}self._send(${
     [
       JSON.stringify(operation.method),
       pathExpression(operation),
       ...(item.query ? ["_query(query)"] : item.body ? ["None"] : []),
       ...(item.body ? [`_body(_${constant}_BODY, body)`] : []),
+      ...sent,
     ].join(", ")
   })`;
   const summary = (operation.summary ?? operation.description)?.trim();
@@ -1043,11 +1133,19 @@ function operationMethods(
   }
 
   if (operation.pagination && item.response) {
+    // The query is given twice: in the first request, and as the values
+    // the next page's query is made from.
     const pages = `self._pages(${
       [
         JSON.stringify(item.method),
-        JSON.stringify(operation.method),
-        pathExpression(operation),
+        `self._request(${
+          [
+            JSON.stringify(operation.method),
+            pathExpression(operation),
+            item.query ? "_query(query)" : "None",
+            ...sent,
+          ].join(", ")
+        })`,
         item.query ? "_query(query)" : "{}",
         `_${constant}_PAGINATION`,
       ].join(", ")

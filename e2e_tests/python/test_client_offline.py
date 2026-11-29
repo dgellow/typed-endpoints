@@ -10,6 +10,7 @@ import unittest
 import httpx
 
 import client_generated as api
+import partial_paginated_with_request_headers_client as paged
 
 
 def client(
@@ -158,6 +159,45 @@ class Lifecycle(unittest.TestCase):
         with api.Client("http://api") as made:
             http = made._http  # pyright: ignore[reportPrivateUsage]
         self.assertTrue(http.is_closed)
+
+
+class RequestHeaders(unittest.TestCase):
+    def test_every_page_is_asked_for_with_the_headers_of_the_call(self) -> None:
+        sent: list[tuple[str, list[tuple[str, str]]]] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            asked = [
+                (name, value)
+                for name, value in request.headers.multi_items()
+                if name in {"authorization", "x-attempt", "x-client"}
+            ]
+            sent.append((str(request.url), asked))
+            more = "cursor" not in request.url.params
+            page: dict[str, object] = {
+                "items": [],
+                **({"cursor": "c1"} if more else {}),
+            }
+            return httpx.Response(200, json=page)
+
+        client = paged.Client(
+            "http://api",
+            http=httpx.Client(transport=httpx.MockTransport(answer)),
+            headers={"Authorization": "Bearer of the client", "X-Client": "c"},
+        )
+        headers = paged.NotesPagesRequestHeaders(authorization="Bearer t", x_attempt=2)
+        pages = list(client.notes_pages_pages(headers=headers))
+        self.assertEqual(len(pages), 2)
+        # The call's authorization in place of the client's, on every page;
+        # a number as JavaScript writes it.
+        each = [
+            ("x-client", "c"),
+            ("authorization", "Bearer t"),
+            ("x-attempt", "2"),
+        ]
+        self.assertEqual(
+            sent,
+            [("http://api/pages", each), ("http://api/pages?cursor=c1", each)],
+        )
 
 
 if __name__ == "__main__":

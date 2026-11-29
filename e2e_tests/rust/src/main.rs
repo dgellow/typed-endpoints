@@ -240,6 +240,21 @@ impl api::Handlers for Notes {
         })
     }
 
+    async fn whoami_list(
+        &self,
+        headers: api::WhoamiListRequestHeaders,
+    ) -> Result<api::WhoamiListResponse, api::InternalError> {
+        Ok(api::WhoamiListResponse {
+            token: headers
+                .authorization
+                .strip_prefix("Bearer ")
+                .unwrap_or_default()
+                .to_owned(),
+            attempt: i64::try_from(headers.x_attempt)?,
+            trace_id: headers.x_trace_id,
+        })
+    }
+
     async fn edges_list(
         &self,
         query: api::EdgesListQuery,

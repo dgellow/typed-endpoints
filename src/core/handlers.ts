@@ -32,7 +32,13 @@ import type { ReadonlyDeep } from "./dependent_types.ts";
 import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import { validateRequest, type ValidationError } from "./validation.ts";
 import { isJsonMediaType } from "./media_type.ts";
-import { isOptionalField, objectKeys } from "./zod_internals.ts";
+import {
+  isOptionalField,
+  objectFields,
+  objectKeys,
+  unwrapSchema,
+  zodType,
+} from "./zod_internals.ts";
 
 /** Property that marks a `Failure`, shared by every copy of this module. */
 const FAILURE: unique symbol = Symbol.for("typed-endpoints.failure") as never;
@@ -920,7 +926,7 @@ function checkStatus(
     readonly headers?: z.ZodType | undefined;
   },
 ): void {
-  checkHeaders(method, "`headers`", def.headers);
+  checkRequestHeaders(method, def.headers);
   checkHeaders(method, "`responseHeaders`", def.responseHeaders);
   if (
     def.response === undefined &&
@@ -967,6 +973,27 @@ function checkStatus(
     throw new Error(
       `${method}: \`status\` is 204, which has no body, and the method has a \`response\` schema`,
     );
+  }
+}
+
+/**
+ * Refuses a schema of request headers that is not an object of lower-case
+ * names (`checkHeaders()`), or that reads a header as a list: a header
+ * arrives as one text value, the values of a header sent several times
+ * joined by commas (RFC 9110, 5.3), so no request would have a list there.
+ */
+function checkRequestHeaders(
+  method: string,
+  schema: z.ZodType | undefined,
+): void {
+  checkHeaders(method, "`headers`", schema);
+  for (const [name, field] of objectFields(schema, "input") ?? []) {
+    const type = zodType(unwrapSchema(field, "input"));
+    if (type === "array" || type === "set" || type === "tuple") {
+      throw new Error(
+        `${method}: \`headers\` reads "${name}" as a list, and a header is one text value: the values of a header sent several times are joined by commas; split them in a transform (\`z.string().transform(...)\`)`,
+      );
+    }
   }
 }
 
@@ -1045,7 +1072,7 @@ export function buildHandlers<
     // Handle SSE endpoints
     if (isSseEndpoint(def)) {
       const sseDef = def as SseDef;
-      checkHeaders(method, "`headers`", sseDef.headers);
+      checkRequestHeaders(method, sseDef.headers);
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         const request = access.request(context, ...rest);
         // Validate query, params and headers (SSE has no body)

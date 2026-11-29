@@ -160,6 +160,21 @@ const HEADED: ContractOperation = {
   },
 };
 
+// Request headers: one required, one read as a number.
+const AUTHORIZED: ContractOperation = {
+  ...LIST,
+  operationId: "notesMine",
+  path: "/notes/mine",
+  requestHeaders: {
+    type: "object",
+    properties: {
+      authorization: { type: "string" },
+      "x-attempt": { type: "integer", minimum: 1 },
+    },
+    required: ["authorization"],
+  },
+};
+
 function contract(...operations: ContractOperation[]): Contract {
   return { version: 1, operations };
 }
@@ -179,6 +194,15 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
   headers_on_success: contract(LOCATED),
   headers_on_error: contract(RETRIED),
   headers_on_every_answer: contract(HEADED, TOUCH, LIST),
+  request_headers_only: contract(AUTHORIZED),
+  paginated_with_request_headers: contract({
+    ...PAGES,
+    requestHeaders: AUTHORIZED.requestHeaders!,
+  }),
+  stream_with_request_headers: contract({
+    ...WATCH,
+    requestHeaders: AUTHORIZED.requestHeaders!,
+  }),
   every_kind: contract(
     LIST,
     SEARCH,
@@ -188,6 +212,7 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
     PAGES,
     PUT,
     WATCH,
+    AUTHORIZED,
   ),
 };
 
