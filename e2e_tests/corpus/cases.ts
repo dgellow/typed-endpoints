@@ -56,6 +56,11 @@ export interface Case {
   /** The assumption it breaks. */
   readonly why: string;
   readonly contract: Contract;
+  /**
+   * The case is invalid by design: every target refuses it, with a
+   * message that contains this.
+   */
+  readonly refused?: string | undefined;
   /** How it fails today, by target; a target not listed passes. */
   readonly known?: Partial<Readonly<Record<Target, Known>>> | undefined;
 }
@@ -116,30 +121,7 @@ export const CASES: readonly Case[] = [
     name: "operation_ids_equal_once_cased",
     why:
       "`fooBar` and `foo_bar` are distinct ids, and one name in snake_case and in PascalCase",
-    known: {
-      fastapi: {
-        issue: "SAM-1007",
-        codes: [
-          "F811",
-          "reportAssignmentType",
-          "reportConstantRedefinition",
-          "reportRedeclaration",
-        ],
-      },
-      "python-client": {
-        issue: "SAM-1007",
-        codes: [
-          "F811",
-          "reportArgumentType",
-          "reportAssignmentType",
-          "reportConstantRedefinition",
-          "reportRedeclaration",
-          "reportReturnType",
-        ],
-      },
-      axum: { issue: "SAM-1007", codes: ["E0428"] },
-      "rust-client": { issue: "SAM-1007", codes: ["E0592"] },
-    },
+    refused: "are one name once written in snake_case or PascalCase",
     contract: api(
       operation("fooBar", "/a", {
         body: input(z.object({ a: z.string() })),
@@ -155,10 +137,6 @@ export const CASES: readonly Case[] = [
     name: "members_equal_once_cased",
     why:
       "`bar.baz` and `barBaz`, both with a default: Rust names a default function after owner and member",
-    known: {
-      axum: { issue: "SAM-1007", codes: ["E0428"] },
-      "rust-client": { issue: "SAM-1007", codes: ["E0428"] },
-    },
     contract: api(
       operation("defaults", "/defaults", {
         body: input(z.object({
@@ -172,33 +150,6 @@ export const CASES: readonly Case[] = [
     name: "synthesised_names_meet_schema_names",
     why:
       "an operation `search` makes `SearchResult` and `SearchError`, and schemas already have those names",
-    known: {
-      fastapi: {
-        issue: "SAM-1007",
-        codes: [
-          "F811",
-          "import:PydanticSchemaGenerationError",
-          "reportGeneralTypeIssues",
-          "reportRedeclaration",
-          "reportUnknownArgumentType",
-          "reportUnknownMemberType",
-          "reportUnknownParameterType",
-        ],
-      },
-      "python-client": {
-        issue: "SAM-1007",
-        codes: [
-          "F811",
-          "reportGeneralTypeIssues",
-          "reportRedeclaration",
-          "reportUnknownArgumentType",
-          "reportUnknownParameterType",
-          "reportUnknownVariableType",
-        ],
-      },
-      axum: { issue: "SAM-1007", codes: ["E0428"] },
-      "rust-client": { issue: "SAM-1007", codes: ["E0428"] },
-    },
     contract: api(
       operation("search", "/search", {
         method: "GET",
@@ -217,16 +168,6 @@ export const CASES: readonly Case[] = [
     name: "named_schema_with_default_on_both_sides",
     why:
       "one schema, one id, a default: the body and the response sides differ",
-    known: {
-      fastapi: {
-        issue: "SAM-1008",
-        throws: 'Two different schemas are named "Settings"',
-      },
-      "python-client": {
-        issue: "SAM-1008",
-        throws: 'Two different schemas are named "Settings"',
-      },
-    },
     contract: (() => {
       const Settings = z.object({
         theme: z.string().default("light"),
@@ -259,16 +200,6 @@ export const CASES: readonly Case[] = [
     name: "operations_named_as_module_items",
     why:
       "operation ids that are names the module gives its own items: the contract's statics, the router, the handlers",
-    known: {
-      fastapi: {
-        issue: "SAM-1017",
-        codes: ["reportFunctionMemberAccess", "reportRedeclaration"],
-      },
-      axum: {
-        issue: "SAM-1017",
-        codes: ["E0109", "E0277", "E0308", "E0428"],
-      },
-    },
     contract: api(
       operation("patterns", "/patterns", {
         body: input(z.object({ a: z.string().regex(/^a/) })),
@@ -288,13 +219,6 @@ export const CASES: readonly Case[] = [
     name: "reserved_words_as_names",
     why:
       "members, parameters and operations named as keywords and builtins of Python and Rust",
-    known: {
-      axum: {
-        issue: "SAM-1017",
-        codes: ["E0658", "rustc", "rustfmt", "unused_imports"],
-      },
-      "rust-client": { issue: "SAM-1017", codes: ["rustc", "rustfmt"] },
-    },
     contract: api(
       operation("match", "/match/{type}", {
         method: "GET",
@@ -332,40 +256,6 @@ export const CASES: readonly Case[] = [
     name: "schemas_named_as_imports",
     why:
       "schema ids that are names the module imports or the language provides",
-    known: {
-      fastapi: {
-        issue: "SAM-1017",
-        codes: [
-          "F811",
-          "reportArgumentType",
-          "reportAssignmentType",
-          "reportGeneralTypeIssues",
-          "reportIncompatibleMethodOverride",
-          "reportReturnType",
-          "reportUnknownArgumentType",
-          "reportUnknownMemberType",
-          "reportUnknownVariableType",
-          "reportUntypedBaseClass",
-        ],
-      },
-      "python-client": {
-        issue: "SAM-1017",
-        codes: [
-          "F811",
-          "reportArgumentType",
-          "reportAssignmentType",
-          "reportGeneralTypeIssues",
-          "reportUnknownMemberType",
-          "reportUnknownVariableType",
-          "reportUntypedBaseClass",
-        ],
-      },
-      axum: { issue: "SAM-1017", codes: ["E0072", "E0107", "rustc"] },
-      "rust-client": {
-        issue: "SAM-1017",
-        codes: ["E0053", "E0072", "E0107", "rustc"],
-      },
-    },
     contract: api(operation("shadows", "/shadows", {
       body: input(z.object({
         a: z.object({ x: z.string() }).meta({ id: "BaseModel" }),
@@ -386,10 +276,6 @@ export const CASES: readonly Case[] = [
     name: "unusual_member_names",
     why:
       "members that start with a digit, differ only in case, are not ASCII or are empty once cased",
-    known: {
-      axum: { issue: "SAM-1017", codes: ["rustc", "rustfmt"] },
-      "rust-client": { issue: "SAM-1017", codes: ["rustc", "rustfmt"] },
-    },
     contract: api(operation("unusual", "/unusual", {
       body: input(z.object({
         "2fa": z.string(),

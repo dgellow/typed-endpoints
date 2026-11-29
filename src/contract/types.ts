@@ -49,6 +49,8 @@ export type TypeNode =
     readonly kind: "literal";
     readonly name: string;
     readonly values: readonly Scalar[];
+    /** `name` is the id the schema was given: kept for it (`claim()`). */
+    readonly own?: boolean | undefined;
   }
   | {
     readonly kind: "array";
@@ -71,6 +73,8 @@ export type TypeNode =
     readonly variants: readonly TypeNode[];
     readonly tag?: string | undefined;
     readonly discriminator?: string | undefined;
+    /** `name` is the id the schema was given: kept for it (`claim()`). */
+    readonly own?: boolean | undefined;
   }
   /**
    * A definition, by name. `cyclic` when the definition is the one being
@@ -209,6 +213,8 @@ function isObject(schema: Schema): boolean {
 /** A schema that is not an object, while its type is being worked out. */
 interface Open {
   readonly hint: string;
+  /** The hint is the id the schema was given. */
+  readonly own: boolean;
   /** Set when the schema turns out to refer to itself. */
   name?: string | undefined;
 }
@@ -234,6 +240,12 @@ export class TypeGraph {
   private readonly byName = new Map<string, Definition>();
 
   private readonly names = new Set<string>();
+  /** The ids schemas were given: no other type takes one (`reserve()`). */
+  private readonly reserved = new Set<string>();
+  /** Names no type takes, its id or not (`forbid()`). */
+  private readonly forbidden = new Set<string>();
+  /** The name of each schema id, once given. */
+  private readonly idNames = new Map<string, string>();
   /** Named `$defs`: their content, to tell a reuse from a clash. */
   private readonly shared = new Map<string, string>();
   /** Objects already defined, by content. */
@@ -319,11 +331,51 @@ export class TypeGraph {
       this.nullable(definition.type, new Set([...seen, type.name]));
   }
 
+  /**
+   * Keep names for the schemas that were given them (their ids), before
+   * any type is defined: a name the module makes up for something else
+   * (`SearchError` for the errors of `search`, `SearchBody` for its body)
+   * then yields to a schema of that name, whatever order they are met in.
+   */
+  reserve(names: Iterable<string>): void {
+    for (const name of names) this.reserved.add(name);
+  }
+
+  /**
+   * Names no type may have, not even a schema whose id it is: names the
+   * language or the module has a use for already (`String`, `Handlers`).
+   * A schema with such an id gets the next free name.
+   */
+  forbid(names: Iterable<string>): void {
+    for (const name of names) this.forbidden.add(name);
+  }
+
+  /** Whether a type of the module has the name, or it is kept for one. */
+  taken(name: string): boolean {
+    return this.names.has(name) || this.reserved.has(name) ||
+      this.forbidden.has(name);
+  }
+
+  /**
+   * Take a name in the module's namespace of types: the name, or the
+   * first free one after it (`Name2`). The types of the graph take theirs
+   * this way, and so does whatever else a generator defines beside them
+   * (an enum of errors, of events). With `own`, the name is the id the
+   * thing was given, and a name kept for it is its own.
+   */
+  claim(name: string, own = false): string {
+    if (own && !this.names.has(name) && !this.forbidden.has(name)) {
+      this.names.add(name);
+      return name;
+    }
+    return this.unique(name);
+  }
+
   // ---------------------------------------------------------------------------
 
   private unique(name: string): string {
     let candidate = name;
-    for (let i = 2; this.names.has(candidate); i++) candidate = `${name}${i}`;
+    for (let i = 2; this.taken(candidate); i++) candidate = `${name}${i}`;
     this.names.add(candidate);
     return candidate;
   }
@@ -501,7 +553,7 @@ export class TypeGraph {
     text: boolean,
   ): TypeNode {
     if (isObject(schema)) {
-      const name = pascalCase(key);
+      const name = this.idName(key);
       const content = this.content(schema, document, text);
       const known = this.shared.get(name);
       if (known === content) {
@@ -516,7 +568,26 @@ export class TypeGraph {
       this.names.add(name);
       return this.objectOf(schema, name, document, text, true);
     }
-    return this.expand(schema, pascalCase(key), document, text);
+    // Not an object: an enum or a union the generator names, by its id.
+    const name = this.idName(key);
+    const type = this.expand(schema, name, document, text, true);
+    return (type.kind === "literal" || type.kind === "union") &&
+        type.name === name
+      ? { ...type, own: true }
+      : type;
+  }
+
+  /**
+   * The name of the type a schema id gives: the id, unless it is one no
+   * type may have; then the first free one after it, the same each time.
+   */
+  private idName(key: string): string {
+    const known = this.idNames.get(key);
+    if (known !== undefined) return known;
+    const id = pascalCase(key);
+    const name = this.forbidden.has(id) ? this.unique(id) : id;
+    this.idNames.set(key, name);
+    return name;
   }
 
   /**
@@ -529,6 +600,7 @@ export class TypeGraph {
     hint: string,
     document: Document,
     text: boolean,
+    own = false,
   ): TypeNode {
     const content = this.content(schema, document, text);
     const known = this.recursive.get(content);
@@ -537,11 +609,11 @@ export class TypeGraph {
     const open = this.open.get(schema);
     if (open) {
       // Reached again from inside itself.
-      open.name ??= this.unique(open.hint);
+      open.name ??= this.claim(open.hint, open.own);
       return { kind: "ref", name: open.name, cyclic: true };
     }
 
-    const entry: Open = { hint };
+    const entry: Open = { hint, own };
     this.open.set(schema, entry);
     const type = this.typeOf(schema, hint, document, text);
     this.open.delete(schema);

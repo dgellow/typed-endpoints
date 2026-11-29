@@ -25,10 +25,12 @@
  */
 
 import {
+  checkOperationIds,
   type Contract,
   type ContractOperation,
   itemsSchema,
   type JsonSchema,
+  schemaIds,
 } from "../contract/index.ts";
 import {
   assignment,
@@ -43,9 +45,11 @@ import {
 import { JAVASCRIPT_NUMBER } from "./javascript_number.ts";
 import {
   argumentName,
+  importedNames,
   ownStatus,
   pascalCase,
   PythonModels,
+  RESERVED_NAMES,
   snakeCase,
 } from "./models.ts";
 
@@ -559,7 +563,14 @@ export function renderPythonClient(
   contract: Contract,
   options: PythonClientOptions = {},
 ): string {
+  checkOperationIds(contract);
   const models = new PythonModels();
+  // Names the module has a use for, which no class may have; then the ids
+  // of the schemas, kept for them: a name the module makes up yields to
+  // both. An id on both sides of the contract may be two classes.
+  models.forbid([...RESERVED_NAMES, ...importedNames(IMPORTS)]);
+  models.reserve(schemaIds(contract).map(pascalCase));
+  models.split(contract);
   const rendered: Rendered[] = [];
   const skipped: ContractOperation[] = [];
   /** What each `_result` returns: defined after the models. */
@@ -630,7 +641,7 @@ export function renderPythonClient(
     // What a call that takes the declared answers as values returns has a
     // name.
     const result = errors.size > 0 || successes.size > 0 || headers.size > 0
-      ? `${base}Result`
+      ? models.claim(`${base}Result`)
       : undefined;
     if (result) {
       results.push(
