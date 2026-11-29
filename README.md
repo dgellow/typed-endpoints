@@ -1732,6 +1732,14 @@ Options:
   that share an `operationId`, is an error (default: `failOnError`). With
   `failOnError: false, strict: false` such a route is logged and left out
 
+A schema that refers to itself (through a getter or `z.lazy()`) is described by
+Zod's own JSON Schema, with each cycle broken by a reference to a component: a
+schema with `.meta({ id })` is the component of that name, another is named
+after the operation (`TreesCreateBody`, `TreesCreateResponse0`). When the two
+sides of a named schema differ (a default, an object's unknown keys), the output
+side is `<id>Output`. A list in the query (an array or a set) is never
+`required`: no occurrence of its key is the empty list.
+
 Every operation gets an `operationId`: the endpoint's own, or one derived from
 method and path (`GET /api/users/[id]` → `usersRetrieve`). `--format routes`
 uses the same ids as keys.
