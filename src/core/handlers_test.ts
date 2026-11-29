@@ -437,13 +437,13 @@ Deno.test("a request that fails validation is a 400 that names the part and each
       },
     }),
   });
-  const post = (body: string, query = "", headers?: HeadersInit) =>
+  const post = (
+    body: string,
+    query = "",
+    headers: HeadersInit = { "content-type": "application/json" },
+  ) =>
     POST(
-      new Request(`http://x/users${query}`, {
-        method: "POST",
-        body,
-        ...(headers && { headers }),
-      }),
+      new Request(`http://x/users${query}`, { method: "POST", body, headers }),
     );
 
   const invalid = await post(JSON.stringify({ name: 1, age: 1.5 }));
@@ -497,6 +497,13 @@ Deno.test("a request that fails validation is a 400 that names the part and each
     issues: [],
   });
 
+  // JSON under a type that is not JSON: refused too, by its content type.
+  const plain = await post(JSON.stringify({ name: "Ada", age: 36 }), "", {
+    "Content-Type": "text/plain;charset=UTF-8",
+  });
+  assertEquals(plain.status, 415);
+  assertEquals((await plain.json()).in, "content-type");
+
   assertEquals(reached, false);
 });
 
@@ -516,6 +523,7 @@ Deno.test("a body declared on DELETE reaches the handler parsed, or is refused",
     DELETE(
       new Request("http://x/items", {
         method: "DELETE",
+        headers: { "content-type": "application/json" },
         ...(body !== undefined && { body: JSON.stringify(body) }),
       }),
     );
@@ -550,6 +558,7 @@ Deno.test("a body schema that allows no body accepts a request without one", asy
   const withReason = await DELETE(
     new Request("http://x/items/1", {
       method: "DELETE",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ reason: "spam" }),
     }),
   );

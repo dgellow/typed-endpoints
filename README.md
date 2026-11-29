@@ -1360,17 +1360,17 @@ module does.
 
 What is kept the same on both sides:
 
-|                                                                    | TypeScript handlers                                    | Generated FastAPI module                                                                                                                                                                                                     |
-| ------------------------------------------------------------------ | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A body's types                                                     | not coerced (`"5"` is not a number)                    | checked as JSON against the contract; `2.0` is the integer `2`, as in JavaScript                                                                                                                                             |
-| What is a JSON body                                                | what parses, also as `text/plain`; else a 400 or a 415 | the same, and `NaN`, `Infinity` and `1e999` do not parse                                                                                                                                                                     |
-| Query and path parameters                                          | coerced from text where the schema says so             | read as JavaScript reads text (`0x10` is 16, blank is 0, `Infinity` is refused by that name); a key given twice is a list, and a list that has to be there is empty without its key                                          |
-| Lengths, bounds, patterns, literals, closed objects                | Zod                                                    | the contract's schema, checked by the module; the Pydantic fields state the same constraints                                                                                                                                 |
-| A member that may be left out                                      | `undefined`, absent from the response                  | `None`, which is not written. Where the member may also be null, `None` is `null` when it was set and absent when it was not                                                                                                 |
-| What a handler returns or yields                                   | parsed by the schema before it is sent                 | validated again as plain data, also when it is a model instance: Pydantic trusts an instance, and one built with `model_construct()` or changed afterwards may not fit its model                                             |
-| A request that fails validation                                    | 400 `{ error, in, issues: [{ path, message, code }] }` | the same answer, word for word: the 27 recorded refusals                                                                                                                                                                     |
-| A field name that is not a Python attribute name                   | as written (`from`, `data-id`, `createdAt`)            | a snake-case attribute (`from_`, `data_id`, `created_at`) with the wire name as alias; a request is read by wire names only                                                                                                  |
-| The same object in two operations, or on the two sides of a schema | one type                                               | one class, with a name per place. A handler passes a part of the request on as a part of the response (`root=body`). With a default the sides are two classes: a request may leave the member out, a response has to have it |
+|                                                                    | TypeScript handlers                                       | Generated FastAPI module                                                                                                                                                                                                     |
+| ------------------------------------------------------------------ | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A body's types                                                     | not coerced (`"5"` is not a number)                       | checked as JSON against the contract; `2.0` is the integer `2`, as in JavaScript                                                                                                                                             |
+| What is a JSON body                                                | under a JSON media type, what parses; else a 415 or a 400 | the same, and `NaN`, `Infinity` and `1e999` do not parse                                                                                                                                                                     |
+| Query and path parameters                                          | coerced from text where the schema says so                | read as JavaScript reads text (`0x10` is 16, blank is 0, `Infinity` is refused by that name); a key given twice is a list, and a list that has to be there is empty without its key                                          |
+| Lengths, bounds, patterns, literals, closed objects                | Zod                                                       | the contract's schema, checked by the module; the Pydantic fields state the same constraints                                                                                                                                 |
+| A member that may be left out                                      | `undefined`, absent from the response                     | `None`, which is not written. Where the member may also be null, `None` is `null` when it was set and absent when it was not                                                                                                 |
+| What a handler returns or yields                                   | parsed by the schema before it is sent                    | validated again as plain data, also when it is a model instance: Pydantic trusts an instance, and one built with `model_construct()` or changed afterwards may not fit its model                                             |
+| A request that fails validation                                    | 400 `{ error, in, issues: [{ path, message, code }] }`    | the same answer, word for word: the 27 recorded refusals                                                                                                                                                                     |
+| A field name that is not a Python attribute name                   | as written (`from`, `data-id`, `createdAt`)               | a snake-case attribute (`from_`, `data_id`, `created_at`) with the wire name as alias; a request is read by wire names only                                                                                                  |
+| The same object in two operations, or on the two sides of a schema | one type                                                  | one class, with a name per place. A handler passes a part of the request on as a part of the response (`root=body`). With a default the sides are two classes: a request may leave the member out, a response has to have it |
 
 The description FastAPI serves of the application (`/openapi.json`, `/docs`)
 says what the application answers: for each operation the response model, the
@@ -1581,18 +1581,19 @@ The contract is in the module as data the compiler checks (`static` values of a
 interprets it and words its issues as Zod does. That turned out closer to the
 TypeScript handlers than mapping the schema onto the validation library of the
 language, which is what the Python generator did first, and the Python module
-was changed to do the same. The conformance suite sends 27 requests that have to
+was changed to do the same. The conformance suite sends 29 requests that have to
 be refused (`e2e_tests/conformance/refusals.json` records what the TypeScript
-handlers answer). Compared as JSON values:
+handlers answer). Compared as JSON values (the last column was measured on the
+first 27, before Pydantic's validation of requests was replaced):
 
 |                                                 | axum | FastAPI | FastAPI, validated by Pydantic |
 | ----------------------------------------------- | ---- | ------- | ------------------------------ |
-| Same status, same issues, same words            | 27   | 27      | 1                              |
-| Same status, same issue paths in the same order | 27   | 27      | 19                             |
-| Same status                                     | 27   | 27      | 26                             |
+| Same status, same issues, same words            | 29   | 29      | 1                              |
+| Same status, same issue paths in the same order | 29   | 29      | 19                             |
+| Same status                                     | 29   | 29      | 26                             |
 | Differences the suite declares                  | 0    | 1       | 8                              |
 
-As text the axum answers differ from the TypeScript ones in 25 of the 27: the
+As text the axum answers differ from the TypeScript ones in 25 of the 29: the
 members of an object are written in alphabetical order.
 
 **A Rust client.** `generateRustClient()` (`--format rust-client`) writes a
@@ -1723,9 +1724,14 @@ whose body names the part that failed and each issue, as Zod reports it:
   valid JSON
 - A request without a body is validated as `undefined`: a body schema that is
   `.optional()` accepts it, any other says what is missing
-- A body that is not JSON under a content type that is not JSON (a form post) is
-  a 415 with `in: "content-type"`. JSON under `text/plain`, which `fetch()`
-  sends for a string body when no header is set, is read
+- A body is read as JSON only when its `Content-Type` is a JSON media type
+  (`application/json`, a `+json` subtype). Under any other type it is a 415 with
+  `in: "content-type"`, without being read, also when it would parse: a page on
+  another origin can send `text/plain`, a form or `multipart/form-data` without
+  a CORS preflight. A body without a `Content-Type` is a 415 too (RFC 9110, 8.3:
+  it is then `application/octet-stream`, and the type is not guessed from the
+  content). `fetch()` sends a string body as `text/plain` unless a
+  `Content-Type` is set. An empty body is no body, whatever its type
 - The OpenAPI spec declares this 400 (component `InvalidRequest`) for every
   operation that has a `body`, `query`, `params` or `headers` schema and does
   not declare a 400 of its own

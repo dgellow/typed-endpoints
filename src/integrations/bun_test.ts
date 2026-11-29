@@ -64,6 +64,7 @@ Deno.test("bun createApiHandlers: invalid input is answered with 400", async () 
   const badBody = await users.PUT(
     request("http://localhost/api/users/7", {
       method: "PUT",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: 1 }),
       params: { id: "7" },
     }),

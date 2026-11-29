@@ -289,6 +289,19 @@ class _Answers:
 `.trim();
 
 /**
+ * Fixed part of a module that reads a JSON body or writes declared
+ * headers: what a JSON media type is.
+ */
+const JSON_MEDIA_TYPE = `
+# A JSON media type: application/json, or a subtype with the +json suffix
+# (RFC 6839, 3.1), parameters after it. A body is read as JSON under one, and
+# a content-type a handler gives says which JSON its body is.
+_JSON_MEDIA_TYPE = re.compile(
+    r"application/(?:[!#$%&'*+.^_\`|~0-9a-z-]*\\+)?json[\\t ]*(?:;.*)?", re.IGNORECASE
+)
+`.trim();
+
+/**
  * Fixed part of a module whose operations declare headers: the headers of
  * an answer, as they are sent.
  */
@@ -353,13 +366,6 @@ def _headers(
         return None
     return written
 
-
-# A JSON media type: application/json, or a subtype with the +json suffix
-# (RFC 6839, 3.1), parameters after it. A body is JSON, so a content-type a
-# handler gives says which JSON.
-_JSON_MEDIA_TYPE = re.compile(
-    r"application/(?:[!#$%&'*+.^_\`|~0-9a-z-]*\\+)?json[\\t ]*(?:;.*)?", re.IGNORECASE
-)
 
 # What a header value carries as text: visible ASCII, with tab and space
 # between, or nothing. RFC 9110 (5.5): a field value has no leading or
@@ -1159,7 +1165,7 @@ export function renderFastApi(
   const requests = [
     ...(reads ? [CHECKING, REFUSING] : []),
     ...(takes("params") || takes("query") ? [TEXT] : []),
-    ...(takes("body") ? [BODY] : []),
+    ...(takes("body") ? [JSON_MEDIA_TYPE, BODY] : []),
     ...(takes("query") ? [QUERY] : []),
     ...(takes("params") ? [PARAMS] : []),
     ...(reads ? [DESCRIBED] : []),
@@ -1172,6 +1178,7 @@ export function renderFastApi(
     DUMP,
     ...(answers && headed
       ? [
+        ...(takes("body") ? [] : [JSON_MEDIA_TYPE]),
         HEADERS,
         succeeds ? DECLARED_WITH_HEADERS : FAILURE_WITH_HEADERS,
         respondWithHeaders(succeeds),

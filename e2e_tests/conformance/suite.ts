@@ -55,8 +55,11 @@ export interface Refusal {
   readonly method: string;
   readonly path: string;
   readonly body?: string | undefined;
-  /** Content type of the body; JSON when left out. */
-  readonly type?: string | undefined;
+  /**
+   * Content type of the body; JSON when left out. `null` sends none: the
+   * body goes as bytes, to which `fetch()` adds no type of its own.
+   */
+  readonly type?: string | null | undefined;
 }
 
 const ODD = {
@@ -103,6 +106,11 @@ export const REFUSALS: readonly Refusal[] = [
   { method: "DELETE", path: "/api/notes/n1" },
   { method: "DELETE", path: "/api/notes/n1", body: '{"reason":""}' },
   { ...post("/api/notes", "a=b"), type: "application/x-www-form-urlencoded" },
+  // JSON under a type that is not JSON, or under none: a body is JSON when
+  // its Content-Type says so. Without one it is application/octet-stream
+  // (RFC 9110, 8.3), not a guess.
+  { ...post("/api/notes", { title: "t", tags: [] }), type: "text/plain" },
+  { ...post("/api/notes", { title: "t", tags: [] }), type: null },
   // Text that is not the number it should be; blank text is 0.
   { method: "GET", path: "/api/notes?limit=abc&tag=a" },
   { method: "GET", path: "/api/notes?limit=500" },
@@ -170,13 +178,18 @@ export async function refusals(baseUrl: string): Promise<RefusalAnswer[]> {
   for (const { method, path, body, type } of REFUSALS) {
     const response = await fetch(`${baseUrl}${path}`, {
       method,
-      ...(body !== undefined && {
+      ...(body !== undefined && type === null &&
+        { body: new TextEncoder().encode(body) }),
+      ...(body !== undefined && type !== null && {
         body,
         headers: { "Content-Type": type ?? "application/json" },
       }),
     });
+    const sent = type === undefined ? "" : ` (${type ?? "no content type"})`;
     answers.push({
-      request: `${method} ${path}${body === undefined ? "" : ` ${body}`}`,
+      request: `${method} ${path}${
+        body === undefined ? "" : ` ${body}`
+      }${sent}`,
       status: response.status,
       body: await response.json(),
     });
@@ -1053,20 +1066,48 @@ export function conformance(
   });
 
   test("edge: what counts as a JSON body", async () => {
-    // JSON under text/plain: what fetch() sends for a string body when no
-    // header is set.
-    const plain = await edge('{"flag": true}', "text/plain;charset=UTF-8");
-    assertEquals(plain.status, 200);
+    // JSON is read under a JSON media type: application/json, with
+    // parameters, in any case; a +json subtype.
+    for (
+      const type of [
+        "application/json",
+        "Application/JSON; charset=utf-8",
+        "application/merge-patch+json",
+      ]
+    ) {
+      const json = await edge('{"flag": true}', type);
+      assertEquals(json.status, 200, type);
+    }
 
-    // A form body is not JSON and says so.
-    const form = await send(
-      "POST",
-      "/api/edges",
-      "flag=true",
-      "application/x-www-form-urlencoded",
-    );
-    assertEquals(form.status, 415);
-    await form.body?.cancel();
+    // Under any other type it is refused by its type, without being read:
+    // the three types a page on another origin can send without a CORS
+    // preflight among them.
+    for (
+      const type of [
+        "text/plain;charset=UTF-8",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+        "image/png",
+      ]
+    ) {
+      const refused = await send("POST", "/api/edges", '{"flag": true}', type);
+      assertEquals([refused.status, await refused.json()], [415, {
+        error: `Unsupported content type "${type}": the body has to be JSON`,
+        in: "content-type",
+        issues: [],
+      }], type);
+    }
+
+    // Without a type, a body is application/octet-stream (RFC 9110, 8.3).
+    const untyped = await fetch(`${baseUrl()}/api/edges`, {
+      method: "POST",
+      body: new TextEncoder().encode('{"flag": true}'),
+    });
+    assertEquals([untyped.status, await untyped.json()], [415, {
+      error: "No content type: the body has to be JSON",
+      in: "content-type",
+      issues: [],
+    }]);
 
     // No body at all: a missing value, reported at the root.
     const empty = await fetch(`${baseUrl()}/api/edges`, { method: "POST" });

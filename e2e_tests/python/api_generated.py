@@ -1875,17 +1875,27 @@ def _members_from_text(
     return shaped
 
 
-def _not_json(content_type: str | None) -> JSONResponse:
-    """Answer a body that is not JSON.
+# A JSON media type: application/json, or a subtype with the +json suffix
+# (RFC 6839, 3.1), parameters after it. A body is read as JSON under one, and
+# a content-type a handler gives says which JSON its body is.
+_JSON_MEDIA_TYPE = re.compile(
+    r"application/(?:[!#$%&'*+.^_`|~0-9a-z-]*\+)?json[\t ]*(?:;.*)?", re.IGNORECASE
+)
 
-    A body is taken to be meant as JSON when its Content-Type says so, says
-    text/plain or is not there: a client that sets no header sends a text
-    body as text/plain.
+
+def _unsupported(content_type: str | None) -> JSONResponse | None:
+    """Refuse a body whose Content-Type does not say it is JSON.
+
+    None for a JSON media type. Without a Content-Type a body is
+    application/octet-stream (RFC 9110, 8.3), not guessed at.
     """
-    media = (content_type or "").split(";")[0].strip().lower()
-    if media in {"", "application/json", "text/plain"} or media.endswith("+json"):
-        return _refusal(400, "Invalid JSON body", "json", [])
-    error = f'Unsupported content type "{content_type}": the body has to be JSON'
+    if content_type and _JSON_MEDIA_TYPE.fullmatch(content_type):
+        return None
+    error = (
+        f'Unsupported content type "{content_type}": the body has to be JSON'
+        if content_type
+        else "No content type: the body has to be JSON"
+    )
     return _refusal(415, error, "content-type", [])
 
 
@@ -1911,9 +1921,13 @@ async def _body[T](request: Request, part: _Part[T]) -> T:
 
     A request without a body is checked as a missing value.
     """
-    content_type = request.headers.get("content-type")
     # As JavaScript reads a body: a byte that is not UTF-8 is U+FFFD.
     text = (await request.body()).decode(errors="replace")
+    # An empty body is no body, whatever its content type says.
+    if text.strip():
+        refusal = _unsupported(request.headers.get("content-type"))
+        if refusal is not None:
+            raise _RefusedError(refusal)
     try:
         value: object = _MISSING
         if text.strip():
@@ -1923,7 +1937,7 @@ async def _body[T](request: Request, part: _Part[T]) -> T:
         return _typed("body", part, value)
     except (json.JSONDecodeError, _NotJsonError, RecursionError):
         # Not JSON, or nested deeper than this server follows it.
-        raise _RefusedError(_not_json(content_type)) from None
+        raise _RefusedError(_refusal(400, "Invalid JSON body", "json", [])) from None
 
 
 def _query[T](request: Request, part: _Part[T]) -> T:
@@ -2108,13 +2122,6 @@ def _headers(
         return None
     return written
 
-
-# A JSON media type: application/json, or a subtype with the +json suffix
-# (RFC 6839, 3.1), parameters after it. A body is JSON, so a content-type a
-# handler gives says which JSON.
-_JSON_MEDIA_TYPE = re.compile(
-    r"application/(?:[!#$%&'*+.^_`|~0-9a-z-]*\+)?json[\t ]*(?:;.*)?", re.IGNORECASE
-)
 
 # What a header value carries as text: visible ASCII, with tab and space
 # between, or nothing. RFC 9110 (5.5): a field value has no leading or

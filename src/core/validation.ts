@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { ApiMethodDef, ResponsesDef, ValidatedRequest } from "./types.ts";
+import { isJsonMediaType } from "./media_type.ts";
 import {
   isOptionalField,
   unwrapSchema,
@@ -93,17 +94,26 @@ function issuesOf(error: z.ZodError): ValidationIssue[] {
 }
 
 /**
- * Whether a body with this `Content-Type` is taken to be meant as JSON.
- *
- * No value and `text/plain` count: `fetch()` sends a string body as
- * `text/plain` unless told otherwise, so a client that forgot the header
- * is told its JSON is malformed, not that its content type is wrong.
+ * The refusal of a body whose `Content-Type` does not say it is JSON, or
+ * `undefined` for a JSON media type (`application/json`, a `+json`
+ * subtype). A body without a `Content-Type` is taken to be
+ * `application/octet-stream` (RFC 9110, 8.3), not guessed at: what looks
+ * like JSON under another type is refused too, so that a page on another
+ * origin cannot send a body these handlers read under one of the types
+ * that need no CORS preflight (`text/plain`, a form).
  */
-function meantAsJson(contentType: string | null | undefined): boolean {
-  if (!contentType) return true;
-  const mediaType = contentType.split(";")[0].trim().toLowerCase();
-  return mediaType === "application/json" || mediaType.endsWith("+json") ||
-    mediaType === "text/plain";
+function unsupportedMediaType(
+  contentType: string | null | undefined,
+): ValidationError | undefined {
+  if (contentType && isJsonMediaType(contentType)) return undefined;
+  return {
+    success: false,
+    error: contentType
+      ? `Unsupported content type "${contentType}": the body has to be JSON`
+      : "No content type: the body has to be JSON",
+    type: "content-type",
+    issues: [],
+  };
 }
 
 /**
@@ -190,30 +200,35 @@ export async function validateRequest<
   let body: unknown = undefined;
   if (def.body && method !== "GET" && method !== "HEAD") {
     let rawBody: unknown;
-    try {
-      if (req.text) {
-        const text = await req.text();
-        rawBody = text.trim() === "" ? undefined : JSON.parse(text);
-      } else {
-        rawBody = await req.json();
-      }
-    } catch {
-      // A body that is not JSON and does not claim to be: say which
-      // content type was sent, not that the JSON is malformed.
-      return meantAsJson(req.contentType)
-        ? {
-          success: false,
-          error: "Invalid JSON body",
-          type: "json",
-          issues: [],
+    const invalidJson: ValidationError = {
+      success: false,
+      error: "Invalid JSON body",
+      type: "json",
+      issues: [],
+    };
+    if (req.text) {
+      // An empty body is no body, whatever its content type says.
+      const text = await req.text();
+      if (text.trim() !== "") {
+        const refused = unsupportedMediaType(req.contentType);
+        if (refused) return refused;
+        try {
+          rawBody = JSON.parse(text);
+        } catch {
+          return invalidJson;
         }
-        : {
-          success: false,
-          error:
-            `Unsupported content type "${req.contentType}": the body has to be JSON`,
-          type: "content-type",
-          issues: [],
-        };
+      }
+    } else {
+      // Without the text, a content type that is given has to be JSON.
+      if (req.contentType !== undefined) {
+        const refused = unsupportedMediaType(req.contentType);
+        if (refused) return refused;
+      }
+      try {
+        rawBody = await req.json();
+      } catch {
+        return invalidJson;
+      }
     }
 
     let result: z.ZodSafeParseResult<unknown>;
