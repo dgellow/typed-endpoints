@@ -406,7 +406,8 @@ export default defineConfig({
 ```
 
 By default only endpoints with `public: true` are included in the generated
-spec.
+spec. The CLI writes the same spec: `--format openapi` (`--openapi 3.2.0` for
+3.2).
 
 ### TypeScript Type Generation
 
@@ -1844,7 +1845,10 @@ Vite plugin that generates an OpenAPI 3.1 or 3.2 spec at build time.
 
 Options:
 
-- `routesDir` - Directory to scan (default: "routes/api")
+- `routesDir` - Directory to scan (default: "routes/api"); `routesDirs` for
+  several
+- `config` - Path to the `deno.json` whose import map the route files need: on
+  Deno they are then imported in one subprocess that uses it
 - `outputPath` - Output file path (default: "static/openapi.json")
 - `info` - OpenAPI info object (title, version, description)
 - `servers` - OpenAPI servers array
@@ -1938,8 +1942,12 @@ Options:
   -r, --routes <dir>    Routes directory, repeatable (default: routes/api)
   -o, --output <file>   Output file path (required)
   -f, --format <fmt>    Output format: types, client, routes, protocol, contract,
-                        fastapi, python-client, axum or rust-client
+                        openapi, fastapi, python-client, axum or rust-client
                         (default: types)
+  --openapi <version>   OpenAPI version of --format openapi: 3.1.0 or 3.2.0
+                        (default: 3.1.0)
+  --check               Write nothing; exit 1 if the output file is not what
+                        would be written (for CI: a generated file is current)
   --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
                         (default: fresh; also the layout for Bun, Hono and fetch)
   -p, --protocol <file> Protocol module path (required when --format protocol)
@@ -1954,11 +1962,19 @@ Formats:
   routes   - Runtime route metadata for createHttpExecutor()
   protocol - Branded types from a protocol module
   contract - The routes as JSON: each operation with a JSON Schema per part
+  openapi  - The OpenAPI spec of the routes marked public
   fastapi  - A Python module: Pydantic models, a Handlers protocol and a
              FastAPI router
   python-client - A Python module: Pydantic models and an httpx client
   axum     - A Rust module: serde types, a Handlers trait and an axum router
   rust-client - A Rust module: serde types and a reqwest client
+```
+
+In CI, `--check` with the same options fails the build when a committed
+generated file is not what the generator writes, without writing it:
+
+```bash
+deno run -A jsr:@dgellow/typed-endpoints/cli -r routes/api -o src/api.ts --format client --check
 ```
 
 ## Architecture

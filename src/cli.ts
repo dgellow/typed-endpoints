@@ -1,10 +1,11 @@
 #!/usr/bin/env -S deno run --allow-read --allow-write --allow-run --allow-net --allow-env
 
-import { stat, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import { ROUTE_CONVENTIONS, type RouteConvention } from "./core/routes.ts";
 import { generateContract } from "./contract/index.ts";
+import { generateOpenApiSpec } from "./core/openapi.ts";
 import { generateFastApi, generatePythonClient } from "./python/index.ts";
 import { generateAxum, generateRustClient } from "./rust/index.ts";
 import { generateTypes } from "./tsgen/mod.ts";
@@ -17,6 +18,7 @@ const FORMATS = [
   "routes",
   "protocol",
   "contract",
+  "openapi",
   "fastapi",
   "python-client",
   "axum",
@@ -34,8 +36,12 @@ Options:
   -o, --output <file>   Output file path (required)
   -c, --config <file>   Path to deno.json (auto-detected if not provided)
   -f, --format <fmt>    Output format: types, client, routes, protocol, contract,
-                        fastapi, python-client, axum or rust-client
+                        openapi, fastapi, python-client, axum or rust-client
                         (default: types)
+  --openapi <version>   OpenAPI version of --format openapi: 3.1.0 or 3.2.0
+                        (default: 3.1.0)
+  --check               Write nothing; exit 1 if the output file is not what
+                        would be written (for CI: a generated file is current)
   --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
                         (default: fresh; also the layout for Bun, Hono and fetch)
   -p, --protocol <file> Protocol module path (required when --format protocol)
@@ -49,6 +55,7 @@ Formats:
   routes   - Runtime route metadata for createHttpExecutor()
   protocol - Branded types from a protocol module
   contract - The routes as JSON: each operation with a JSON Schema per part
+  openapi  - The OpenAPI spec of the routes marked public
   fastapi  - A Python module: Pydantic models, a Handlers protocol and a
              FastAPI router
   python-client - A Python module: Pydantic models and an httpx client
@@ -59,6 +66,8 @@ Examples:
   typed-endpoints -r routes/api -o src/api-types.ts
   typed-endpoints -r routes/api -o src/api-client.ts --format client
   typed-endpoints -r routes/api -o src/api-routes.ts --format routes
+  typed-endpoints -r routes/api -o static/openapi.json --format openapi
+  typed-endpoints -r routes/api -o src/api-client.ts --format client --check
   typed-endpoints -r app/api -o src/api-client.ts --format client --convention next
   typed-endpoints --format protocol --protocol ./my-protocol.ts -o src/protocol-types.ts
   typed-endpoints -r routes/api -o server/api_generated.py --format fastapi
@@ -104,6 +113,8 @@ async function main() {
         protocol: { type: "string", short: "p" },
         "client-import": { type: "string" },
         convention: { type: "string" },
+        openapi: { type: "string" },
+        check: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -132,6 +143,7 @@ async function main() {
     | "routes"
     | "protocol"
     | "contract"
+    | "openapi"
     | "fastapi"
     | "python-client"
     | "axum"
@@ -150,90 +162,113 @@ async function main() {
     );
   }
 
-  if (format === "protocol") {
-    if (!args.protocol) {
-      fail("--protocol is required when using --format protocol");
+  const openapi = args.openapi;
+  if (openapi !== undefined) {
+    if (format !== "openapi") fail("--openapi needs --format openapi");
+    if (openapi !== "3.1.0" && openapi !== "3.2.0") {
+      fail(`Invalid OpenAPI version "${openapi}". Must be: 3.1.0, 3.2.0`);
     }
-
-    try {
-      const output = await generateProtocolTypesFromModule(
-        args.protocol,
-        config,
-      );
-      await writeFile(args.output, output);
-      console.log(`Generated protocol types written to ${args.output}`);
-    } catch (error) {
-      console.error(
-        "Error generating protocol types:",
-        error instanceof Error ? error.message : error,
-      );
-      process.exit(1);
-    }
-    return;
+  }
+  if (format === "protocol" && !args.protocol) {
+    fail("--protocol is required when using --format protocol");
   }
 
-  // Default to routes/api if no routes specified
-  const routes = args.routes ?? [];
-  const routesDirs = routes.length > 0 ? routes : ["routes/api"];
-
+  const output = args.output;
+  let text: string;
   try {
-    if (format === "contract") {
-      // The routes as data, for generators in other languages.
-      await generateContract({
-        routesDirs,
-        output: args.output,
-        config,
-        convention,
-      });
-    } else if (format === "fastapi") {
-      // A Python module: Pydantic models and a FastAPI router.
-      await generateFastApi({
-        routesDirs,
-        output: args.output,
-        config,
-        convention,
-      });
-    } else if (format === "python-client") {
-      // A Python module: Pydantic models and an httpx client.
-      await generatePythonClient({
-        routesDirs,
-        output: args.output,
-        config,
-        convention,
-      });
-    } else if (format === "axum") {
-      // A Rust module: serde types and an axum router.
-      await generateAxum({
-        routesDirs,
-        output: args.output,
-        config,
-        convention,
-      });
-    } else if (format === "rust-client") {
-      // A Rust module: serde types and a reqwest client.
-      await generateRustClient({
-        routesDirs,
-        output: args.output,
-        config,
-        convention,
-      });
-    } else {
-      await generateTypes({
-        routesDirs,
-        output: args.output,
-        config,
-        format,
-        clientImport: args["client-import"],
-        convention,
-      });
-    }
-    console.log(`Generated ${format ?? "types"} written to ${args.output}`);
+    text = await generate(format ?? "types", {
+      routesDirs: (args.routes ?? []).length > 0 ? args.routes! : [
+        "routes/api",
+      ],
+      config,
+      convention,
+      protocol: args.protocol,
+      clientImport: args["client-import"],
+      openapi: openapi as "3.1.0" | "3.2.0" | undefined,
+    });
   } catch (error) {
     console.error(
-      "Error generating types:",
+      `Error generating ${format ?? "types"}:`,
       error instanceof Error ? error.message : error,
     );
     process.exit(1);
+  }
+
+  if (args.check) {
+    // What is on disk against what would be written; nothing is written.
+    let current: string | undefined;
+    try {
+      current = await readFile(output, "utf8");
+    } catch {
+      current = undefined;
+    }
+    if (current === text) {
+      console.log(`${output} is current`);
+      return;
+    }
+    console.error(
+      current === undefined
+        ? `${output} does not exist; run the same command without --check`
+        : `${output} is not what the generator writes; run the same command without --check`,
+    );
+    process.exit(1);
+  }
+
+  await writeFile(output, text);
+  console.log(`Generated ${format ?? "types"} written to ${output}`);
+}
+
+/** What a format generates, as the text of its output file. */
+async function generate(
+  format: (typeof FORMATS)[number],
+  options: {
+    readonly routesDirs: readonly string[];
+    readonly config: string | undefined;
+    readonly convention: RouteConvention | undefined;
+    readonly protocol: string | undefined;
+    readonly clientImport: string | undefined;
+    readonly openapi: "3.1.0" | "3.2.0" | undefined;
+  },
+): Promise<string> {
+  const { routesDirs, config, convention } = options;
+  const routes = { routesDirs: [...routesDirs], config, convention };
+  switch (format) {
+    case "protocol":
+      return await generateProtocolTypesFromModule(options.protocol!, config);
+    case "contract":
+      // The routes as data, for generators in other languages.
+      return JSON.stringify(await generateContract(routes), null, 2) + "\n";
+    case "openapi":
+      // As the Vite plugin writes it.
+      return JSON.stringify(
+        await generateOpenApiSpec({
+          routesDirs,
+          config,
+          convention,
+          openapi: options.openapi,
+          strict: true,
+        }),
+        null,
+        2,
+      ) + "\n";
+    case "fastapi":
+      // A Python module: Pydantic models and a FastAPI router.
+      return await generateFastApi(routes);
+    case "python-client":
+      // A Python module: Pydantic models and an httpx client.
+      return await generatePythonClient(routes);
+    case "axum":
+      // A Rust module: serde types and an axum router.
+      return await generateAxum(routes);
+    case "rust-client":
+      // A Rust module: serde types and a reqwest client.
+      return await generateRustClient(routes);
+    default:
+      return await generateTypes({
+        ...routes,
+        format,
+        clientImport: options.clientImport,
+      });
   }
 }
 
