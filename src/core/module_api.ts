@@ -13,10 +13,13 @@
  * `__apiDef` on a handler object, `__methodDef` on a handler function.
  * `readModuleApi()` reads all three shapes.
  *
- * No imports: the type generator loads this file by URL into a subprocess.
+ * Types are all it imports: the type generator loads this file by URL into
+ * a subprocess.
  *
  * @module
  */
+
+import type { RouteSource } from "./routes.ts";
 
 /** HTTP methods a route module can define, in output order. */
 export const MODULE_METHODS: readonly string[] = [
@@ -71,4 +74,26 @@ export function readModuleApi(
   if (def !== undefined && method !== undefined) return { [method]: def };
 
   return undefined;
+}
+
+/**
+ * Import a route file and give its method definitions, as
+ * \`readModuleApi()\` reads them. A module that cannot be imported is an
+ * error that names the file.
+ */
+export async function importRouteApi(
+  source: RouteSource,
+): Promise<Record<string, unknown> | undefined> {
+  let mod: unknown;
+  try {
+    mod = await import(source.url);
+  } catch (cause) {
+    throw new Error(
+      `Failed to import ${source.filePath}: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause },
+    );
+  }
+  return readModuleApi(mod, source.method);
 }

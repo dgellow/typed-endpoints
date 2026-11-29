@@ -11,7 +11,8 @@
  */
 
 import type { ZodType } from "zod";
-import { readModuleApi } from "../core/module_api.ts";
+import { importRouteApi } from "../core/module_api.ts";
+import type { RouteSource } from "../core/routes.ts";
 import { TypeDeclarations, zodToTypeString } from "./zod.ts";
 import {
   isOptionalField,
@@ -19,17 +20,7 @@ import {
   unwrapSchema,
 } from "../core/zod_internals.ts";
 
-/** A route file to import. */
-export interface RouteSource {
-  /** Path as discovered on disk; used in messages. */
-  readonly filePath: string;
-  /** Module URL to import. */
-  readonly url: string;
-  /** URL path in file-route notation, e.g. `/api/users/[id]`. */
-  readonly apiPath: string;
-  /** HTTP method, when the file name states it (Nitro). */
-  readonly method?: string | undefined;
-}
+export type { RouteSource };
 
 /** One HTTP method of a route, with its schemas rendered as type text. */
 export interface ExtractedMethod {
@@ -214,17 +205,7 @@ export async function extractRoutes(
   const routes: ExtractedRoute[] = [];
 
   for (const source of sources) {
-    let mod: unknown;
-    try {
-      mod = await import(source.url);
-    } catch (cause) {
-      throw new Error(
-        `Failed to import ${source.filePath}: ${message(cause)}`,
-        { cause },
-      );
-    }
-
-    const apiDef = readModuleApi(mod, source.method) as
+    const apiDef = await importRouteApi(source) as
       | Record<string, MethodDefLike>
       | undefined;
     if (!apiDef) continue;

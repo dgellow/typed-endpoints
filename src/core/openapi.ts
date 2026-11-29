@@ -7,18 +7,16 @@ import {
 import { z } from "zod";
 import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
-import { readModuleApi } from "./module_api.ts";
+import { importRouteApi } from "./module_api.ts";
 import { denoEval, isDeno } from "./runtime.ts";
 import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
   deriveOperationId,
   filePathToApiPath,
-  fileUrlOf,
   HTTP_METHODS,
-  listRouteFiles,
   type RouteConvention,
-  routeOfFile,
+  routeSources,
 } from "./routes.ts";
 
 /** Extended method def that may include pagination metadata */
@@ -155,37 +153,24 @@ export async function generateOpenApiSpec(
 
   const registry = new OpenAPIRegistry();
 
-  const routeFiles = (await Promise.all(routesDirs.map(listRouteFiles)))
-    .flat();
-
-  // Cache-bust timestamp for fresh imports during build
-  const cacheBuster = `?t=${Date.now()}`;
-
   const problems: string[] = [];
   const operations: Operation[] = [];
   const methodsOfPath = new Map<string, HttpMethod[]>();
 
-  for (const filePath of routeFiles) {
-    // Not every file below the directory is a route in every convention.
-    const route = routeOfFile(filePath, convention);
-    if (!route) continue;
-
+  for (const source of await routeSources(routesDirs, convention, true)) {
+    const { filePath, apiPath } = source;
     let apiDef: ApiDef | undefined;
     try {
-      const fileUrl = await fileUrlOf(filePath) + cacheBuster;
-      apiDef = readModuleApi(await import(fileUrl), route.method) as
-        | ApiDef
-        | undefined;
+      apiDef = await importRouteApi(source) as ApiDef | undefined;
     } catch (error) {
-      if (!strict) console.warn(`Failed to process route ${filePath}:`, error);
-      problems.push(
-        `${filePath}: ${error instanceof Error ? error.message : error}`,
-      );
+      // The message names the file.
+      const problem = error instanceof Error ? error.message : String(error);
+      if (!strict) console.warn(problem);
+      problems.push(problem);
       continue;
     }
     if (!apiDef) continue;
 
-    const apiPath = route.apiPath;
     for (const method of HTTP_METHODS) {
       const def = apiDef[method];
       if (!def) continue;
