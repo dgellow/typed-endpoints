@@ -6,13 +6,11 @@ import {
   apiPathToTemplate,
   capitalize,
   deriveOperationId,
-  fileUrlOf,
   HTTP_METHODS,
   httpMethodToResourceMethod,
-  listRouteFiles,
   pathToResourceSegments,
   type RouteConvention,
-  routeOfFile,
+  routeSources,
 } from "../core/routes.ts";
 import { pathToTypeName } from "./path.ts";
 import { isIdentifier } from "./zod.ts";
@@ -271,29 +269,11 @@ export async function loadEndpoints(
     convention = "fresh",
   } = options;
 
-  const routeFiles = (await Promise.all(routesDirs.map(listRouteFiles)))
-    .flat();
-
   // On Deno, a config means the route files resolve their imports through
   // its import map, which takes a subprocess. Bun and Node resolve from the
   // importing file, so there the modules are imported into this process.
   const inSubprocess = config !== undefined && isDeno();
-
-  // The query string makes each in-process run import the current file,
-  // not a cached module.
-  const cacheBuster = inSubprocess ? "" : `?t=${Date.now()}`;
-  const sources: RouteSource[] = [];
-  for (const filePath of routeFiles.sort()) {
-    // Not every file below the directory is a route in every convention.
-    const route = routeOfFile(filePath, convention);
-    if (!route) continue;
-    sources.push({
-      filePath,
-      url: await fileUrlOf(filePath) + cacheBuster,
-      apiPath: route.apiPath,
-      ...(route.method && { method: route.method }),
-    });
-  }
+  const sources = await routeSources(routesDirs, convention, !inSubprocess);
 
   const extraction = inSubprocess
     ? await extractWithConfig(sources, config, extractOptions)

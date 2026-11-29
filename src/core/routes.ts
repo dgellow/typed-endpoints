@@ -87,6 +87,48 @@ export async function fileUrlOf(path: string): Promise<string> {
   return pathToFileURL(await realpath(path)).href;
 }
 
+/** A route file as the generators import it. */
+export interface RouteSource {
+  /** Path as discovered on disk; used in messages. */
+  readonly filePath: string;
+  /** Module URL to import. */
+  readonly url: string;
+  /** URL path in file-route notation, e.g. `/api/users/[id]`. */
+  readonly apiPath: string;
+  /** HTTP method, when the file name states it (Nitro). */
+  readonly method?: string | undefined;
+}
+
+/**
+ * The route files below each directory, in the order of their paths, that
+ * are routes in the convention: what the generators import.
+ *
+ * @param fresh Give each URL a query string, so that an import in this
+ *   process reads the file as it is now, not a module imported before.
+ *   Not needed in a process of its own.
+ */
+export async function routeSources(
+  dirs: readonly string[],
+  convention: RouteConvention,
+  fresh: boolean,
+): Promise<RouteSource[]> {
+  const files = (await Promise.all(dirs.map(listRouteFiles))).flat().sort();
+  const query = fresh ? `?t=${Date.now()}` : "";
+  const sources: RouteSource[] = [];
+  for (const filePath of files) {
+    // Not every file below the directory is a route in every convention.
+    const route = routeOfFile(filePath, convention);
+    if (!route) continue;
+    sources.push({
+      filePath,
+      url: await fileUrlOf(filePath) + query,
+      apiPath: route.apiPath,
+      ...(route.method && { method: route.method }),
+    });
+  }
+  return sources;
+}
+
 // =============================================================================
 // Paths
 // =============================================================================
