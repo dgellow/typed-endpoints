@@ -16,8 +16,8 @@ Deno.test("E2E: protocolTypesPlugin generates compilable TypeScript", async () =
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const output = await Deno.readTextFile(outputPath);
   assertEquals(output.includes("StepOutput"), true);

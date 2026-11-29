@@ -90,7 +90,7 @@ src/
 │   ├── selection.ts # selection(), selectOf(), parseSelect(): ?select=id,author(name)
 │   ├── selection_types.ts # Type-level select-string parser (ParseSelect, Selected, Selection)
 │   └── dependent_types.ts # Type-level functions (ResponseFamily, Apply, Resolve); no imports
-├── integrations/   # fresh, bun, hono, next, sveltekit, astro, nitro, fetch; vite (build-time)
+├── integrations/   # fresh, bun, hono, next, sveltekit, astro, nitro, fetch; vite (generated files, in build and dev)
 ├── client/         # Typed HTTP client
 │   └── sse.ts      # Incremental text/event-stream parser
 ├── protocol/       # Multi-step protocol DSL (experimental)

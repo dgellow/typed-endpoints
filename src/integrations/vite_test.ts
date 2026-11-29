@@ -16,10 +16,10 @@ Deno.test("openApiPlugin returns plugin with correct metadata", async (t) => {
 });
 
 // =============================================================================
-// closeBundle Hook
+// buildStart Hook
 // =============================================================================
 
-Deno.test("openApiPlugin closeBundle generates spec file", async (t) => {
+Deno.test("openApiPlugin buildStart generates spec file", async (t) => {
   const tmpDir = await Deno.makeTempDir();
   const outputPath = `${tmpDir}/openapi.json`;
 
@@ -30,8 +30,8 @@ Deno.test("openApiPlugin closeBundle generates spec file", async (t) => {
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const spec = JSON.parse(await Deno.readTextFile(outputPath));
   await assertSnapshot(t, spec);
@@ -39,7 +39,7 @@ Deno.test("openApiPlugin closeBundle generates spec file", async (t) => {
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("openApiPlugin closeBundle creates nested directories", async () => {
+Deno.test("openApiPlugin buildStart creates nested directories", async () => {
   const tmpDir = await Deno.makeTempDir();
   const outputPath = `${tmpDir}/deep/nested/dir/spec.json`;
 
@@ -49,8 +49,8 @@ Deno.test("openApiPlugin closeBundle creates nested directories", async () => {
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const spec = JSON.parse(await Deno.readTextFile(outputPath));
   assertEquals(spec.openapi, "3.1.0");
@@ -58,7 +58,7 @@ Deno.test("openApiPlugin closeBundle creates nested directories", async () => {
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("openApiPlugin closeBundle does not throw with failOnError: false", async () => {
+Deno.test("openApiPlugin buildStart does not throw with failOnError: false", async () => {
   const plugin = openApiPlugin({
     routesDir: "nonexistent/directory",
     outputPath: "/tmp/typed-endpoints-test-never-written.json",
@@ -66,13 +66,13 @@ Deno.test("openApiPlugin closeBundle does not throw with failOnError: false", as
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
 
   // Lenient: the error is logged, and the build goes on.
-  await closeBundle();
+  await buildStart();
 });
 
-Deno.test("openApiPlugin closeBundle passes generator options through", async (t) => {
+Deno.test("openApiPlugin buildStart passes generator options through", async (t) => {
   const tmpDir = await Deno.makeTempDir();
   const outputPath = `${tmpDir}/openapi.json`;
 
@@ -88,8 +88,8 @@ Deno.test("openApiPlugin closeBundle passes generator options through", async (t
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const spec = JSON.parse(await Deno.readTextFile(outputPath));
   await assertSnapshot(t, spec);
@@ -112,7 +112,7 @@ Deno.test("protocolTypesPlugin returns plugin with correct metadata", async (t) 
   });
 });
 
-Deno.test("protocolTypesPlugin closeBundle generates types file", async (t) => {
+Deno.test("protocolTypesPlugin buildStart generates types file", async (t) => {
   const tmpDir = await Deno.makeTempDir();
   const outputPath = `${tmpDir}/protocol-types.ts`;
 
@@ -123,8 +123,8 @@ Deno.test("protocolTypesPlugin closeBundle generates types file", async (t) => {
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const output = await Deno.readTextFile(outputPath);
   assertEquals(output.includes("StepOutput"), true);
@@ -134,7 +134,7 @@ Deno.test("protocolTypesPlugin closeBundle generates types file", async (t) => {
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("protocolTypesPlugin closeBundle creates nested directories", async () => {
+Deno.test("protocolTypesPlugin buildStart creates nested directories", async () => {
   const tmpDir = await Deno.makeTempDir();
   const outputPath = `${tmpDir}/deep/nested/types.ts`;
 
@@ -145,8 +145,8 @@ Deno.test("protocolTypesPlugin closeBundle creates nested directories", async ()
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await closeBundle();
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await buildStart();
 
   const output = await Deno.readTextFile(outputPath);
   assertEquals(output.includes("StepOutput"), true);
@@ -154,7 +154,7 @@ Deno.test("protocolTypesPlugin closeBundle creates nested directories", async ()
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("protocolTypesPlugin closeBundle does not throw with failOnError: false", async () => {
+Deno.test("protocolTypesPlugin buildStart does not throw with failOnError: false", async () => {
   const plugin = protocolTypesPlugin({
     protocolModule: "nonexistent/protocol.ts",
     outputPath: "/tmp/typed-endpoints-test-never-written.ts",
@@ -162,34 +162,34 @@ Deno.test("protocolTypesPlugin closeBundle does not throw with failOnError: fals
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
 
   // Lenient: the error is logged, and the build goes on.
-  await closeBundle();
+  await buildStart();
 });
 
 // =============================================================================
 // failOnError
 // =============================================================================
 
-Deno.test("openApiPlugin closeBundle rejects on failure by default", async () => {
+Deno.test("openApiPlugin buildStart rejects on failure by default", async () => {
   const plugin = openApiPlugin({
     routesDir: "nonexistent/directory",
     outputPath: "/tmp/typed-endpoints-test-never-written.json",
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await assertRejects(() => closeBundle());
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await assertRejects(() => buildStart());
 });
 
-Deno.test("protocolTypesPlugin closeBundle rejects on failure by default", async () => {
+Deno.test("protocolTypesPlugin buildStart rejects on failure by default", async () => {
   const plugin = protocolTypesPlugin({
     protocolModule: "nonexistent/protocol.ts",
     outputPath: "/tmp/typed-endpoints-test-never-written.ts",
   });
 
   // deno-lint-ignore no-explicit-any
-  const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
-  await assertRejects(() => closeBundle());
+  const buildStart = (plugin as any).buildStart as () => Promise<void>;
+  await assertRejects(() => buildStart());
 });

@@ -388,7 +388,8 @@ How the integrations are verified:
 
 ### OpenAPI Generation
 
-Add the Vite plugin to generate an OpenAPI spec at build time:
+Add the Vite plugin to generate an OpenAPI spec when Vite builds or serves the
+app (see "Vite plugins"):
 
 ```typescript ignore
 // vite.config.ts
@@ -1839,9 +1840,56 @@ Config:
 - `names` - Custom field names: `items`, `nextUrl`, `prevUrl`
 - `extraResponse` - Additional response fields
 
+### Vite plugins
+
+`openApiPlugin()`, `typesPlugin()` and `protocolTypesPlugin()` write one
+generated file each, in `vite build` and in `vite dev`:
+
+- When the build or the dev server starts (`buildStart`), so that the code being
+  built can import the file
+- In `vite dev`, again after each change under the routes directories (or the
+  protocol module's directory) and the paths in `watch`
+- Only when its content changes, so an unchanged file does not trigger a reload
+
+A file that cannot be generated fails `vite build` (`failOnError`, default
+true). In `vite dev` the error is logged, naming the file, and the server goes
+on; the file is written again at the change that fixes it.
+
+In `vite dev` on Deno, each regeneration imports the route files in a new
+subprocess with the `config` given, or else the `deno.json` of the Vite root, so
+that a change to a module a route imports is seen. Without one (or on Node and
+Bun), the routes are imported into the dev server's process, and a module they
+import keeps the version imported first: a change to it is seen after a restart
+of the dev server.
+
+```typescript ignore
+// vite.config.ts
+import { openApiPlugin, typesPlugin } from "@dgellow/typed-endpoints";
+
+export default defineConfig({
+  plugins: [
+    typesPlugin({ format: "client", output: "src/api.ts", watch: ["models"] }),
+    openApiPlugin({ outputPath: "static/openapi.json" }),
+  ],
+});
+```
+
+Options common to the three:
+
+- `failOnError` - Fail `vite build` when the file cannot be generated (default:
+  true)
+- `watch` - More paths whose changes regenerate the file in `vite dev`: the
+  modules the routes import from elsewhere
+
+### `typesPlugin(options)`
+
+Vite plugin that writes what the CLI's `types`, `client` and `routes` formats
+write, with the options of `generateTypes()`: `routesDirs`, `format`,
+`convention`, `config`, `clientImport`, and `output` (required).
+
 ### `openApiPlugin(options)`
 
-Vite plugin that generates an OpenAPI 3.1 or 3.2 spec at build time.
+Vite plugin that generates an OpenAPI 3.1 or 3.2 spec.
 
 Options:
 
@@ -1885,7 +1933,7 @@ uses the same ids as keys.
 
 ### `protocolTypesPlugin(options)`
 
-Vite plugin that generates branded protocol types at build time.
+Vite plugin that generates branded protocol types.
 
 Options:
 

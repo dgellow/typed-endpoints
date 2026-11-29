@@ -153,12 +153,15 @@ export {
 } from "./python/index.ts";
 export { generateAxum, type GenerateAxumOptions } from "./rust/index.ts";
 
-// Vite plugin
+// Vite plugins
 export {
+  type GeneratingPluginOptions,
   openApiPlugin,
   type OpenApiPluginOptions,
   protocolTypesPlugin,
   type ProtocolTypesPluginOptions,
+  typesPlugin,
+  type TypesPluginOptions,
 } from "./integrations/vite.ts";
 
 // Route handlers for any framework
