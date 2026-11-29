@@ -1,5 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { generateContract } from "@/contract/index.ts";
+import { generateOpenApiSpec } from "@/core/openapi.ts";
 
 const FIXTURE = "e2e_tests/fixtures/test-protocol.ts";
 
@@ -378,4 +379,102 @@ Deno.test("CLI rejects an unknown convention", async () => {
     true,
     result.stderr,
   );
+});
+
+Deno.test("CLI --format openapi writes the spec of the public routes, in 3.1 or 3.2", async () => {
+  const output = await Deno.makeTempFile({ suffix: ".json" });
+  // The routes import `@/...`: run from the repository, the CLI finds its
+  // deno.json and loads them in a subprocess that uses its import map.
+  const routesDir = "src/core/fixtures/events/routes/api";
+  try {
+    const v31 = await runCli("-r", routesDir, "-o", output, "-f", "openapi");
+    assertEquals(v31.code, 0, v31.stderr);
+    const written = await Deno.readTextFile(output);
+    assertEquals(
+      written,
+      JSON.stringify(
+        await generateOpenApiSpec({ routesDir, strict: true }),
+        null,
+        2,
+      ) +
+        "\n",
+    );
+    assertEquals(JSON.parse(written).openapi, "3.1.0");
+
+    const v32 = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-f",
+      "openapi",
+      "--openapi",
+      "3.2.0",
+    );
+    assertEquals(v32.code, 0, v32.stderr);
+    assertEquals(JSON.parse(await Deno.readTextFile(output)).openapi, "3.2.0");
+
+    // A version needs the format, and is one of the two.
+    const misplaced = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "--openapi",
+      "3.2.0",
+    );
+    assertEquals(misplaced.code, 1);
+    const unknown = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-f",
+      "openapi",
+      "--openapi",
+      "3.0.0",
+    );
+    assertEquals(unknown.code, 1);
+  } finally {
+    await Deno.remove(output);
+  }
+});
+
+Deno.test("CLI --check tells a current file from a stale or missing one, and writes nothing", async () => {
+  const dir = await Deno.makeTempDir();
+  const output = `${dir}/api.ts`;
+  const args = [
+    "-r",
+    "e2e_tests/fixtures/nested/routes",
+    "-o",
+    output,
+    "-f",
+    "client",
+  ];
+  try {
+    const missing = await runCli(...args, "--check");
+    assertEquals(missing.code, 1);
+    assertEquals(
+      missing.stderr.includes("does not exist"),
+      true,
+      missing.stderr,
+    );
+
+    assertEquals((await runCli(...args)).code, 0);
+    const current = await runCli(...args, "--check");
+    assertEquals(current.code, 0, current.stderr);
+
+    await Deno.writeTextFile(output, "// edited by hand\n");
+    const stale = await runCli(...args, "--check");
+    assertEquals(stale.code, 1);
+    assertEquals(
+      stale.stderr.includes("is not what the generator writes"),
+      true,
+      stale.stderr,
+    );
+    // Nothing was written.
+    assertEquals(await Deno.readTextFile(output), "// edited by hand\n");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

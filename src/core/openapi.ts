@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import { readModuleApi } from "./module_api.ts";
+import { denoEval, isDeno } from "./runtime.ts";
 import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
@@ -56,6 +57,17 @@ export interface OpenApiServer {
 export interface GeneratorOptions {
   /** Directory that holds the route files. Default: `"routes/api"`. */
   readonly routesDir?: string | undefined;
+  /**
+   * Directories that hold the route files, in place of `routesDir`, as the
+   * other generators take them.
+   */
+  readonly routesDirs?: readonly string[] | undefined;
+  /**
+   * Path to a `deno.json` whose import map the route files need. On Deno
+   * they are then imported in one subprocess that uses it, as the other
+   * generators do; elsewhere, and without it, in this process.
+   */
+  readonly config?: string | undefined;
   /**
    * The framework whose route file layout `routesDir` follows. Default:
    * `"fresh"`. See `RouteConvention`.
@@ -133,11 +145,18 @@ export async function generateOpenApiSpec(
     strict = false,
     convention = "fresh",
     openapi = "3.1.0",
+    config,
   } = options;
+  const routesDirs = options.routesDirs ?? [routesDir];
+
+  if (config !== undefined && isDeno()) {
+    return await generateWithConfig({ ...options, routesDirs }, config);
+  }
 
   const registry = new OpenAPIRegistry();
 
-  const routeFiles = await listRouteFiles(routesDir);
+  const routeFiles = (await Promise.all(routesDirs.map(listRouteFiles)))
+    .flat();
 
   // Cache-bust timestamp for fresh imports during build
   const cacheBuster = `?t=${Date.now()}`;
@@ -247,6 +266,45 @@ export async function generateOpenApiSpec(
       })),
     }),
   });
+}
+
+/** Line prefix that marks the result in the subprocess output. */
+const RESULT_MARKER = "__TYPED_ENDPOINTS_OPENAPI__";
+
+/**
+ * Generate the spec in a subprocess that uses the given config, so that
+ * the route files resolve their imports through its import map. It loads
+ * this module by URL, so the same code runs here and there. Route modules
+ * may print while they are imported; the result is the line that starts
+ * with the marker.
+ */
+async function generateWithConfig(
+  options: GeneratorOptions,
+  config: string,
+): Promise<OpenApiDocument31 | OpenApiDocument32> {
+  const moduleUrl = new URL("./openapi.ts", import.meta.url).href;
+  const script = `
+    const { generateOpenApiSpec } = await import(${JSON.stringify(moduleUrl)});
+    try {
+      const spec = await generateOpenApiSpec(JSON.parse(Deno.args[0]));
+      console.log(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(spec));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      Deno.exit(1);
+    }
+  `;
+  const { config: _, ...rest } = options;
+  const { code, stdout, stderr } = await denoEval(config, script, [
+    JSON.stringify(rest),
+  ]);
+  if (code !== 0) throw new Error(stderr.trim());
+  const line = stdout.split("\n").findLast((text) =>
+    text.startsWith(RESULT_MARKER)
+  );
+  if (line === undefined) {
+    throw new Error("OpenAPI generation subprocess produced no result");
+  }
+  return JSON.parse(line.slice(RESULT_MARKER.length));
 }
 
 /** Body of the 400 answer to a request that failed validation. */

@@ -595,3 +595,39 @@ Deno.test("generateOpenApiSpec describes an event stream by its events", async (
   // A query is validated: its 400 is described, as for any operation.
   assertEquals(Object.keys(feed.responses), ["200", "400"]);
 });
+
+Deno.test("generateOpenApiSpec with a config imports the routes in a subprocess, to the same spec", async () => {
+  const routesDir = new URL("./fixtures/headers/routes/api", import.meta.url)
+    .pathname;
+  const inProcess = await generateOpenApiSpec({ routesDir, strict: true });
+  const withConfig = await generateOpenApiSpec({
+    routesDirs: [routesDir],
+    strict: true,
+    config: new URL("../../deno.json", import.meta.url).pathname,
+  });
+  // As JSON, which is what is written: the subprocess's result has been
+  // through JSON, which leaves out members whose value is undefined.
+  assertEquals(withConfig, JSON.parse(JSON.stringify(inProcess)));
+
+  // A route the subprocess cannot import is an error that names it.
+  const broken = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${broken}/api`);
+    await Deno.writeTextFile(
+      `${broken}/api/x.ts`,
+      'throw new Error("boom");\n',
+    );
+    await assertRejects(
+      () =>
+        generateOpenApiSpec({
+          routesDir: `${broken}/api`,
+          strict: true,
+          config: new URL("../../deno.json", import.meta.url).pathname,
+        }),
+      Error,
+      "x.ts",
+    );
+  } finally {
+    await Deno.remove(broken, { recursive: true });
+  }
+});
