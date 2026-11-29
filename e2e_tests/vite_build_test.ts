@@ -118,3 +118,43 @@ Deno.test("vite build: a protocol module that cannot be loaded fails the build a
     await Deno.remove(root, { recursive: true });
   }
 });
+
+Deno.test("vite build: the spec lists the protocols of the modules it is given", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const routes = `${root}/routes/api`;
+    await Deno.mkdir(routes, { recursive: true });
+    await Deno.writeTextFile(`${routes}/health.ts`, ROUTE);
+    const outputPath = `${root}/openapi.json`;
+    const protocol =
+      new URL("./fixtures/test-protocol.ts", import.meta.url).pathname;
+    const { code, stderr } = await viteBuild(root, "openapi", {
+      routesDir: routes,
+      outputPath,
+      config: CONFIG,
+      protocols: [protocol],
+    });
+    assertEquals(code, 0, stderr);
+    const spec = JSON.parse(await Deno.readTextFile(outputPath));
+    assertEquals(Object.keys(spec.paths), ["/api/health"]);
+    assertEquals(
+      spec["x-protocols"].map((entry: { name: string }) => entry.name),
+      ["TestAuth"],
+    );
+
+    // A module that has no protocol fails the build, naming it.
+    const failed = await viteBuild(root, "openapi", {
+      routesDir: routes,
+      outputPath,
+      config: CONFIG,
+      protocols: [`${routes}/health.ts`],
+    });
+    assert(failed.code !== 0, "the build succeeded");
+    assertStringIncludes(
+      failed.stderr,
+      `${routes}/health.ts: a protocol module`,
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});

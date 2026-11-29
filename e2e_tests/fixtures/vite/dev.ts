@@ -53,6 +53,24 @@ export const handler = createApiHandlers({
 `,
 );
 
+// A protocol the spec lists; its module is in a directory of its own.
+const protocols = `${root}/protocols`;
+await Deno.mkdir(protocols, { recursive: true });
+const protocolModule = (name: string) =>
+  `import { z } from "zod";
+import { protocol, step } from "@/protocol/index.ts";
+
+export default protocol({
+  name: "${name}",
+  steps: {
+    ping: step({ name: "ping", request: z.object({}), response: z.object({}) }),
+  },
+  initial: "ping",
+  terminal: ["ping"],
+});
+`;
+await Deno.writeTextFile(`${protocols}/session.ts`, protocolModule("First"));
+
 const errors: string[] = [];
 const logger = createLogger("error");
 const logged = logger.error;
@@ -74,7 +92,11 @@ const server = await createServer({
       config,
       watch: [model],
     }),
-    openApiPlugin({ routesDir: routes, outputPath: spec }),
+    openApiPlugin({
+      routesDir: routes,
+      outputPath: spec,
+      protocols: [`${protocols}/session.ts`],
+    }),
   ],
 });
 await server.listen();
@@ -117,6 +139,10 @@ await Deno.writeTextFile(
 );
 const imported = { client: await changed(client, edited.client) };
 
+// And when a protocol module the spec lists changes.
+await Deno.writeTextFile(`${protocols}/session.ts`, protocolModule("Second"));
+const renamed = { spec: await changed(spec, edited.spec) };
+
 await Deno.writeTextFile(
   `${routes}/broken.ts`,
   'throw new Error("the database URL is not set");\n',
@@ -136,4 +162,6 @@ await new Promise((resolve) => setTimeout(resolve, 2000));
 const repaired = { client: await read(client), spec: await read(spec) };
 
 await server.close();
-console.log(JSON.stringify({ started, edited, imported, broken, repaired }));
+console.log(
+  JSON.stringify({ started, edited, imported, renamed, broken, repaired }),
+);

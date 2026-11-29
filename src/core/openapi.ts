@@ -8,12 +8,16 @@ import { z } from "zod";
 import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import { importRouteApi } from "./module_api.ts";
+import { protocolOfModule } from "../protocol/dsl.ts";
+import { addProtocolsToSpec } from "../protocol/openapi.ts";
+import type { Protocol } from "../protocol/types.ts";
 import { denoEval, isDeno } from "./runtime.ts";
 import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
   deriveOperationId,
   filePathToApiPath,
+  fileUrlOf,
   HTTP_METHODS,
   type RouteConvention,
   routeSources,
@@ -91,6 +95,14 @@ export interface GeneratorOptions {
    * - `true`: both cases throw, with a message that lists every problem.
    */
   readonly strict?: boolean | undefined;
+  /**
+   * Protocol modules whose protocols the spec lists in `x-protocols`, as
+   * `addProtocolsToSpec()` lists them. A protocol module default-exports a
+   * protocol, or exports it as `protocol`; it is imported as the route
+   * files are, with `config` when one is given. A module that cannot be
+   * imported, or that has no protocol, fails the generation in either mode.
+   */
+  readonly protocols?: readonly string[] | undefined;
 }
 
 /** What the generator reads from a route module: `handler.__apiDef`. */
@@ -236,7 +248,7 @@ export async function generateOpenApiSpec(
   const generator = openapi === "3.2.0"
     ? new OpenApiGeneratorV32(registry.definitions)
     : new OpenApiGeneratorV31(registry.definitions);
-  return generator.generateDocument({
+  const document = generator.generateDocument({
     openapi,
     info: {
       title: info.title ?? "API",
@@ -251,6 +263,25 @@ export async function generateOpenApiSpec(
       })),
     }),
   });
+  if (!options.protocols || options.protocols.length === 0) return document;
+  const fresh = `?t=${Date.now()}`;
+  // deno-lint-ignore no-explicit-any
+  const protocols: Protocol<string, any>[] = [];
+  // A protocol is told by its name in `x-protocols`.
+  const named = new Map<string, string>();
+  for (const path of options.protocols) {
+    const url = await fileUrlOf(path) + fresh;
+    const proto = protocolOfModule(await import(url), path);
+    const other = named.get(proto.name);
+    if (other !== undefined) {
+      throw new Error(
+        `two protocols are named "${proto.name}": ${other} and ${path}`,
+      );
+    }
+    named.set(proto.name, path);
+    protocols.push(proto);
+  }
+  return addProtocolsToSpec(document, protocols);
 }
 
 /** Line prefix that marks the result in the subprocess output. */

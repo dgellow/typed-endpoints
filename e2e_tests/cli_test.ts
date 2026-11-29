@@ -1,6 +1,9 @@
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import { generateContract } from "@/contract/index.ts";
 import { generateOpenApiSpec } from "@/core/openapi.ts";
+import { addProtocolsToSpec } from "@/protocol/openapi.ts";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const FIXTURE = "e2e_tests/fixtures/test-protocol.ts";
 
@@ -437,6 +440,125 @@ Deno.test("CLI --format openapi writes the spec of the public routes, in 3.1 or 
     assertEquals(unknown.code, 1);
   } finally {
     await Deno.remove(output);
+  }
+});
+
+Deno.test("CLI --format openapi lists the protocols it is given in x-protocols", async () => {
+  const output = await Deno.makeTempFile({ suffix: ".json" });
+  const routesDir = "src/core/fixtures/events/routes/api";
+  // One default-exports its protocol, the other exports it as `protocol`.
+  const dir = await Deno.makeTempDir();
+  const other = `${dir}/session.ts`;
+  await Deno.writeTextFile(
+    other,
+    `import { z } from "zod";
+import { protocol as define, step } from "@/protocol/index.ts";
+
+export const protocol = define({
+  name: "Session",
+  steps: {
+    ping: step({ name: "ping", request: z.object({}), response: z.object({}) }),
+  },
+  initial: "ping",
+  terminal: ["ping"],
+});
+`,
+  );
+  const protocols = [FIXTURE, other];
+  try {
+    const run = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-f",
+      "openapi",
+      "-p",
+      protocols[0]!,
+      "-p",
+      protocols[1]!,
+    );
+    assertEquals(run.code, 0, run.stderr);
+    const written = JSON.parse(await Deno.readTextFile(output));
+    // What addProtocolsToSpec() gives, in the order they were named, as
+    // JSON writes it.
+    const [first, second] = await Promise.all(
+      protocols.map(async (path) => {
+        const mod = await import(pathToFileURL(resolve(path)).href);
+        return mod.default ?? mod.protocol;
+      }),
+    );
+    assertEquals(
+      written,
+      JSON.parse(JSON.stringify(addProtocolsToSpec(
+        await generateOpenApiSpec({ routesDir, strict: true }),
+        [first, second],
+      ))),
+    );
+    assertEquals(
+      written["x-protocols"].map((entry: { name: string }) => entry.name),
+      ["TestAuth", "Session"],
+    );
+
+    // Two protocols of one name are refused: an entry is told by its name.
+    const twice = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-f",
+      "openapi",
+      "-p",
+      FIXTURE,
+      "-p",
+      "e2e_tests/fixtures/test-protocol-named.ts",
+    );
+    assertEquals(twice.code, 1);
+    assertStringIncludes(twice.stderr, 'two protocols are named "TestAuth"');
+
+    // A module without a protocol fails, naming it.
+    const none = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-f",
+      "openapi",
+      "-p",
+      "src/core/fixtures/events/routes/api/ticks.ts",
+    );
+    assertEquals(none.code, 1);
+    assertStringIncludes(none.stderr, "ticks.ts: a protocol module");
+
+    // A protocol is for these two formats; the protocol format takes one.
+    const elsewhere = await runCli(
+      "-r",
+      routesDir,
+      "-o",
+      output,
+      "-p",
+      FIXTURE,
+    );
+    assertEquals(elsewhere.code, 1);
+    assertStringIncludes(
+      elsewhere.stderr,
+      "--protocol needs --format protocol or --format openapi",
+    );
+    const two = await runCli(
+      "-o",
+      output,
+      "-f",
+      "protocol",
+      "-p",
+      protocols[0]!,
+      "-p",
+      protocols[1]!,
+    );
+    assertEquals(two.code, 1);
+    assertStringIncludes(two.stderr, "--format protocol takes one --protocol");
+  } finally {
+    await Deno.remove(output);
+    await Deno.remove(dir, { recursive: true });
   }
 });
 

@@ -44,7 +44,9 @@ Options:
                         would be written (for CI: a generated file is current)
   --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
                         (default: fresh; also the layout for Bun, Hono and fetch)
-  -p, --protocol <file> Protocol module path (required when --format protocol)
+  -p, --protocol <file> Protocol module: the one of --format protocol, or, with
+                        --format openapi, one whose protocol the spec lists in
+                        x-protocols (repeatable)
   --client-import <mod> Module the client format imports its helper types from
                         (default: @dgellow/typed-endpoints/client)
   -h, --help            Show this help message
@@ -67,6 +69,7 @@ Examples:
   typed-endpoints -r routes/api -o src/api-client.ts --format client
   typed-endpoints -r routes/api -o src/api-routes.ts --format routes
   typed-endpoints -r routes/api -o static/openapi.json --format openapi
+  typed-endpoints -r routes/api -o static/openapi.json --format openapi -p src/checkout.ts
   typed-endpoints -r routes/api -o src/api-client.ts --format client --check
   typed-endpoints -r app/api -o src/api-client.ts --format client --convention next
   typed-endpoints --format protocol --protocol ./my-protocol.ts -o src/protocol-types.ts
@@ -110,7 +113,7 @@ async function main() {
         output: { type: "string", short: "o" },
         config: { type: "string", short: "c" },
         format: { type: "string", short: "f" },
-        protocol: { type: "string", short: "p" },
+        protocol: { type: "string", short: "p", multiple: true },
         "client-import": { type: "string" },
         convention: { type: "string" },
         openapi: { type: "string" },
@@ -169,8 +172,16 @@ async function main() {
       fail(`Invalid OpenAPI version "${openapi}". Must be: 3.1.0, 3.2.0`);
     }
   }
-  if (format === "protocol" && !args.protocol) {
-    fail("--protocol is required when using --format protocol");
+  const protocols = args.protocol ?? [];
+  if (format === "protocol" && protocols.length !== 1) {
+    fail(
+      protocols.length === 0
+        ? "--protocol is required when using --format protocol"
+        : "--format protocol takes one --protocol",
+    );
+  }
+  if (protocols.length > 0 && format !== "protocol" && format !== "openapi") {
+    fail("--protocol needs --format protocol or --format openapi");
   }
 
   const output = args.output;
@@ -182,7 +193,7 @@ async function main() {
       ],
       config,
       convention,
-      protocol: args.protocol,
+      protocols,
       clientImport: args["client-import"],
       openapi: openapi as "3.1.0" | "3.2.0" | undefined,
     });
@@ -225,7 +236,7 @@ async function generate(
     readonly routesDirs: readonly string[];
     readonly config: string | undefined;
     readonly convention: RouteConvention | undefined;
-    readonly protocol: string | undefined;
+    readonly protocols: readonly string[];
     readonly clientImport: string | undefined;
     readonly openapi: "3.1.0" | "3.2.0" | undefined;
   },
@@ -234,7 +245,10 @@ async function generate(
   const routes = { routesDirs: [...routesDirs], config, convention };
   switch (format) {
     case "protocol":
-      return await generateProtocolTypesFromModule(options.protocol!, config);
+      return await generateProtocolTypesFromModule(
+        options.protocols[0]!,
+        config,
+      );
     case "contract":
       // The routes as data, for generators in other languages.
       return JSON.stringify(await generateContract(routes), null, 2) + "\n";
@@ -246,6 +260,7 @@ async function generate(
           config,
           convention,
           openapi: options.openapi,
+          protocols: options.protocols,
           strict: true,
         }),
         null,

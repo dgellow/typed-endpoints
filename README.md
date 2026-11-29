@@ -1918,6 +1918,9 @@ Options:
 - `strict` - Whether a route file that cannot be imported, or two operations
   that share an `operationId`, is an error (default: `failOnError`). With
   `failOnError: false, strict: false` such a route is logged and left out
+- `protocols` - Protocol modules whose protocols the spec lists in `x-protocols`
+  (see "OpenAPI Protocol Extensions"). In `vite dev`, a change in a protocol
+  module's directory writes the spec again
 
 An event stream (`sseEndpoint()`) is a 200 of `text/event-stream`. Each event is
 described as OpenAPI 3.2 describes one (4.14.4): an object whose `event` is the
@@ -2007,7 +2010,9 @@ Options:
                         would be written (for CI: a generated file is current)
   --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
                         (default: fresh; also the layout for Bun, Hono and fetch)
-  -p, --protocol <file> Protocol module path (required when --format protocol)
+  -p, --protocol <file> Protocol module: the one of --format protocol, or, with
+                        --format openapi, one whose protocol the spec lists in
+                        x-protocols (repeatable)
   --client-import <mod> Module the client format imports its helper types from
                         (default: @dgellow/typed-endpoints/client)
   -c, --config <file>   Path to deno.json (auto-detected if not provided)
@@ -3122,6 +3127,17 @@ const entry = protocolToOpenApi(oauth2Protocol);
 const spec = await generateOpenApiSpec({ routesDir: "routes/api" });
 const specWithProtocol = addProtocolToSpec(spec, oauth2Protocol);
 ```
+
+The generators add them themselves when they are given protocol modules: a
+module that default-exports a protocol, or exports it as `protocol`, as
+`--format protocol` reads one. `generateOpenApiSpec({ protocols })`,
+`openApiPlugin({ protocols })` and `--format openapi -p <file>` (repeatable)
+write the spec of the routes with the `x-protocols` of each, in the order they
+are named. A module is imported as the route files are, through `config` when
+one is given; one that has no protocol, or two protocols of one name, fail the
+generation. Checked: `steady validate` (v0.23.0, from source) accepts a 3.1 spec
+with two protocols. Steady reads OpenAPI 3.0 and 3.1 only, so it refuses every
+3.2 spec, with or without protocols (E1002).
 
 The entry for the OAuth reference protocol:
 

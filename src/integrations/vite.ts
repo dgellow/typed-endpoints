@@ -78,7 +78,8 @@ export interface ProtocolTypesPluginOptions extends GeneratingPluginOptions {
 }
 
 /**
- * Vite plugin that writes the OpenAPI spec of the routes marked `public`.
+ * Vite plugin that writes the OpenAPI spec of the routes marked `public`,
+ * and of the protocols of the modules `protocols` names (`x-protocols`).
  */
 export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
   const {
@@ -94,7 +95,12 @@ export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
     name: "typed-endpoints-openapi",
     output: outputPath,
     failOnError,
-    watched: [...routesDirs, ...watch],
+    // A protocol module's directory, as protocolTypesPlugin() watches it.
+    watched: [
+      ...routesDirs,
+      ...(generatorOptions.protocols ?? []).map((path) => dirname(path)),
+      ...watch,
+    ],
     config: generatorOptions.config,
     generate: async (config) =>
       JSON.stringify(

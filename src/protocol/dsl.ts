@@ -1047,6 +1047,35 @@ function isStepKind(element: AnyStep | AnyComposition): element is AnyStep {
 }
 
 /**
+ * The protocol a module defines: its default export, or its export named
+ * `protocol`. What the generators take a protocol module to be.
+ *
+ * @param mod The imported module.
+ * @param path The module's file, for the error.
+ */
+export function protocolOfModule(
+  mod: unknown,
+  path: string,
+  // deno-lint-ignore no-explicit-any
+): Protocol<string, any> {
+  const exports = (typeof mod === "object" && mod !== null ? mod : {}) as {
+    readonly default?: unknown;
+    readonly protocol?: unknown;
+  };
+  const proto = exports.default ?? exports.protocol;
+  if (
+    typeof proto !== "object" || proto === null ||
+    (proto as { __kind?: unknown }).__kind !== "protocol"
+  ) {
+    throw new Error(
+      `${path}: a protocol module default-exports a protocol, or exports it as \`protocol\``,
+    );
+  }
+  // deno-lint-ignore no-explicit-any
+  return proto as Protocol<string, any>;
+}
+
+/**
  * Validate that a protocol is well-formed.
  */
 export function validateProtocol<T extends ProtocolLike>(proto: T): {
