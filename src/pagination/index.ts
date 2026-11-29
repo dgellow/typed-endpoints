@@ -307,6 +307,79 @@ function mergeShapes(a: MutableShape, b: MutableShape): MutableShape {
   return result;
 }
 
+/** `cursor.paginated()`; see `cursor`. */
+function cursorPaginated<
+  TItem extends z.ZodType,
+  TExtraQuery extends MutableShape | undefined = undefined,
+  TExtraResponse extends MutableShape | undefined = undefined,
+  TItemsField extends string = "items",
+  TCursorField extends string = "cursor",
+  TCursorParam extends string = "cursor",
+  TLimitParam extends string = "limit",
+>(
+  config: CursorPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
+    names?: {
+      items?: TItemsField | undefined;
+      cursor?: TCursorField | undefined;
+      cursorParam?: TCursorParam | undefined;
+      limitParam?: TLimitParam | undefined;
+    } | undefined;
+  },
+): WithPage<{
+  query: z.ZodObject<
+    & { [K in TCursorParam]: z.ZodOptional<z.ZodString> }
+    & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
+    & (TExtraQuery extends MutableShape ? TExtraQuery : object)
+  >;
+  response: ResponseObject<
+    MergeZodShapes<
+      MergeZodShapes<
+        ShapeAt<TItemsField, z.ZodArray<TItem>>,
+        ShapeAt<TCursorField, z.ZodOptional<z.ZodString>>
+      >,
+      ExtraShape<TExtraResponse>
+    >
+  >;
+  __pagination: CursorPaginationMeta;
+}, CursorPage<TItem, TExtraResponse>> {
+  const names = config.names ?? {};
+  const itemsField = (names.items ?? "items") as TItemsField;
+  const cursorField = (names.cursor ?? "cursor") as TCursorField;
+  const cursorParam = (names.cursorParam ?? "cursor") as TCursorParam;
+  const limitParam = (names.limitParam ?? "limit") as TLimitParam;
+  const defaultLimit = config.defaultLimit ?? 20;
+  const maxLimit = config.maxLimit ?? 100;
+
+  const queryShape: MutableShape = {
+    [cursorParam]: z.string().optional(),
+    [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
+      defaultLimit,
+    ),
+  };
+
+  if (config.extraQuery) {
+    Object.assign(queryShape, config.extraQuery);
+  }
+
+  const responseShape = responseShapeOf([
+    [itemsField, z.array(config.item)],
+    [cursorField, z.string().optional()],
+  ], config.extraResponse);
+
+  return attachPage({
+    query: z.object(queryShape),
+    response: z.object(responseShape),
+    __pagination: {
+      style: "cursor",
+      items: itemsField,
+      cursor: cursorField,
+      cursorParam,
+      limitParam,
+    },
+    // deno-lint-ignore no-explicit-any
+  }) as any;
+}
+
 /**
  * Cursor-based pagination helper.
  *
@@ -324,79 +397,76 @@ function mergeShapes(a: MutableShape, b: MutableShape): MutableShape {
  * })
  * ```
  */
-export const cursor = {
-  paginated<
-    TItem extends z.ZodType,
-    TExtraQuery extends MutableShape | undefined = undefined,
-    TExtraResponse extends MutableShape | undefined = undefined,
-    TItemsField extends string = "items",
-    TCursorField extends string = "cursor",
-    TCursorParam extends string = "cursor",
-    TLimitParam extends string = "limit",
-  >(
-    config: CursorPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
-      names?: {
-        items?: TItemsField | undefined;
-        cursor?: TCursorField | undefined;
-        cursorParam?: TCursorParam | undefined;
-        limitParam?: TLimitParam | undefined;
-      } | undefined;
-    },
-  ): WithPage<{
-    query: z.ZodObject<
-      & { [K in TCursorParam]: z.ZodOptional<z.ZodString> }
-      & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
-      & (TExtraQuery extends MutableShape ? TExtraQuery : object)
-    >;
-    response: ResponseObject<
-      MergeZodShapes<
-        MergeZodShapes<
-          ShapeAt<TItemsField, z.ZodArray<TItem>>,
-          ShapeAt<TCursorField, z.ZodOptional<z.ZodString>>
-        >,
-        ExtraShape<TExtraResponse>
-      >
-    >;
-    __pagination: CursorPaginationMeta;
-  }, CursorPage<TItem, TExtraResponse>> {
-    const names = config.names ?? {};
-    const itemsField = (names.items ?? "items") as TItemsField;
-    const cursorField = (names.cursor ?? "cursor") as TCursorField;
-    const cursorParam = (names.cursorParam ?? "cursor") as TCursorParam;
-    const limitParam = (names.limitParam ?? "limit") as TLimitParam;
-    const defaultLimit = config.defaultLimit ?? 20;
-    const maxLimit = config.maxLimit ?? 100;
+export const cursor = { paginated: cursorPaginated };
 
-    const queryShape: MutableShape = {
-      [cursorParam]: z.string().optional(),
-      [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
-        defaultLimit,
-      ),
-    };
-
-    if (config.extraQuery) {
-      Object.assign(queryShape, config.extraQuery);
-    }
-
-    const responseShape = responseShapeOf([
-      [itemsField, z.array(config.item)],
-      [cursorField, z.string().optional()],
-    ], config.extraResponse);
-
-    return attachPage({
-      query: z.object(queryShape),
-      response: z.object(responseShape),
-      __pagination: {
-        style: "cursor",
-        items: itemsField,
-        cursor: cursorField,
-        cursorParam,
-        limitParam,
-      },
-      // deno-lint-ignore no-explicit-any
-    }) as any;
+/** `cursorId.paginated()`; see `cursorId`. */
+function cursorIdPaginated<
+  TItem extends z.ZodType,
+  TExtraQuery extends MutableShape | undefined = undefined,
+  TExtraResponse extends MutableShape | undefined = undefined,
+  TItemsField extends string = "items",
+  TCursorIdParam extends string = "after",
+  TIdField extends string = "id",
+  TLimitParam extends string = "limit",
+>(
+  config: CursorIdPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
+    names?: {
+      items?: TItemsField | undefined;
+      cursorIdParam?: TCursorIdParam | undefined;
+      idField?: TIdField | undefined;
+      limitParam?: TLimitParam | undefined;
+    } | undefined;
   },
-};
+): WithPage<{
+  query: z.ZodObject<
+    & { [K in TCursorIdParam]: z.ZodOptional<z.ZodString> }
+    & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
+    & (TExtraQuery extends MutableShape ? TExtraQuery : object)
+  >;
+  response: ResponseObject<
+    MergeZodShapes<
+      ShapeAt<TItemsField, z.ZodArray<TItem>>,
+      ExtraShape<TExtraResponse>
+    >
+  >;
+  __pagination: CursorIdPaginationMeta;
+}, ItemsPage<TItem, TExtraResponse>> {
+  const names = config.names ?? {};
+  const itemsField = (names.items ?? "items") as TItemsField;
+  const cursorIdParam = (names.cursorIdParam ?? "after") as TCursorIdParam;
+  const idField = (names.idField ?? "id") as TIdField;
+  const limitParam = (names.limitParam ?? "limit") as TLimitParam;
+  const defaultLimit = config.defaultLimit ?? 20;
+  const maxLimit = config.maxLimit ?? 100;
+
+  const queryShape: MutableShape = {
+    [cursorIdParam]: z.string().optional(),
+    [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
+      defaultLimit,
+    ),
+  };
+
+  if (config.extraQuery) {
+    Object.assign(queryShape, config.extraQuery);
+  }
+
+  const responseShape = responseShapeOf([
+    [itemsField, z.array(config.item)],
+  ], config.extraResponse);
+
+  return attachPage({
+    query: z.object(queryShape),
+    response: z.object(responseShape),
+    __pagination: {
+      style: "cursorId",
+      items: itemsField,
+      cursorIdParam,
+      idField,
+      limitParam,
+    },
+    // deno-lint-ignore no-explicit-any
+  }) as any;
+}
 
 /**
  * Cursor ID pagination helper (last item's ID becomes cursor).
@@ -412,75 +482,80 @@ export const cursor = {
  * })
  * ```
  */
-export const cursorId = {
-  paginated<
-    TItem extends z.ZodType,
-    TExtraQuery extends MutableShape | undefined = undefined,
-    TExtraResponse extends MutableShape | undefined = undefined,
-    TItemsField extends string = "items",
-    TCursorIdParam extends string = "after",
-    TIdField extends string = "id",
-    TLimitParam extends string = "limit",
-  >(
-    config: CursorIdPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
-      names?: {
-        items?: TItemsField | undefined;
-        cursorIdParam?: TCursorIdParam | undefined;
-        idField?: TIdField | undefined;
-        limitParam?: TLimitParam | undefined;
-      } | undefined;
-    },
-  ): WithPage<{
-    query: z.ZodObject<
-      & { [K in TCursorIdParam]: z.ZodOptional<z.ZodString> }
-      & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
-      & (TExtraQuery extends MutableShape ? TExtraQuery : object)
-    >;
-    response: ResponseObject<
+export const cursorId = { paginated: cursorIdPaginated };
+
+/** `offset.paginated()`; see `offset`. */
+function offsetPaginated<
+  TItem extends z.ZodType,
+  TExtraQuery extends MutableShape | undefined = undefined,
+  TExtraResponse extends MutableShape | undefined = undefined,
+  TItemsField extends string = "items",
+  TTotalField extends string = "total",
+  TOffsetParam extends string = "offset",
+  TLimitParam extends string = "limit",
+>(
+  config: OffsetPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
+    names?: {
+      items?: TItemsField | undefined;
+      total?: TTotalField | undefined;
+      offsetParam?: TOffsetParam | undefined;
+      limitParam?: TLimitParam | undefined;
+    } | undefined;
+  },
+): WithPage<{
+  query: z.ZodObject<
+    & { [K in TOffsetParam]: z.ZodDefault<z.ZodNumber> }
+    & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
+    & (TExtraQuery extends MutableShape ? TExtraQuery : object)
+  >;
+  response: ResponseObject<
+    MergeZodShapes<
       MergeZodShapes<
         ShapeAt<TItemsField, z.ZodArray<TItem>>,
-        ExtraShape<TExtraResponse>
-      >
-    >;
-    __pagination: CursorIdPaginationMeta;
-  }, ItemsPage<TItem, TExtraResponse>> {
-    const names = config.names ?? {};
-    const itemsField = (names.items ?? "items") as TItemsField;
-    const cursorIdParam = (names.cursorIdParam ?? "after") as TCursorIdParam;
-    const idField = (names.idField ?? "id") as TIdField;
-    const limitParam = (names.limitParam ?? "limit") as TLimitParam;
-    const defaultLimit = config.defaultLimit ?? 20;
-    const maxLimit = config.maxLimit ?? 100;
+        ShapeAt<TTotalField, z.ZodNumber>
+      >,
+      ExtraShape<TExtraResponse>
+    >
+  >;
+  __pagination: OffsetPaginationMeta;
+}, OffsetPage<TItem, TExtraResponse>> {
+  const names = config.names ?? {};
+  const itemsField = (names.items ?? "items") as TItemsField;
+  const totalField = (names.total ?? "total") as TTotalField;
+  const offsetParam = (names.offsetParam ?? "offset") as TOffsetParam;
+  const limitParam = (names.limitParam ?? "limit") as TLimitParam;
+  const defaultLimit = config.defaultLimit ?? 20;
+  const maxLimit = config.maxLimit ?? 100;
 
-    const queryShape: MutableShape = {
-      [cursorIdParam]: z.string().optional(),
-      [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
-        defaultLimit,
-      ),
-    };
+  const queryShape: MutableShape = {
+    [offsetParam]: z.coerce.number().int().min(0).default(0),
+    [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
+      defaultLimit,
+    ),
+  };
 
-    if (config.extraQuery) {
-      Object.assign(queryShape, config.extraQuery);
-    }
+  if (config.extraQuery) {
+    Object.assign(queryShape, config.extraQuery);
+  }
 
-    const responseShape = responseShapeOf([
-      [itemsField, z.array(config.item)],
-    ], config.extraResponse);
+  const responseShape = responseShapeOf([
+    [itemsField, z.array(config.item)],
+    [totalField, z.number()],
+  ], config.extraResponse);
 
-    return attachPage({
-      query: z.object(queryShape),
-      response: z.object(responseShape),
-      __pagination: {
-        style: "cursorId",
-        items: itemsField,
-        cursorIdParam,
-        idField,
-        limitParam,
-      },
-      // deno-lint-ignore no-explicit-any
-    }) as any;
-  },
-};
+  return attachPage({
+    query: z.object(queryShape),
+    response: z.object(responseShape),
+    __pagination: {
+      style: "offset",
+      items: itemsField,
+      total: totalField,
+      offsetParam,
+      limitParam,
+    },
+    // deno-lint-ignore no-explicit-any
+  }) as any;
+}
 
 /**
  * Offset-based pagination helper.
@@ -496,79 +571,91 @@ export const cursorId = {
  * })
  * ```
  */
-export const offset = {
-  paginated<
-    TItem extends z.ZodType,
-    TExtraQuery extends MutableShape | undefined = undefined,
-    TExtraResponse extends MutableShape | undefined = undefined,
-    TItemsField extends string = "items",
-    TTotalField extends string = "total",
-    TOffsetParam extends string = "offset",
-    TLimitParam extends string = "limit",
-  >(
-    config: OffsetPaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
-      names?: {
-        items?: TItemsField | undefined;
-        total?: TTotalField | undefined;
-        offsetParam?: TOffsetParam | undefined;
-        limitParam?: TLimitParam | undefined;
-      } | undefined;
-    },
-  ): WithPage<{
-    query: z.ZodObject<
-      & { [K in TOffsetParam]: z.ZodDefault<z.ZodNumber> }
-      & { [K in TLimitParam]: z.ZodDefault<z.ZodNumber> }
-      & (TExtraQuery extends MutableShape ? TExtraQuery : object)
-    >;
-    response: ResponseObject<
+export const offset = { paginated: offsetPaginated };
+
+/** `page.paginated()`; see `page`. */
+function pagePaginated<
+  TItem extends z.ZodType,
+  TExtraQuery extends MutableShape | undefined = undefined,
+  TExtraResponse extends MutableShape | undefined = undefined,
+  TItemsField extends string = "items",
+  TTotalField extends string | undefined = undefined,
+  TTotalPagesField extends string | undefined = undefined,
+  TPageParam extends string = "page",
+  TPerPageParam extends string = "perPage",
+>(
+  config: PagePaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
+    names?: {
+      items?: TItemsField | undefined;
+      total?: TTotalField | undefined;
+      totalPages?: TTotalPagesField | undefined;
+      pageParam?: TPageParam | undefined;
+      perPageParam?: TPerPageParam | undefined;
+    } | undefined;
+  },
+): WithPage<{
+  query: z.ZodObject<
+    & { [K in TPageParam]: z.ZodDefault<z.ZodNumber> }
+    & { [K in TPerPageParam]: z.ZodDefault<z.ZodNumber> }
+    & (TExtraQuery extends MutableShape ? TExtraQuery : object)
+  >;
+  response: ResponseObject<
+    MergeZodShapes<
       MergeZodShapes<
         MergeZodShapes<
           ShapeAt<TItemsField, z.ZodArray<TItem>>,
           ShapeAt<TTotalField, z.ZodNumber>
         >,
-        ExtraShape<TExtraResponse>
-      >
-    >;
-    __pagination: OffsetPaginationMeta;
-  }, OffsetPage<TItem, TExtraResponse>> {
-    const names = config.names ?? {};
-    const itemsField = (names.items ?? "items") as TItemsField;
-    const totalField = (names.total ?? "total") as TTotalField;
-    const offsetParam = (names.offsetParam ?? "offset") as TOffsetParam;
-    const limitParam = (names.limitParam ?? "limit") as TLimitParam;
-    const defaultLimit = config.defaultLimit ?? 20;
-    const maxLimit = config.maxLimit ?? 100;
+        ShapeAt<TTotalPagesField, z.ZodNumber>
+      >,
+      ExtraShape<TExtraResponse>
+    >
+  >;
+  __pagination: PagePaginationMeta;
+}, NumberedPage<TItem, TTotalField, TTotalPagesField, TExtraResponse>> {
+  const names = config.names ?? {};
+  const itemsField = (names.items ?? "items") as TItemsField;
+  const totalField = names.total as TTotalField;
+  const totalPagesField = names.totalPages as TTotalPagesField;
+  const pageParam = (names.pageParam ?? "page") as TPageParam;
+  const perPageParam = (names.perPageParam ?? "perPage") as TPerPageParam;
+  const defaultPerPage = config.defaultPerPage ?? 20;
+  const maxPerPage = config.maxPerPage ?? 100;
 
-    const queryShape: MutableShape = {
-      [offsetParam]: z.coerce.number().int().min(0).default(0),
-      [limitParam]: z.coerce.number().int().min(1).max(maxLimit).default(
-        defaultLimit,
-      ),
-    };
+  const queryShape: MutableShape = {
+    [pageParam]: z.coerce.number().int().min(1).default(1),
+    [perPageParam]: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(maxPerPage)
+      .default(defaultPerPage),
+  };
 
-    if (config.extraQuery) {
-      Object.assign(queryShape, config.extraQuery);
-    }
+  if (config.extraQuery) {
+    Object.assign(queryShape, config.extraQuery);
+  }
 
-    const responseShape = responseShapeOf([
-      [itemsField, z.array(config.item)],
-      [totalField, z.number()],
-    ], config.extraResponse);
+  const responseShape = responseShapeOf([
+    [itemsField, z.array(config.item)],
+    [totalField, z.number()],
+    [totalPagesField, z.number()],
+  ], config.extraResponse);
 
-    return attachPage({
-      query: z.object(queryShape),
-      response: z.object(responseShape),
-      __pagination: {
-        style: "offset",
-        items: itemsField,
-        total: totalField,
-        offsetParam,
-        limitParam,
-      },
-      // deno-lint-ignore no-explicit-any
-    }) as any;
-  },
-};
+  return attachPage({
+    query: z.object(queryShape),
+    response: z.object(responseShape),
+    __pagination: {
+      style: "page",
+      items: itemsField,
+      total: totalField,
+      totalPages: totalPagesField,
+      pageParam,
+      perPageParam,
+    },
+    // deno-lint-ignore no-explicit-any
+  }) as any;
+}
 
 /**
  * Page number pagination helper.
@@ -584,90 +671,66 @@ export const offset = {
  * })
  * ```
  */
-export const page = {
-  paginated<
-    TItem extends z.ZodType,
-    TExtraQuery extends MutableShape | undefined = undefined,
-    TExtraResponse extends MutableShape | undefined = undefined,
-    TItemsField extends string = "items",
-    TTotalField extends string | undefined = undefined,
-    TTotalPagesField extends string | undefined = undefined,
-    TPageParam extends string = "page",
-    TPerPageParam extends string = "perPage",
-  >(
-    config: PagePaginationConfig<TItem, TExtraQuery, TExtraResponse> & {
-      names?: {
-        items?: TItemsField | undefined;
-        total?: TTotalField | undefined;
-        totalPages?: TTotalPagesField | undefined;
-        pageParam?: TPageParam | undefined;
-        perPageParam?: TPerPageParam | undefined;
-      } | undefined;
-    },
-  ): WithPage<{
-    query: z.ZodObject<
-      & { [K in TPageParam]: z.ZodDefault<z.ZodNumber> }
-      & { [K in TPerPageParam]: z.ZodDefault<z.ZodNumber> }
-      & (TExtraQuery extends MutableShape ? TExtraQuery : object)
-    >;
-    response: ResponseObject<
+export const page = { paginated: pagePaginated };
+
+/** `url.paginated()`; see `url`. */
+function urlPaginated<
+  TItem extends z.ZodType,
+  TExtraResponse extends MutableShape | undefined = undefined,
+  TItemsField extends string = "items",
+  TNextUrlField extends string = "next",
+  TPrevUrlField extends string | undefined = undefined,
+>(
+  config: UrlPaginationConfig<TItem, TExtraResponse> & {
+    names?: {
+      items?: TItemsField | undefined;
+      nextUrl?: TNextUrlField | undefined;
+      prevUrl?: TPrevUrlField | undefined;
+    } | undefined;
+  },
+): WithPage<{
+  query: z.ZodObject<MutableShape>;
+  response: ResponseObject<
+    MergeZodShapes<
       MergeZodShapes<
         MergeZodShapes<
-          MergeZodShapes<
-            ShapeAt<TItemsField, z.ZodArray<TItem>>,
-            ShapeAt<TTotalField, z.ZodNumber>
-          >,
-          ShapeAt<TTotalPagesField, z.ZodNumber>
+          ShapeAt<TItemsField, z.ZodArray<TItem>>,
+          ShapeAt<TNextUrlField, z.ZodOptional<z.ZodString>>
         >,
-        ExtraShape<TExtraResponse>
-      >
-    >;
-    __pagination: PagePaginationMeta;
-  }, NumberedPage<TItem, TTotalField, TTotalPagesField, TExtraResponse>> {
-    const names = config.names ?? {};
-    const itemsField = (names.items ?? "items") as TItemsField;
-    const totalField = names.total as TTotalField;
-    const totalPagesField = names.totalPages as TTotalPagesField;
-    const pageParam = (names.pageParam ?? "page") as TPageParam;
-    const perPageParam = (names.perPageParam ?? "perPage") as TPerPageParam;
-    const defaultPerPage = config.defaultPerPage ?? 20;
-    const maxPerPage = config.maxPerPage ?? 100;
+        ShapeAt<TPrevUrlField, z.ZodOptional<z.ZodString>>
+      >,
+      ExtraShape<TExtraResponse>
+    >
+  >;
+  __pagination: UrlPaginationMeta;
+}, UrlPage<TItem, TPrevUrlField, TExtraResponse>> {
+  const names = config.names ?? {};
+  const itemsField = (names.items ?? "items") as TItemsField;
+  const nextUrlField = (names.nextUrl ?? "next") as TNextUrlField;
+  const prevUrlField = names.prevUrl as TPrevUrlField;
 
-    const queryShape: MutableShape = {
-      [pageParam]: z.coerce.number().int().min(1).default(1),
-      [perPageParam]: z.coerce
-        .number()
-        .int()
-        .min(1)
-        .max(maxPerPage)
-        .default(defaultPerPage),
-    };
+  // URL pagination typically doesn't have query params for pagination
+  // (the URLs are in the response)
+  const queryShape: MutableShape = {};
 
-    if (config.extraQuery) {
-      Object.assign(queryShape, config.extraQuery);
-    }
+  const responseShape = responseShapeOf([
+    [itemsField, z.array(config.item)],
+    [nextUrlField, z.string().optional()],
+    [prevUrlField, z.string().optional()],
+  ], config.extraResponse);
 
-    const responseShape = responseShapeOf([
-      [itemsField, z.array(config.item)],
-      [totalField, z.number()],
-      [totalPagesField, z.number()],
-    ], config.extraResponse);
-
-    return attachPage({
-      query: z.object(queryShape),
-      response: z.object(responseShape),
-      __pagination: {
-        style: "page",
-        items: itemsField,
-        total: totalField,
-        totalPages: totalPagesField,
-        pageParam,
-        perPageParam,
-      },
-      // deno-lint-ignore no-explicit-any
-    }) as any;
-  },
-};
+  return attachPage({
+    query: z.object(queryShape),
+    response: z.object(responseShape),
+    __pagination: {
+      style: "url",
+      items: itemsField,
+      nextUrl: nextUrlField,
+      prevUrl: prevUrlField,
+    },
+    // deno-lint-ignore no-explicit-any
+  }) as any;
+}
 
 /**
  * URL-based pagination helper (like GitHub API).
@@ -687,62 +750,4 @@ export const page = {
  * // Response type: { items: Repo[]; links: { next?: string; prev?: string } }
  * ```
  */
-export const url = {
-  paginated<
-    TItem extends z.ZodType,
-    TExtraResponse extends MutableShape | undefined = undefined,
-    TItemsField extends string = "items",
-    TNextUrlField extends string = "next",
-    TPrevUrlField extends string | undefined = undefined,
-  >(
-    config: UrlPaginationConfig<TItem, TExtraResponse> & {
-      names?: {
-        items?: TItemsField | undefined;
-        nextUrl?: TNextUrlField | undefined;
-        prevUrl?: TPrevUrlField | undefined;
-      } | undefined;
-    },
-  ): WithPage<{
-    query: z.ZodObject<MutableShape>;
-    response: ResponseObject<
-      MergeZodShapes<
-        MergeZodShapes<
-          MergeZodShapes<
-            ShapeAt<TItemsField, z.ZodArray<TItem>>,
-            ShapeAt<TNextUrlField, z.ZodOptional<z.ZodString>>
-          >,
-          ShapeAt<TPrevUrlField, z.ZodOptional<z.ZodString>>
-        >,
-        ExtraShape<TExtraResponse>
-      >
-    >;
-    __pagination: UrlPaginationMeta;
-  }, UrlPage<TItem, TPrevUrlField, TExtraResponse>> {
-    const names = config.names ?? {};
-    const itemsField = (names.items ?? "items") as TItemsField;
-    const nextUrlField = (names.nextUrl ?? "next") as TNextUrlField;
-    const prevUrlField = names.prevUrl as TPrevUrlField;
-
-    // URL pagination typically doesn't have query params for pagination
-    // (the URLs are in the response)
-    const queryShape: MutableShape = {};
-
-    const responseShape = responseShapeOf([
-      [itemsField, z.array(config.item)],
-      [nextUrlField, z.string().optional()],
-      [prevUrlField, z.string().optional()],
-    ], config.extraResponse);
-
-    return attachPage({
-      query: z.object(queryShape),
-      response: z.object(responseShape),
-      __pagination: {
-        style: "url",
-        items: itemsField,
-        nextUrl: nextUrlField,
-        prevUrl: prevUrlField,
-      },
-      // deno-lint-ignore no-explicit-any
-    }) as any;
-  },
-};
+export const url = { paginated: urlPaginated };
