@@ -13,7 +13,7 @@ import { fileUrlOf } from "../core/routes.ts";
 import { denoEval, isDeno } from "../core/runtime.ts";
 import type { Protocol } from "./types.ts";
 import { isFieldMapping } from "./mapping.ts";
-import { topologicalSort } from "./dsl.ts";
+import { protocolOfModule, topologicalSort } from "./dsl.ts";
 import { isOptionalField, zodDef, zodType } from "../core/zod_internals.ts";
 import {
   isIdentifier,
@@ -312,9 +312,6 @@ export function generateProtocolTypes(proto: Protocol<string, any>): string {
   return lines.join("\n");
 }
 
-const NOT_A_PROTOCOL =
-  "Module must default-export or named-export 'protocol' a Protocol object";
-
 /**
  * Generate protocol types from a module path.
  *
@@ -337,28 +334,30 @@ export async function generateProtocolTypesFromModule(
   const protocolUrl = await fileUrlOf(protocolModulePath);
 
   if (!isDeno()) {
-    const mod = await import(protocolUrl);
-    const proto = mod.default ?? mod.protocol;
-    if (!proto || proto.__kind !== "protocol") {
-      throw new Error(NOT_A_PROTOCOL);
-    }
+    const proto = protocolOfModule(
+      await import(protocolUrl),
+      protocolModulePath,
+    );
     return generateProtocolTypes(proto) + "\n";
   }
 
   const typegenUrl = new URL("./typegen.ts", import.meta.url).href;
+  const dslUrl = new URL("./dsl.ts", import.meta.url).href;
   const script = `
     const { generateProtocolTypes } = await import("${typegenUrl}");
-    const mod = await import(Deno.args[0]);
-    const proto = mod.default ?? mod.protocol;
-    if (!proto || proto.__kind !== "protocol") {
-      console.error(${JSON.stringify(NOT_A_PROTOCOL)});
+    const { protocolOfModule } = await import("${dslUrl}");
+    try {
+      const proto = protocolOfModule(await import(Deno.args[0]), Deno.args[1]);
+      console.log(generateProtocolTypes(proto));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
       Deno.exit(1);
     }
-    console.log(generateProtocolTypes(proto));
   `;
 
   const { code, stdout, stderr } = await denoEval(config, script, [
     protocolUrl,
+    protocolModulePath,
   ]);
   if (code !== 0) {
     throw new Error(stderr);

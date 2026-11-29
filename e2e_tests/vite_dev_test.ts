@@ -14,6 +14,7 @@ interface Run {
   started: { client?: string; spec?: string };
   edited: { client?: string; spec?: string };
   imported: { client?: string };
+  renamed: { spec?: string };
   broken: {
     client?: string;
     spec?: string;
@@ -49,6 +50,15 @@ Deno.test("vite dev: the generated files follow the routes", async () => {
     // And when a module a route imports changes, in a subprocess.
     assertStringIncludes(run.imported.client ?? "", "b: number;");
 
+    // The spec lists the protocol of the module it is given, and follows
+    // a change to it.
+    const listed = (text: string | undefined) =>
+      (JSON.parse(text ?? "{}")["x-protocols"] ?? []).map((
+        entry: { name: string },
+      ) => entry.name);
+    assertEquals(listed(run.edited.spec), ["First"]);
+    assertEquals(listed(run.renamed.spec), ["Second"]);
+
     // A route that cannot be loaded is reported, by file and error; the
     // server goes on, and the files stay as they were.
     assertEquals(run.broken.errors.length, 2, run.broken.errors.join("\n"));
@@ -57,7 +67,7 @@ Deno.test("vite dev: the generated files follow the routes", async () => {
     }
     assert(run.broken.alive !== undefined && run.broken.alive < 500);
     assertEquals(run.broken.client, run.imported.client);
-    assertEquals(run.broken.spec, run.edited.spec);
+    assertEquals(run.broken.spec, run.renamed.spec);
 
     // Without it again, the files are what they were: nothing to write.
     assertEquals(run.repaired.client, run.imported.client);
