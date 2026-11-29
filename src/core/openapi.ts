@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import { readModuleApi } from "./module_api.ts";
-import { unwrapSchema } from "./zod_internals.ts";
+import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
   deriveOperationId,
@@ -309,16 +309,23 @@ function registerEndpoint(
   }
 
   if (def.query) {
-    request.query = def.query;
+    request.query = queryAsSent(def.query);
   }
 
   // A body is described for every method that declares one, as it is
   // validated for every method that declares one.
+  // A schema that refers to itself is described by Zod's own JSON
+  // Schema, with its definitions as components; it is named after the
+  // operation when it has no name of its own.
+  const base = pascalCase(operationId ?? `${method} ${path}`);
   if (def.body && method !== "GET" && method !== "HEAD") {
-    let bodySchema = def.body;
-    if (def.bodyName) {
-      bodySchema = registry.register(def.bodyName, def.body);
-    }
+    const bodySchema = describedSchema(
+      registry,
+      def.body,
+      "input",
+      def.bodyName,
+      `${base}Body`,
+    );
     request.body = {
       content: {
         "application/json": {
@@ -361,10 +368,13 @@ function registerEndpoint(
       },
     };
   } else if (def.response) {
-    let responseSchema = def.response;
-    if (def.responseName) {
-      responseSchema = registry.register(def.responseName, def.response);
-    }
+    const responseSchema = describedSchema(
+      registry,
+      def.response,
+      "output",
+      def.responseName,
+      `${base}Response`,
+    );
     responses[String(def.status ?? 200)] = {
       description: "Success",
       content: {
@@ -395,10 +405,13 @@ function registerEndpoint(
         ? (value as { schema: z.ZodType; name?: string | undefined }).name
         : undefined;
 
-      let finalSchema = schema;
-      if (name) {
-        finalSchema = registry.register(name, schema);
-      }
+      const finalSchema = describedSchema(
+        registry,
+        schema,
+        "output",
+        name,
+        `${base}Response${status}`,
+      );
 
       responses[status] = {
         description: status === "200" ? "Success" : `Response ${status}`,
@@ -470,6 +483,152 @@ export type OpenApiDocument32 = ReturnType<
 type JsonSchema = Record<string, unknown>;
 
 /**
+ * A schema as it goes into the spec. zod-to-openapi describes one that
+ * refers to itself by recursing until the stack is exhausted, so such a
+ * schema is described by Zod's own JSON Schema instead, which breaks each
+ * cycle with a reference: its definitions become components, named by
+ * their `.meta({ id })` or after `fallback`, and the references point to
+ * them. The schema itself is a component when a cycle goes through it, or
+ * when it has a `name`. Any other schema is left to zod-to-openapi.
+ */
+function describedSchema(
+  registry: OpenAPIRegistry,
+  schema: z.ZodType,
+  io: "input" | "output",
+  name: string | undefined,
+  fallback: string,
+): z.ZodType | JsonSchema {
+  const { $schema: _, $defs = {}, ...root } = z.toJSONSchema(schema, {
+    io,
+    target: "draft-2020-12",
+    cycles: "ref",
+    reused: "inline",
+    // What JSON Schema cannot state becomes `{}` instead of an error.
+    unrepresentable: "any",
+  }) as JsonSchema & { $defs?: Record<string, JsonSchema> };
+  if (!hasCycle(root, $defs)) {
+    return name ? registry.register(name, schema) : schema;
+  }
+  // Zod names a definition without an id `__schema0`, `__schema1`, ...
+  const rootName = name ?? fallback;
+  const names = new Map(
+    Object.keys($defs).map((key) => [
+      key,
+      key.startsWith("__schema")
+        ? `${fallback}${key.slice("__schema".length)}`
+        : key,
+    ]),
+  );
+  const component = (key: string) =>
+    `#/components/schemas/${key === "#" ? rootName : names.get(key)!}`;
+  const rewrite = (json: unknown): unknown => {
+    if (Array.isArray(json)) return json.map(rewrite);
+    if (typeof json !== "object" || json === null) return json;
+    return Object.fromEntries(
+      Object.entries(json).map(([key, value]) => [
+        key,
+        key === "$ref" && typeof value === "string"
+          ? component(definitionOf(value))
+          : rewrite(value),
+      ]),
+    );
+  };
+  // The same id on both sides of a schema can be two JSON Schemas (a
+  // default, an object's unknown keys): the input side is then named
+  // `<id>Input`, so that neither replaces the other.
+  const registered = registeredComponents(registry);
+  for (const key of names.keys()) {
+    const taken = registered.get(names.get(key)!);
+    if (taken !== undefined && taken !== JSON.stringify(rewrite($defs[key]))) {
+      names.set(
+        key,
+        `${names.get(key)!}${io === "input" ? "Input" : "Output"}`,
+      );
+    }
+  }
+  const register = (componentName: string, json: JsonSchema) => {
+    registered.set(componentName, JSON.stringify(json));
+    registry.registerComponent("schemas", componentName, json);
+  };
+  for (const [key, definition] of Object.entries($defs)) {
+    register(names.get(key)!, rewrite(definition) as JsonSchema);
+  }
+  const described = rewrite(root) as JsonSchema;
+  if (name === undefined && !refersTo(root, $defs, "#")) return described;
+  register(rootName, described);
+  return { $ref: component("#") };
+}
+
+const componentsOf = new WeakMap<OpenAPIRegistry, Map<string, string>>();
+
+/** The components `describedSchema()` registered, as JSON text by name. */
+function registeredComponents(registry: OpenAPIRegistry): Map<string, string> {
+  let registered = componentsOf.get(registry);
+  if (!registered) {
+    registered = new Map();
+    componentsOf.set(registry, registered);
+  }
+  return registered;
+}
+
+/** The definition a local `$ref` names: `#` (the root) or a `$defs` key. */
+function definitionOf(ref: string): string {
+  return ref === "#" ? "#" : decodeURIComponent(ref.slice("#/$defs/".length));
+}
+
+/** The local references a JSON Schema makes, by definition. */
+function referencesOf(json: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(json)) {
+    for (const item of json) referencesOf(item, found);
+  } else if (typeof json === "object" && json !== null) {
+    for (const [key, value] of Object.entries(json)) {
+      if (
+        key === "$ref" && typeof value === "string" && value.startsWith("#")
+      ) {
+        found.add(definitionOf(value));
+      } else {
+        referencesOf(value, found);
+      }
+    }
+  }
+  return found;
+}
+
+/** Whether `target` is reached from the root by references. */
+function refersTo(
+  root: JsonSchema,
+  defs: Record<string, JsonSchema>,
+  target: string,
+): boolean {
+  const seen = new Set<string>();
+  const pending = [...referencesOf(root)];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    if (next === target) return true;
+    if (seen.has(next) || next === "#") continue;
+    seen.add(next);
+    pending.push(...referencesOf(defs[next]));
+  }
+  return false;
+}
+
+/** Whether the references of a JSON Schema and its definitions form a cycle. */
+function hasCycle(root: JsonSchema, defs: Record<string, JsonSchema>): boolean {
+  return refersTo(root, defs, "#") ||
+    Object.keys(defs).some((key) =>
+      [...referencesOf(defs[key])].some((ref) =>
+        ref === key || (ref !== "#" && refersTo(defs[ref]!, defs, key))
+      )
+    );
+}
+
+/** `trees create` or `POST /api/trees` as `TreesCreate`, `PostApiTrees`. */
+function pascalCase(text: string): string {
+  return text.split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map((word) => word[0]!.toUpperCase() + word.slice(1)).join("");
+}
+
+/**
  * The schema of one event of a stream with these events, as OpenAPI 3.2
  * describes an event of `text/event-stream` (4.14.4): an object with the
  * fields of the event. `event` is the event's name, and `data` is a string
@@ -528,4 +687,27 @@ function refersToItself(json: unknown): boolean {
       ? typeof value === "string" && value.startsWith("#")
       : refersToItself(value)
   );
+}
+
+/**
+ * The query schema as a client may send it. A list field (an array or a
+ * set) is read from every occurrence of its key, and none is the empty
+ * list (`ApiMethodDef.query`), so it may be left out even when the
+ * schema requires it. The other fields are as declared.
+ */
+function queryAsSent(schema: z.ZodType): z.ZodType {
+  const object = unwrapSchema(schema, "input");
+  if (!(object instanceof z.ZodObject)) return schema;
+  const isRequiredList = (field: z.ZodType) => {
+    const type = zodType(unwrapSchema(field, "input"));
+    return (type === "array" || type === "set") &&
+      !isOptionalField(field, "input");
+  };
+  const fields = Object.entries(object.shape as Record<string, z.ZodType>);
+  if (!fields.some(([, field]) => isRequiredList(field))) return schema;
+  return z.object(Object.fromEntries(
+    fields.map((
+      [name, field],
+    ) => [name, isRequiredList(field) ? field.optional() : field]),
+  ));
 }

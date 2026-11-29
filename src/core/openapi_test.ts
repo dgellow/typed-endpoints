@@ -426,6 +426,78 @@ Deno.test("generateOpenApiSpec lists the headers an answer declares", async () =
   });
 });
 
+Deno.test("generateOpenApiSpec describes a schema that refers to itself with components", async () => {
+  const spec = await generateOpenApiSpec({
+    routesDir: new URL("./fixtures/recursive/routes/api", import.meta.url)
+      .pathname,
+    strict: true,
+  });
+  // deno-lint-ignore no-explicit-any
+  const paths = spec.paths as any;
+  // deno-lint-ignore no-explicit-any
+  const schemas = spec.components?.schemas as any;
+  const post = paths["/api/trees"].post;
+
+  // A body that refers to itself is a component, named after the
+  // operation, whose reference to itself is a reference to the component.
+  assertEquals(post.requestBody.content["application/json"].schema, {
+    $ref: "#/components/schemas/TreesCreateBody",
+  });
+  assertEquals(schemas.TreesCreateBody, {
+    type: "object",
+    properties: {
+      name: { type: "string" },
+      children: {
+        type: "array",
+        items: { $ref: "#/components/schemas/TreesCreateBody" },
+      },
+    },
+    required: ["name", "children"],
+  });
+
+  // A schema that holds recursive ones stays where it is, and they are
+  // components; `z.lazy()` included.
+  const response = post.responses["200"].content["application/json"].schema;
+  assertEquals(response.properties.root, {
+    $ref: "#/components/schemas/TreesCreateResponse0",
+  });
+  assertEquals(
+    schemas.TreesCreateResponse0.properties.children.items,
+    { $ref: "#/components/schemas/TreesCreateResponse0" },
+  );
+  assertEquals(
+    response.properties.extra.$ref.startsWith("#/components/schemas/"),
+    true,
+  );
+
+  // A name of its own is the component's. The input side comes first;
+  // the output side, which the default makes different, does not replace
+  // it, and refers to itself under its own name.
+  const put = paths["/api/trees"].put;
+  assertEquals(put.requestBody.content["application/json"].schema, {
+    $ref: "#/components/schemas/Comment",
+  });
+  assertEquals(put.responses["200"].content["application/json"].schema, {
+    $ref: "#/components/schemas/CommentOutput",
+  });
+  assertEquals(schemas.Comment.required, ["text", "replies"]);
+  assertEquals(schemas.Comment.properties.replies.items, {
+    $ref: "#/components/schemas/Comment",
+  });
+  assertEquals(schemas.CommentOutput.required, ["text", "likes", "replies"]);
+  assertEquals(schemas.CommentOutput.properties.replies.items, {
+    $ref: "#/components/schemas/CommentOutput",
+  });
+
+  // A list in the query may be left out: no occurrence is the empty list.
+  assertEquals(post.parameters, [{
+    schema: { type: "array", items: { type: "string" } },
+    required: false,
+    name: "tag",
+    in: "query",
+  }]);
+});
+
 Deno.test("generateOpenApiSpec describes an event stream by its events", async () => {
   const routesDir = new URL("./fixtures/events/routes/api", import.meta.url)
     .pathname;

@@ -1742,6 +1742,14 @@ the array of its events (`schema: { type: "array", items }`), as the OpenAPI
 media type registry models one. A data schema that refers to itself gets an
 `$id`, so that its `$ref: "#"` is that schema, not the spec.
 
+A schema that refers to itself (through a getter or `z.lazy()`) is described by
+Zod's own JSON Schema, with each cycle broken by a reference to a component: a
+schema with `.meta({ id })` is the component of that name, another is named
+after the operation (`TreesCreateBody`, `TreesCreateResponse0`). When the two
+sides of a named schema differ (a default, an object's unknown keys), the output
+side is `<id>Output`. A list in the query (an array or a set) is never
+`required`: no occurrence of its key is the empty list.
+
 Every operation gets an `operationId`: the endpoint's own, or one derived from
 method and path (`GET /api/users/[id]` → `usersRetrieve`). `--format routes`
 uses the same ids as keys.
