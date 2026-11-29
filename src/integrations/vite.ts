@@ -11,14 +11,16 @@
  * Each writes its file when the build or the dev server starts
  * (`buildStart`), so that the code being built can import it. In `vite dev`
  * it writes it again when a file it reads changes. A file is written only
- * when its content changes.
+ * when its content changes, and is replaced whole: a reader sees the old
+ * file or the new one.
  *
  * @module
  */
 
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
+import { isDraftOf, writeGenerated } from "../core/generated_file.ts";
 import { generateOpenApiSpec, type GeneratorOptions } from "../core/openapi.ts";
 import { isDeno } from "../core/runtime.ts";
 import { generateProtocolTypesFromModule } from "../protocol/typegen.ts";
@@ -178,17 +180,7 @@ function generatingPlugin(generating: Generating): Plugin {
 
   /** Write the file; return whether it changed. */
   async function write(config = generating.config): Promise<boolean> {
-    const content = await generating.generate(config);
-    let current: string | undefined;
-    try {
-      current = await readFile(outputPath, "utf8");
-    } catch {
-      current = undefined;
-    }
-    if (current === content) return false;
-    await mkdir(dirname(outputPath), { recursive: true });
-    await writeFile(outputPath, content);
-    return true;
+    return writeGenerated(outputPath, await generating.generate(config));
   }
 
   /** The error of a run, naming the file and what it is generated from. */
@@ -251,7 +243,7 @@ function generatingPlugin(generating: Generating): Plugin {
       server.watcher.on("all", (_event, path) => {
         const changed = resolve(path);
         // Its own output is not a reason to write it again.
-        if (changed === outputPath) return;
+        if (changed === outputPath || isDraftOf(changed, outputPath)) return;
         if (
           watched.some((dir) =>
             changed === dir || changed.startsWith(dir + sep)
