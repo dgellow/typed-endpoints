@@ -870,3 +870,31 @@ Deno.test("rust axum: with State alone from axum::extract, the rejection of a bo
     true,
   );
 });
+
+Deno.test("rust axum: a default function that is always Some says why it returns an Option", () => {
+  const lines = render(operation({
+    operationId: "defaultsNullable",
+    method: "POST",
+    body: {
+      type: "object",
+      properties: {
+        sku: { default: "x", anyOf: [{ type: "string" }, { type: "null" }] },
+        size: { default: 3, type: "integer" },
+      },
+    },
+  }));
+  const at = (start: string) =>
+    lines.findIndex((line) => line.startsWith(start));
+  // An `Option` that is always `Some`, which serde needs.
+  assertEquals(
+    lines[at("fn default_defaults_nullable_body_sku()") - 1],
+    '#[allow(clippy::unnecessary_wraps, reason = "serde asks for the member\'s type")]',
+  );
+  // Not an `Option`: nothing to say.
+  assertEquals(
+    lines[at("fn default_defaults_nullable_body_size()") - 1].startsWith(
+      "#[allow",
+    ),
+    false,
+  );
+});
