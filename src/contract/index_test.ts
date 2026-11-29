@@ -36,6 +36,7 @@ Deno.test("contract: every operation, ordered by path and method, with its templ
       "POST /api/shapes shapesCreate",
       "GET /api/ticks ticksList",
       "POST /api/trees treesCreate",
+      "GET /api/whoami whoamiList",
     ],
   );
 

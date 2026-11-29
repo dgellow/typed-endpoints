@@ -387,12 +387,13 @@ def _issues(schema: _Schema, value: object, *, text: bool) -> list[InvalidReques
 
 /** What answers a request that does not reach its handler. */
 export const REFUSING = `
-type _PartName = Literal["body", "query", "params"]
+type _PartName = Literal["body", "query", "params", "headers"]
 
 _PREFIX = {
     "body": "Validation error",
     "query": "Query validation error",
     "params": "Params validation error",
+    "headers": "Header validation error",
 }
 
 
@@ -452,7 +453,7 @@ def _is_malformed(path: object) -> bool:
 def _refusal(
     status: int,
     error: str,
-    part: Literal["body", "query", "params", "json", "content-type"],
+    part: Literal["body", "query", "params", "headers", "json", "content-type"],
     issues: list[InvalidRequestIssue],
 ) -> JSONResponse:
     """Answer a request that is refused: which part, and each issue."""
@@ -492,7 +493,7 @@ def _typed[T](name: _PartName, part: _Part[T], value: object) -> T:
         raise _RefusedError(_internal_error()) from None
 `.trim();
 
-/** Query and path values, which arrive as text. */
+/** Query, path and header values, which arrive as text. */
 export const TEXT = `
 # A number as JavaScript reads it from text: a decimal one, or an integer
 # in another base.
@@ -521,9 +522,9 @@ def _number_from_text(text: str) -> float | None:
 def _from_text(root: _Schema, schema: _Schema, value: object) -> object:
     """Turn a value that arrived as text into what its schema asks for.
 
-    Query and path values are text. Where the schema asks for a number, a
-    boolean or a list, the text becomes one before it is checked; text that
-    is not one stays as it is and fails the check.
+    Query, path and header values are text. Where the schema asks for a
+    number, a boolean or a list, the text becomes one before it is checked;
+    text that is not one stays as it is and fails the check.
     """
     schema = _resolved(root, schema)
     if isinstance(value, str):
@@ -643,6 +644,21 @@ def _query[T](request: Request, part: _Part[T]) -> T:
     return _typed("query", part, _from_text(part.schema, part.schema, members))
 `.trim();
 
+/** Reading the headers of a request. */
+export const REQUEST_HEADERS = `
+def _request_headers[T](request: Request, part: _Part[T]) -> T:
+    """Read the headers of a request as their type.
+
+    By lower-case name. A header sent several times is one, its values
+    joined by commas (RFC 9110, 5.3).
+    """
+    given = request.headers
+    members: dict[str, object] = {
+        name: ", ".join(given.getlist(name)) for name in given
+    }
+    return _typed("headers", part, _from_text(part.schema, part.schema, members))
+`.trim();
+
 /** Reading path parameters. */
 export const PARAMS = `
 def _params[T](request: Request, part: _Part[T]) -> T:
@@ -707,6 +723,7 @@ def _described(
     params: _Part[Any] | None = None,
     query: _Part[Any] | None = None,
     body: _Part[Any] | None = None,
+    headers: _Part[Any] | None = None,
 ) -> dict[str, Any]:
     """Describe the request of an operation, for the description FastAPI serves.
 
@@ -715,7 +732,11 @@ def _described(
     what it has to be.
     """
     described: dict[str, Any] = {}
-    parameters = [*_parameters("path", params), *_parameters("query", query)]
+    parameters = [
+        *_parameters("path", params),
+        *_parameters("query", query),
+        *_parameters("header", headers),
+    ]
     if parameters:
         described["parameters"] = parameters
     if body is not None:

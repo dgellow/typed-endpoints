@@ -72,7 +72,7 @@ Deno.test("rust client: a method per operation; a path parameter is an argument"
 
   assertEquals(block(lines, "pub async fn notes_list("), [
     "pub async fn notes_list(&self) -> Result<NotesListResponse, Error> {",
-    '    let answer = self.send(Method::GET, "/notes", &[], None).await?;',
+    '    let answer = self.send(Method::GET, "/notes", &[], &[], None).await?;',
     "    answer.success()",
     "}",
   ]);
@@ -86,7 +86,7 @@ Deno.test("rust client: a method per operation; a path parameter is an argument"
     ") -> Result<NotesUpdateResponse, Error> {",
     '    let path = format!("/notes/{}", runtime::segment(id)?);',
     "    let body = runtime::body(body)?;",
-    "    let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;",
+    "    let answer = self.send(Method::PUT, &path, &[], &[], Some(body)).await?;",
     "    answer.success()",
     "}",
   ]);
@@ -100,7 +100,7 @@ Deno.test("rust client: a method per operation; a path parameter is an argument"
   // Without a response there is nothing to read.
   assertEquals(block(lines, "pub async fn notes_clear("), [
     "pub async fn notes_clear(&self) -> Result<(), Error> {",
-    '    let answer = self.send(Method::DELETE, "/notes", &[], None).await?;',
+    '    let answer = self.send(Method::DELETE, "/notes", &[], &[], None).await?;',
     "    answer.done()",
     "}",
   ]);
@@ -145,7 +145,7 @@ Deno.test("rust client: declared successes are a success type, told apart by sta
   // A status that is neither declared success is an error, not the
   // response.
   assertEquals(block(lines, "pub async fn notes_update(").slice(-7), [
-    "    let answer = self.send(Method::PUT, &path, &[], Some(body)).await?;",
+    "    let answer = self.send(Method::PUT, &path, &[], &[], Some(body)).await?;",
     "    match answer.status() {",
     "        200 => Ok(NotesUpdateSuccess::Ok(answer.success()?)),",
     "        201 => Ok(NotesUpdateSuccess::Created(answer.success()?)),",
@@ -227,7 +227,7 @@ Deno.test("rust client: an operation without declared successes is written as be
     "    id: &str,",
     ") -> Result<NotesRetrieveResponse, NotesRetrieveError> {",
     '    let path = format!("/notes/{}", runtime::segment(id)?);',
-    "    let answer = self.send(Method::GET, &path, &[], None).await?;",
+    "    let answer = self.send(Method::GET, &path, &[], &[], None).await?;",
     "    match answer.status() {",
     "        404 => Err(NotesRetrieveError::NotFound(answer.declared()?)),",
     "        _ => Ok(answer.success()?),",
@@ -394,7 +394,9 @@ Deno.test("rust client: declared headers are read into their struct and returned
     "    body: &NotesCreateBody,",
     ") -> Result<NotesCreateReply, NotesCreateError> {",
     "    let body = runtime::body(body)?;",
-    '    let answer = self.send(Method::POST, "/notes", &[], Some(body)).await?;',
+    "    let answer = self",
+    '        .send(Method::POST, "/notes", &[], &[], Some(body))',
+    "        .await?;",
     "    match answer.status() {",
     "        503 => Err(NotesCreateError::ServiceUnavailable(WithHeaders {",
     "            body: answer.declared()?,",
@@ -410,7 +412,7 @@ Deno.test("rust client: declared headers are read into their struct and returned
   // Without a body, the headers are the success.
   assertEquals(block(lines, "pub async fn notes_clear("), [
     "pub async fn notes_clear(&self) -> Result<NotesClearHeaders204, Error> {",
-    '    let answer = self.send(Method::DELETE, "/notes", &[], None).await?;',
+    '    let answer = self.send(Method::DELETE, "/notes", &[], &[], None).await?;',
     "    answer.done_with_headers()",
     "}",
   ]);

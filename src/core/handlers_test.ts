@@ -1308,6 +1308,48 @@ Deno.test("request headers: a schema of names that are not lower-case is refused
   );
 });
 
+Deno.test("request headers: a header read as a list is refused, and one split by a transform is not", async () => {
+  const refusal = (headers: z.ZodType) => {
+    try {
+      createApiHandlers({ GET: endpoint({ headers, handler: () => {} }) });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return undefined;
+  };
+  const list =
+    'GET: `headers` reads "accept" as a list, and a header is one text value: the values of a header sent several times are joined by commas; split them in a transform (`z.string().transform(...)`)';
+  assertEquals(
+    refusal(z.object({ accept: z.array(z.string()) })),
+    list,
+  );
+  assertEquals(
+    refusal(z.object({ accept: z.array(z.string()).optional() })),
+    list,
+  );
+  assertEquals(
+    refusal(z.object({ accept: z.tuple([z.string()]) })),
+    list,
+  );
+
+  const split = z.object({
+    accept: z.string().transform((text) => text.split(/, */)),
+  });
+  assertEquals(refusal(split), undefined);
+  const { GET } = createApiHandlers({
+    GET: endpoint({
+      headers: split,
+      response: z.object({ accept: z.array(z.string()) }),
+      handler: (_request, { headers }) => ({ accept: headers.accept }),
+    }),
+  });
+  const request = new Request("http://x/");
+  request.headers.append("accept", "a/b");
+  request.headers.append("accept", "c/d");
+  const answer = await GET(request);
+  assertEquals(await answer.json(), { accept: ["a/b", "c/d"] });
+});
+
 Deno.test("request headers: an event stream reads them too", async () => {
   const { GET } = createApiHandlers({
     GET: sseEndpoint({

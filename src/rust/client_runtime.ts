@@ -122,6 +122,8 @@ pub struct Pages<'a, P> {
     /// The method of the client, for messages.
     call: &'static str,
     method: Method,
+    /// The headers of the call, sent with every page.
+    headers: Vec<(String, String)>,
     meta: &'static runtime::Pagination,
     /// What to ask for next; nothing once the list has ended.
     next: Option<Result<runtime::Ask, Error>>,
@@ -138,19 +140,27 @@ impl<'a, P: DeserializeOwned> Pages<'a, P> {
         method: Method,
         path: Result<String, Error>,
         query: Result<Vec<(String, String)>, Error>,
+        headers: Result<Vec<(String, String)>, Error>,
         meta: &'static runtime::Pagination,
     ) -> Self {
         // A request that cannot be written is the error of the first call.
-        let first = path.and_then(|path| {
-            Ok(runtime::Ask {
-                url: format!("{}{path}", client.base_url),
-                query: query?,
-            })
-        });
+        let (first, headers) = match headers {
+            Ok(headers) => (
+                path.and_then(|path| {
+                    Ok(runtime::Ask {
+                        url: format!("{}{path}", client.base_url),
+                        query: query?,
+                    })
+                }),
+                headers,
+            ),
+            Err(error) => (Err(error), Vec::new()),
+        };
         Self {
             client,
             call,
             method,
+            headers,
             meta,
             next: Some(first),
             size: None,
@@ -184,6 +194,7 @@ impl<'a, P: DeserializeOwned> Pages<'a, P> {
             self.method.clone(),
             &ask.url,
             &ask.query,
+            &self.headers,
             None,
         )
         .await?;
@@ -325,15 +336,26 @@ mod runtime {
     /// A query as the pairs of a query string. A member that is not set is
     /// left out, and a list repeats its name.
     pub(super) fn pairs<Q: Serialize>(query: &Q) -> Result<Vec<(String, String)>, Error> {
+        written("query", query)
+    }
+
+    /// The headers of a request as names and values, as [pairs] writes a
+    /// query: a header that is not set is not sent.
+    pub(super) fn headers<H: Serialize>(headers: &H) -> Result<Vec<(String, String)>, Error> {
+        written("headers", headers)
+    }
+
+    /// The members of a query or of headers as names and texts.
+    fn written<T: Serialize>(part: &str, value: &T) -> Result<Vec<(String, String)>, Error> {
         let unwritable = |name: &str| {
             Error::Request(format!(
-                "the query member {name:?} is not a value or a list of values"
+                "the {part} member {name:?} is not a value or a list of values"
             ))
         };
-        let Value::Object(members) = serde_json::to_value(query)
-            .map_err(|error| Error::Request(format!("the query cannot be written: {error}")))?
+        let Value::Object(members) = serde_json::to_value(value)
+            .map_err(|error| Error::Request(format!("the {part} cannot be written: {error}")))?
         else {
-            return Err(Error::Request("the query is not an object".to_owned()));
+            return Err(Error::Request(format!("the {part} is not an object")));
         };
         let mut pairs = Vec::with_capacity(members.len());
         for (name, value) in members {
@@ -419,17 +441,22 @@ mod runtime {
         }
     }
 
-    /// Sends a request and reads its answer whole.
+    /// Sends a request and reads its answer whole. A header given here
+    /// is sent in place of one of the same name the HTTP client has.
     pub(super) async fn send(
         http: &reqwest::Client,
         method: Method,
         url: &str,
         query: &[(String, String)],
+        headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<Answer, Error> {
         let mut request = http.request(method, url);
         if !query.is_empty() {
             request = request.query(query);
+        }
+        for (name, value) in headers {
+            request = request.header(name, value);
         }
         if let Some(body) = body {
             request = request

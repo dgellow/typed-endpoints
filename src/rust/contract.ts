@@ -147,6 +147,7 @@ export class RustContract {
       readonly params?: string | undefined;
       readonly query?: string | undefined;
       readonly body?: string | undefined;
+      readonly headers?: string | undefined;
       readonly response?: string | undefined;
     },
   ): string {
@@ -160,6 +161,7 @@ export class RustContract {
       `        params: ${part(parts.params)},`,
       `        query: ${part(parts.query)},`,
       `        body: ${part(parts.body)},`,
+      `        headers: ${part(parts.headers)},`,
       `        response: ${part(parts.response)},`,
       "    };",
     ]);

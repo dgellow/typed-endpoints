@@ -114,7 +114,7 @@ src/
 │   └── generate.ts # types / client / routes output formats
 ├── contract/       # generateContract(): the routes as data, JSON Schema per part
 │   └── types.ts    # TypeGraph: schemas as named, shared types with cycles marked
-├── python/         # Pydantic models (models.ts), a FastAPI module (fastapi.ts), the contract as dicts (schema.ts), the runtime that checks requests against it (fastapi_runtime.ts), an httpx client (client.ts), layout as ruff formats (format.ts)
+├── python/         # Pydantic models (models.ts), a FastAPI module (fastapi.ts), the contract as dicts (schema.ts), the runtime that checks requests against it (fastapi_runtime.ts), an httpx client (client.ts), numbers as JavaScript writes them (javascript_number.ts), layout as ruff formats (format.ts)
 ├── rust/           # serde types (models.ts), the contract as statics (contract.ts), the runtime that checks against it (runtime.ts), the axum module (axum.ts), a reqwest client (client.ts, client_runtime.ts)
 ├── cli.ts          # CLI entry point
 └── mod.ts          # Main module exports
@@ -259,7 +259,7 @@ application (`./scripts/test-python`) and the generated axum server
 difference is declared where the suite is called (`Difference`); a declared
 difference is asserted, not skipped; one that no server declares any more is
 removed with its branch. `refusals.json` records what the TypeScript handlers
-answer to 29 requests they refuse, and every server answers the same, word for
+answer to 32 requests they refuse, and every server answers the same, word for
 word.
 
 The Python generator writes one module: Pydantic models, a `Handlers` protocol,

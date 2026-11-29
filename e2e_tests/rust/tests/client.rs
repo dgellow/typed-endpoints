@@ -297,3 +297,43 @@ async fn a_union_and_a_type_inside_itself_cross_the_wire() {
     assert_eq!(measured.depth, 3);
     assert_eq!(measured.root, tree);
 }
+
+#[tokio::test]
+#[ignore = "needs a server: run by ./scripts/test-rust"]
+async fn request_headers_are_an_argument_of_their_type() {
+    let headers = api::WhoamiListRequestHeaders {
+        authorization: "Bearer abc".to_owned(),
+        x_attempt: 3,
+        x_trace_id: None,
+    };
+    let mine = client()
+        .whoami_list(&headers)
+        .await
+        .expect("the call succeeds");
+    assert_eq!(
+        mine,
+        api::WhoamiListResponse {
+            token: "abc".to_owned(),
+            attempt: 3,
+            trace_id: None,
+        }
+    );
+
+    // The header of the call in place of the HTTP client's, whatever the
+    // case of its name.
+    let mut defaults = reqwest::header::HeaderMap::new();
+    defaults.insert(
+        "Authorization",
+        reqwest::header::HeaderValue::from_static("Bearer of-the-client"),
+    );
+    let http = reqwest::Client::builder()
+        .default_headers(defaults)
+        .build()
+        .expect("the HTTP client is built");
+    let url = std::env::var("API_URL").expect("API_URL is not set; run ./scripts/test-rust");
+    let mine = api::Client::with_http(&url, http)
+        .whoami_list(&headers)
+        .await
+        .expect("the call succeeds");
+    assert_eq!(mine.token, "abc");
+}

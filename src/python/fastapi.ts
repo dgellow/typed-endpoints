@@ -47,8 +47,10 @@ import {
   PARAMS,
   QUERY,
   REFUSING,
+  REQUEST_HEADERS,
   TEXT,
 } from "./fastapi_runtime.ts";
+import { JAVASCRIPT_NUMBER } from "./javascript_number.ts";
 import { ownStatus, pascalCase, PythonModels, snakeCase } from "./models.ts";
 import { schemaLiteral } from "./schema.ts";
 
@@ -130,7 +132,7 @@ class InvalidRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     error: str
-    part: Literal["body", "query", "params", "json", "content-type"] = Field(
+    part: Literal["body", "query", "params", "headers", "json", "content-type"] = Field(
         validation_alias="in", serialization_alias="in"
     )
     issues: list[InvalidRequestIssue]
@@ -373,11 +375,6 @@ def _headers(
 # data with no charset, which a client cannot read as text.
 _HEADER_TEXT = re.compile(r"(?:[\\x21-\\x7e](?:[\\t\\x20-\\x7e]*[\\x21-\\x7e])?)?")
 
-# Where JavaScript writes a number with an exponent: from 1e21 up, and below
-# 1e-6.
-_EXPONENT_FROM = 1e21
-_EXPONENT_BELOW = 1e-6
-
 
 def _header_text(value: object) -> str | None:
     """Write a header's value as the TypeScript handlers do, or give None.
@@ -396,17 +393,6 @@ def _header_text(value: object) -> str | None:
     else:
         return None
     return text if _HEADER_TEXT.fullmatch(text) else None
-
-
-def _javascript_number(number: float) -> str:
-    """Write a number as JavaScript does: 2.0 is 2, 0.000015 is 0.000015."""
-    if number.is_integer() and abs(number) < _EXPONENT_FROM:
-        return str(int(number))
-    if _EXPONENT_BELOW <= abs(number) < _EXPONENT_FROM:
-        # The shortest digits, as repr has them, without an exponent.
-        return str(Decimal(repr(number)))
-    mantissa, exponent = repr(number).split("e")
-    return f"{mantissa}e{int(exponent):+d}"
 `.trim();
 
 /**
@@ -746,15 +732,13 @@ interface Rendered {
   readonly params?: string | undefined;
   readonly query?: string | undefined;
   readonly body?: string | undefined;
+  /** The headers of the request, as the handler receives them. */
+  readonly requestHeaders?: string | undefined;
   /**
    * The constant that holds each request part: the contract's schema of
    * it and its type.
    */
-  readonly parts: {
-    readonly params?: string | undefined;
-    readonly query?: string | undefined;
-    readonly body?: string | undefined;
-  };
+  readonly parts: { readonly [part in Part]?: string | undefined };
   readonly response?: string | undefined;
   /**
    * Successes declared besides the response, by status: their type
@@ -777,6 +761,18 @@ interface Rendered {
     readonly keepAlive?: number | undefined;
   } | undefined;
 }
+
+/**
+ * A part of a request, in the order the TypeScript handlers check them:
+ * the first that is refused is the answer.
+ */
+type Part = "body" | "query" | "params" | "headers";
+
+/** The parts, in that order. */
+const PARTS: readonly Part[] = ["body", "query", "params", "headers"];
+
+/** The parts in the order a handler takes them. */
+const TAKEN: readonly Part[] = ["params", "query", "body", "headers"];
 
 /** The headers an answer declares, as the module has them. */
 interface DeclaredHeaders {
@@ -929,11 +925,17 @@ export function renderFastApi(
         }
         : undefined);
 
-    // Path and query values arrive as text and are coerced; a body keeps
-    // its JSON types, as Zod requires.
+    // Path, query and header values arrive as text and are coerced; a
+    // body keeps its JSON types, as Zod requires.
     const params = part("Params", "path parameters", paramsSchema, false);
     const query = part("Query", "query", operation.query, false);
     const body = part("Body", "body", operation.body, true);
+    const requestHeaders = part(
+      "RequestHeaders",
+      "request headers",
+      operation.requestHeaders,
+      false,
+    );
 
     // What the contract says each part is, beside its type. Operations
     // that take the same part share it, as they share the type.
@@ -971,6 +973,11 @@ export function renderFastApi(
       params: constant("PARAMS", params, paramsSchema),
       query: constant("QUERY", query, operation.query),
       body: constant("BODY", body, operation.body),
+      headers: constant(
+        "REQUEST_HEADERS",
+        requestHeaders,
+        operation.requestHeaders,
+      ),
     };
     const response = part("Response", "response", operation.response, true);
     const successes = new Map(
@@ -1044,11 +1051,12 @@ export function renderFastApi(
       ...(params && { params }),
       ...(query && { query }),
       ...(body && { body }),
-      parts: {
-        ...(constants.params && { params: constants.params }),
-        ...(constants.query && { query: constants.query }),
-        ...(constants.body && { body: constants.body }),
-      },
+      ...(requestHeaders && { requestHeaders }),
+      parts: Object.fromEntries(
+        PARTS.filter((part) => constants[part]).map((
+          part,
+        ) => [part, constants[part]]),
+      ),
       ...(response && { response }),
       successes,
       errors,
@@ -1060,9 +1068,9 @@ export function renderFastApi(
 
   // What the module needs of its fixed part: a block that nothing uses
   // is not written.
-  const takes = (part: "params" | "query" | "body") =>
+  const takes = (part: Part) =>
     rendered.some((item) => item.parts[part] !== undefined);
-  const reads = takes("params") || takes("query") || takes("body");
+  const reads = PARTS.some(takes);
   const streams = rendered.some((item) => item.stream);
   const answers = rendered.some((item) => !item.stream);
   const succeeds = rendered.some((item) => item.successes.size > 0);
@@ -1164,10 +1172,11 @@ export function renderFastApi(
 
   const requests = [
     ...(reads ? [CHECKING, REFUSING] : []),
-    ...(takes("params") || takes("query") ? [TEXT] : []),
+    ...(takes("params") || takes("query") || takes("headers") ? [TEXT] : []),
     ...(takes("body") ? [JSON_MEDIA_TYPE, BODY] : []),
     ...(takes("query") ? [QUERY] : []),
     ...(takes("params") ? [PARAMS] : []),
+    ...(takes("headers") ? [REQUEST_HEADERS] : []),
     ...(reads ? [DESCRIBED] : []),
   ];
   if (requests.length > 0) {
@@ -1180,6 +1189,7 @@ export function renderFastApi(
       ? [
         ...(takes("body") ? [] : [JSON_MEDIA_TYPE]),
         HEADERS,
+        JAVASCRIPT_NUMBER,
         succeeds ? DECLARED_WITH_HEADERS : FAILURE_WITH_HEADERS,
         respondWithHeaders(succeeds),
       ]
@@ -1221,6 +1231,7 @@ function handlerArguments(item: Rendered): string[] {
     ...(item.params ? [`params: ${item.params}`] : []),
     ...(item.query ? [`query: ${item.query}`] : []),
     ...(item.body ? [`body: ${item.body}`] : []),
+    ...(item.requestHeaders ? [`headers: ${item.requestHeaders}`] : []),
   ];
 }
 
@@ -1355,24 +1366,19 @@ function route(item: Rendered, headed: boolean): string[] {
   const decorator = operation.method.toLowerCase();
 
   // Read in the order the TypeScript handlers check a request: the body,
-  // the query, the path. The first part that is refused is the answer.
-  const before: string[] = [];
-  if (item.parts.body) {
-    before.push(
-      ...fit(8, "body = ", `await _body(request, ${item.parts.body})`),
-    );
-  }
-  if (item.parts.query) {
-    before.push(...fit(8, "query = ", `_query(request, ${item.parts.query})`));
-  }
-  if (item.parts.params) {
-    before.push(
-      ...fit(8, "params = ", `_params(request, ${item.parts.params})`),
-    );
-  }
-  const read = Object.keys(item.parts) as ("params" | "query" | "body")[];
-  const passed = (["params", "query", "body"] as const)
-    .filter((part) => item.parts[part])
+  // the query, the path, the headers. The first part that is refused is
+  // the answer.
+  const readers: Record<Part, string> = {
+    body: "await _body",
+    query: "_query",
+    params: "_params",
+    headers: "_request_headers",
+  };
+  const read = PARTS.filter((part) => item.parts[part]);
+  const before = read.flatMap((part) =>
+    fit(8, `${part} = `, `${readers[part]}(request, ${item.parts[part]})`)
+  );
+  const passed = TAKEN.filter((part) => item.parts[part])
     .map((part) => `${part}=${part}`);
 
   // What the operation answers, for the description FastAPI serves: the
@@ -1428,8 +1434,7 @@ function route(item: Rendered, headed: boolean): string[] {
     // it has to be.
     ...(read.length > 0
       ? [`openapi_extra=_described(${
-        (["params", "query", "body"] as const)
-          .filter((part) => item.parts[part])
+        TAKEN.filter((part) => item.parts[part])
           .map((part) => `${part}=${item.parts[part]}`)
           .join(", ")
       })`]

@@ -393,6 +393,7 @@ mod runtime {
         Body,
         Query,
         Params,
+        Headers,
     }
 
     impl Part {
@@ -401,6 +402,7 @@ mod runtime {
                 Part::Body => "body",
                 Part::Query => "query",
                 Part::Params => "params",
+                Part::Headers => "headers",
             }
         }
 
@@ -409,12 +411,13 @@ mod runtime {
                 Part::Body => "Validation error",
                 Part::Query => "Query validation error",
                 Part::Params => "Params validation error",
+                Part::Headers => "Header validation error",
             }
         }
 
         /// Whether the values of the part arrive as text.
         fn is_text(self) -> bool {
-            matches!(self, Part::Query | Part::Params)
+            matches!(self, Part::Query | Part::Params | Part::Headers)
         }
     }
 
@@ -602,7 +605,7 @@ mod runtime {
     }
 
     /// What is wrong with a value: nothing, if it fits. The last argument
-    /// says whether the value arrived as text (a query, a path).
+    /// says whether the value arrived as text (a query, a path, headers).
     fn issues_of(schema: &'static Schema, value: Option<&Value>, text: bool) -> Vec<Issue> {
         let mut checker = Checker {
             issues: Vec::new(),
@@ -626,7 +629,7 @@ mod runtime {
         /// Where the value being checked is. It borrows the names: a path
         /// is written out for an issue, and for nothing else.
         path: Vec<Step<'a>>,
-        /// Whether the values arrived as text (a query, a path).
+        /// Whether the values arrived as text (a query, a path, headers).
         text: bool,
     }
 
@@ -1082,10 +1085,10 @@ mod runtime {
         infinite.then_some(name)
     }
 
-    /// Query and path values arrive as text. Where the schema asks for a
-    /// number, a boolean or a list, the text is turned into one before it
-    /// is checked; text that is not one is left as it is and fails the
-    /// check.
+    /// Query, path and header values arrive as text. Where the schema asks
+    /// for a number, a boolean or a list, the text is turned into one
+    /// before it is checked; text that is not one is left as it is and
+    /// fails the check.
     fn from_text(schema: &'static Schema, value: Value) -> Value {
         let schema = schema.resolved();
         match value {
@@ -1286,6 +1289,7 @@ mod runtime {
         pub(super) params: Option<&'static Schema>,
         pub(super) query: Option<&'static Schema>,
         pub(super) body: Option<&'static Schema>,
+        pub(super) headers: Option<&'static Schema>,
         pub(super) response: Option<&'static Schema>,
     }
 
@@ -1339,6 +1343,34 @@ mod runtime {
             }
             typed(
                 Part::Query,
+                schema,
+                Some(from_text(schema, Value::Object(members))),
+            )
+        }
+
+        /// The headers of a request as the type a handler receives, by
+        /// lower-case name. A header sent several times is one, its values
+        /// joined by commas (RFC 9110, 5.3). A byte is the character of the
+        /// same number, as JavaScript reads a header: text other than ASCII
+        /// is not what a header carries, and is not guessed at.
+        pub(super) fn headers<T: DeserializeOwned>(
+            &self,
+            headers: &HeaderMap,
+        ) -> Result<T, Refused> {
+            let schema = self.headers.unwrap_or(&Schema::ANY);
+            let members = headers
+                .keys()
+                .map(|name| {
+                    let values: Vec<String> = headers
+                        .get_all(name)
+                        .iter()
+                        .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
+                        .collect();
+                    (name.as_str().to_owned(), Value::String(values.join(", ")))
+                })
+                .collect();
+            typed(
+                Part::Headers,
                 schema,
                 Some(from_text(schema, Value::Object(members))),
             )

@@ -181,6 +181,8 @@ interface Rendered {
   readonly params?: string | undefined;
   readonly query?: string | undefined;
   readonly body?: string | undefined;
+  /** The headers of the request, as the handler receives them. */
+  readonly requestHeaders?: string | undefined;
   readonly response?: string | undefined;
   /**
    * The status of a success as a `StatusCode` expression: the one the
@@ -298,6 +300,12 @@ export function renderAxum(
     const params = part("Params", "path parameters", paramsSchema, true);
     const query = part("Query", "query", operation.query, true);
     const body = part("Body", "body", operation.body, false);
+    const requestHeaders = part(
+      "RequestHeaders",
+      "request headers",
+      operation.requestHeaders,
+      true,
+    );
     const response = part("Response", "response", operation.response, false);
     const own = operation.status ?? (response ? 200 : 204);
     const ownHeaders = headersOf(String(own));
@@ -364,11 +372,13 @@ export function renderAxum(
         params: params?.schema,
         query: query?.schema,
         body: body?.schema,
+        headers: requestHeaders?.schema,
         response: response?.schema,
       }),
       ...(params && { params: params.type }),
       ...(query && { query: query.type }),
       ...(body && { body: body.type }),
+      ...(requestHeaders && { requestHeaders: requestHeaders.type }),
       ...(response && { response: response.type }),
       success: statusCode(own),
       ...(successes.length === 0 && ownHeaders),
@@ -584,7 +594,9 @@ function imports(rendered: readonly Rendered[], models: RustModels): string[] {
       "State",
     ]),
     ...group("axum::http", [
-      ...(any((item) => !!item.body) || streaming ? ["HeaderMap"] : []),
+      ...(any((item) => !!item.body || !!item.requestHeaders) || streaming
+        ? ["HeaderMap"]
+        : []),
       ...(failing || silent || responding ? ["StatusCode"] : []),
     ]),
     ...group("axum::response", [
@@ -923,6 +935,7 @@ function handlerArguments(item: Rendered): string[] {
     ...(item.params ? [`params: ${item.params}`] : []),
     ...(item.query ? [`query: ${item.query}`] : []),
     ...(item.body ? [`body: ${item.body}`] : []),
+    ...(item.requestHeaders ? [`headers: ${item.requestHeaders}`] : []),
   ];
 }
 
@@ -1008,14 +1021,10 @@ function route(item: Rendered): string[] {
   if (item.query) {
     extractors.push("Query(pairs): Query<Vec<(String, String)>>");
   }
-  if (item.body) {
-    extractors.push(
-      "headers: HeaderMap",
-      "bytes: Result<Bytes, BytesRejection>",
-    );
-  } else if (item.stream) {
+  if (item.body || item.stream || item.requestHeaders) {
     extractors.push("headers: HeaderMap");
   }
+  if (item.body) extractors.push("bytes: Result<Bytes, BytesRejection>");
 
   const read = (name: string, expression: string) => [
     `    let ${name} = ${expression}?;`,
@@ -1024,6 +1033,7 @@ function route(item: Rendered): string[] {
     ...(item.params ? ["params"] : []),
     ...(item.query ? ["query"] : []),
     ...(item.body ? ["body"] : []),
+    ...(item.requestHeaders ? ["headers"] : []),
   ];
   if (item.stream) passed.push("last_event_id");
   const call = `handlers.${item.method}(${passed.join(", ")}).await`;
@@ -1037,12 +1047,17 @@ function route(item: Rendered): string[] {
       ") -> Result<Response, runtime::Refused> {",
     ),
     `    let operation = &contract::${item.constant};`,
-    // In the order the TypeScript handlers check: body, query, path.
+    // In the order the TypeScript handlers check: body, query, path,
+    // headers. The typed headers take the name of the map they are read
+    // from, which is not needed after them.
     ...(item.body ? read("body", "operation.body(&headers, bytes)") : []),
     ...(item.query ? read("query", "operation.query(pairs)") : []),
     ...(item.params ? read("params", "operation.params(path)") : []),
     ...(item.stream
       ? ["    let last_event_id = streams::last_event_id(&headers);"]
+      : []),
+    ...(item.requestHeaders
+      ? read("headers", "operation.headers(&headers)")
       : []),
     `    Ok(match ${call} {`,
     ...(item.stream

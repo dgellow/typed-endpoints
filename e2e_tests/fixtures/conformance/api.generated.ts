@@ -129,6 +129,14 @@ export interface Api {
       status: 200;
     };
   };
+  whoami: {
+    list: {
+      path: "/api/whoami";
+      requestHeaders: { authorization: string; "x-attempt"?: number | undefined; "x-trace-id"?: string | undefined; };
+      response: { token: string; attempt: number; traceId?: string | undefined; };
+      status: 200;
+    };
+  };
 }
 
 /** Pass to `createClient<Api>({ baseUrl, routes })`. */
@@ -146,4 +154,5 @@ export const routes = {
   "shapes.create": { method: "POST", path: "/api/shapes" },
   "ticks.subscribe": { method: "GET", path: "/api/ticks" },
   "trees.create": { method: "POST", path: "/api/trees" },
+  "whoami.list": { method: "GET", path: "/api/whoami" },
 } as const;

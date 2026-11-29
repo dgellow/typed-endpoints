@@ -11,6 +11,7 @@ import functools
 import re
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from types import TracebackType
 from typing import Annotated, Any, Literal, Self, cast
 from urllib.parse import quote
@@ -455,6 +456,34 @@ class TreesCreateResponse(_Json):
     root: TreesCreateResponseRoot
 
 
+class WhoamiListRequestHeaders(_Model):
+    """The request headers of `GET /api/whoami`."""
+
+    authorization: str = Field(pattern=_pattern(r"^Bearer \S+$"))
+    x_attempt: int = Field(
+        default=1,
+        ge=1,
+        le=9007199254740991,
+        validation_alias="x-attempt",
+        serialization_alias="x-attempt",
+    )
+    x_trace_id: str | None = Field(
+        default=None,
+        pattern=_pattern(_UUID_PATTERN),
+        exclude_if=_is_none,
+        validation_alias="x-trace-id",
+        serialization_alias="x-trace-id",
+    )
+
+
+class WhoamiListResponse(_Json):
+    """The response of `GET /api/whoami`."""
+
+    token: str
+    attempt: SafeInt
+    trace_id: str | None = Field(default=None, exclude_if=_is_none)
+
+
 OddCreateBodyChain.model_rebuild()
 OddCreateBodyExpr2.model_rebuild()
 OddCreateBodyExpr3.model_rebuild()
@@ -531,6 +560,7 @@ _TREES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(TreesCreateBody)
 _TREES_CREATE_RESPONSE: TypeAdapter[TreesCreateResponse] = TypeAdapter(
     TreesCreateResponse
 )
+_WHOAMI_LIST_RESPONSE: TypeAdapter[WhoamiListResponse] = TypeAdapter(WhoamiListResponse)
 
 
 def _segment(value: str) -> str:
@@ -566,6 +596,43 @@ def _query(query: BaseModel | None) -> dict[str, Any]:
 def _body(adapter: TypeAdapter[Any], body: object) -> object:
     # Fields that were not set stay absent: absent and null are different.
     return adapter.dump_python(body, mode="json", by_alias=True, exclude_unset=True)
+
+
+def _request_headers(headers: BaseModel | None) -> dict[str, str]:
+    """Write the headers of a request as text, as JavaScript writes a value."""
+    if headers is None:
+        return {}
+    values: dict[str, object] = headers.model_dump(
+        mode="json", by_alias=True, exclude_unset=True
+    )
+    return {
+        name: _header_text(value) for name, value in values.items() if value is not None
+    }
+
+
+def _header_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return _javascript_number(value)
+    return str(value)
+
+
+# Where JavaScript writes a number with an exponent: from 1e21 up, and below
+# 1e-6.
+_EXPONENT_FROM = 1e21
+_EXPONENT_BELOW = 1e-6
+
+
+def _javascript_number(number: float) -> str:
+    """Write a number as JavaScript does: 2.0 is 2, 0.000015 is 0.000015."""
+    if number.is_integer() and abs(number) < _EXPONENT_FROM:
+        return str(int(number))
+    if _EXPONENT_BELOW <= abs(number) < _EXPONENT_FROM:
+        # The shortest digits, as repr has them, without an exponent.
+        return str(Decimal(repr(number)))
+    mantissa, exponent = repr(number).split("e")
+    return f"{mantissa}e{int(exponent):+d}"
 
 
 def _content(response: httpx.Response) -> object:
@@ -809,37 +876,55 @@ class Client:
         """Close the client."""
         self.close()
 
+    def _request(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        body: object = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Request:
+        """Build a request with the headers of the client and of the call.
+
+        A header of the call replaces the client's of the same name, whatever
+        its case.
+        """
+        sent = httpx.Headers(self._headers)
+        sent.update(headers or {})
+        return self._http.build_request(
+            method,
+            self._base_url + path,
+            params=query or None,
+            json=body,
+            headers=sent,
+        )
+
     def _send(
         self,
         method: str,
         path: str,
         query: Mapping[str, Any] | None = None,
         body: object = None,
+        headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
-        return self._http.request(
-            method,
-            self._base_url + path,
-            params=query or None,
-            json=body,
-            headers=self._headers,
-        )
+        return self._http.send(self._request(method, path, query, body, headers))
 
     def _pages(
         self,
         call: str,
-        method: str,
-        path: str,
+        first: httpx.Request,
         query: dict[str, Any],
         meta: Mapping[str, Any],
     ) -> Iterator[object]:
-        """Yield every page of a list, as parsed JSON."""
-        url: httpx.URL | None = None
+        """Yield every page of a list, as parsed JSON.
+
+        A page after the first is asked for as the first was, with the next
+        query or at the next URL.
+        """
+        request = first
         size: int | None = None
         while True:
-            if url is None:
-                response = self._send(method, path, query)
-            else:
-                response = self._http.request(method, url, headers=self._headers)
+            response = self._http.send(request)
             if not response.is_success:
                 raise ApiError(response.status_code, _content(response))
             page = _content(response)
@@ -851,8 +936,10 @@ class Client:
                 return
             if step[0] == "query":
                 query = step[1]
+                url = first.url.copy_with(params=query)
             else:
                 url = _same_origin(call, response.url, step[1])
+            request = self._http.build_request(first.method, url, headers=first.headers)
 
     def echo_retrieve(self, path: str) -> EchoRetrieveResponse:
         """Call `GET /api/echo/{+path}`."""
@@ -887,14 +974,20 @@ class Client:
     ) -> Iterator[NotesListResponse]:
         """Yield every page of `GET /api/notes`, from the one the query asks for."""
         for page in self._pages(
-            "notes_list", "GET", "/api/notes", _query(query), _NOTES_LIST_PAGINATION
+            "notes_list",
+            self._request("GET", "/api/notes", _query(query)),
+            _query(query),
+            _NOTES_LIST_PAGINATION,
         ):
             yield _parse(200, page, _NOTES_LIST_RESPONSE)
 
     def notes_list_items(self, query: NotesListQuery | None = None) -> Iterator[Note]:
         """Yield every item of `GET /api/notes`, across its pages."""
         for page in self._pages(
-            "notes_list", "GET", "/api/notes", _query(query), _NOTES_LIST_PAGINATION
+            "notes_list",
+            self._request("GET", "/api/notes", _query(query)),
+            _query(query),
+            _NOTES_LIST_PAGINATION,
         ):
             _parse(200, page, _NOTES_LIST_RESPONSE)
             for item in _page_items(page, _NOTES_LIST_PAGINATION):
@@ -1002,6 +1095,11 @@ class Client:
         )
         return _expect(response, _TREES_CREATE_RESPONSE)
 
+    def whoami_list(self, *, headers: WhoamiListRequestHeaders) -> WhoamiListResponse:
+        """Call `GET /api/whoami`."""
+        response = self._send("GET", "/api/whoami", headers=_request_headers(headers))
+        return _expect(response, _WHOAMI_LIST_RESPONSE)
+
 
 class AsyncClient:
     """The operations as coroutines.
@@ -1047,37 +1145,55 @@ class AsyncClient:
         """Close the client."""
         await self.aclose()
 
+    def _request(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, Any] | None = None,
+        body: object = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Request:
+        """Build a request with the headers of the client and of the call.
+
+        A header of the call replaces the client's of the same name, whatever
+        its case.
+        """
+        sent = httpx.Headers(self._headers)
+        sent.update(headers or {})
+        return self._http.build_request(
+            method,
+            self._base_url + path,
+            params=query or None,
+            json=body,
+            headers=sent,
+        )
+
     async def _send(
         self,
         method: str,
         path: str,
         query: Mapping[str, Any] | None = None,
         body: object = None,
+        headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
-        return await self._http.request(
-            method,
-            self._base_url + path,
-            params=query or None,
-            json=body,
-            headers=self._headers,
-        )
+        return await self._http.send(self._request(method, path, query, body, headers))
 
     async def _pages(
         self,
         call: str,
-        method: str,
-        path: str,
+        first: httpx.Request,
         query: dict[str, Any],
         meta: Mapping[str, Any],
     ) -> AsyncIterator[object]:
-        """Yield every page of a list, as parsed JSON."""
-        url: httpx.URL | None = None
+        """Yield every page of a list, as parsed JSON.
+
+        A page after the first is asked for as the first was, with the next
+        query or at the next URL.
+        """
+        request = first
         size: int | None = None
         while True:
-            if url is None:
-                response = await self._send(method, path, query)
-            else:
-                response = await self._http.request(method, url, headers=self._headers)
+            response = await self._http.send(request)
             if not response.is_success:
                 raise ApiError(response.status_code, _content(response))
             page = _content(response)
@@ -1089,8 +1205,10 @@ class AsyncClient:
                 return
             if step[0] == "query":
                 query = step[1]
+                url = first.url.copy_with(params=query)
             else:
                 url = _same_origin(call, response.url, step[1])
+            request = self._http.build_request(first.method, url, headers=first.headers)
 
     async def echo_retrieve(self, path: str) -> EchoRetrieveResponse:
         """Call `GET /api/echo/{+path}`."""
@@ -1129,7 +1247,10 @@ class AsyncClient:
     ) -> AsyncIterator[NotesListResponse]:
         """Yield every page of `GET /api/notes`, from the one the query asks for."""
         async for page in self._pages(
-            "notes_list", "GET", "/api/notes", _query(query), _NOTES_LIST_PAGINATION
+            "notes_list",
+            self._request("GET", "/api/notes", _query(query)),
+            _query(query),
+            _NOTES_LIST_PAGINATION,
         ):
             yield _parse(200, page, _NOTES_LIST_RESPONSE)
 
@@ -1138,7 +1259,10 @@ class AsyncClient:
     ) -> AsyncIterator[Note]:
         """Yield every item of `GET /api/notes`, across its pages."""
         async for page in self._pages(
-            "notes_list", "GET", "/api/notes", _query(query), _NOTES_LIST_PAGINATION
+            "notes_list",
+            self._request("GET", "/api/notes", _query(query)),
+            _query(query),
+            _NOTES_LIST_PAGINATION,
         ):
             _parse(200, page, _NOTES_LIST_RESPONSE)
             for item in _page_items(page, _NOTES_LIST_PAGINATION):
@@ -1253,3 +1377,12 @@ class AsyncClient:
             "POST", "/api/trees", None, _body(_TREES_CREATE_BODY, body)
         )
         return _expect(response, _TREES_CREATE_RESPONSE)
+
+    async def whoami_list(
+        self, *, headers: WhoamiListRequestHeaders
+    ) -> WhoamiListResponse:
+        """Call `GET /api/whoami`."""
+        response = await self._send(
+            "GET", "/api/whoami", headers=_request_headers(headers)
+        )
+        return _expect(response, _WHOAMI_LIST_RESPONSE)

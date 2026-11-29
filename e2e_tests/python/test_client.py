@@ -241,6 +241,33 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(answer.pair, ("width", 2.5))
         self.assertIsNotNone(answer.chain.next)
 
+    def test_request_headers_are_an_argument(self) -> None:
+        mine = self.client.whoami_list(
+            headers=api.WhoamiListRequestHeaders(authorization="Bearer abc")
+        )
+        # A header left out is its default, or absent.
+        self.assertEqual(
+            mine.model_dump(exclude_unset=True),
+            {
+                "token": "abc",
+                "attempt": 1,
+            },
+        )
+        trace = str(uuid.uuid4())
+        given = self.client.whoami_list(
+            headers=api.WhoamiListRequestHeaders(
+                authorization="Bearer abc", x_attempt=3, x_trace_id=trace
+            )
+        )
+        self.assertEqual((given.attempt, given.trace_id), (3, trace))
+
+    def test_a_header_of_a_call_replaces_the_client_s_whatever_its_case(self) -> None:
+        with api.Client(API_URL, headers={"Authorization": "Bearer old"}) as client:
+            mine = client.whoami_list(
+                headers=api.WhoamiListRequestHeaders(authorization="Bearer new")
+            )
+        self.assertEqual(mine.token, "new")
+
 
 class AsyncClientTest(unittest.TestCase):
     def test_the_async_client_does_the_same(self) -> None:
@@ -266,6 +293,11 @@ class AsyncClientTest(unittest.TestCase):
 
                 with self.assertRaises(api.ApiError):
                     await client.notes_retrieve("no-such-note")
+
+                mine = await client.whoami_list(
+                    headers=api.WhoamiListRequestHeaders(authorization="Bearer a")
+                )
+                self.assertEqual(mine.token, "a")
             finally:
                 await client.aclose()
 
