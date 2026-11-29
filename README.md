@@ -35,12 +35,18 @@ layout: pass the convention with `--convention` or the `convention` option.
 
 ## Usage
 
+The examples import the application's own code (its schemas, `getUser()` and the
+like) from [`examples/readme.ts`](examples/readme.ts). `./scripts/lint` compiles
+every example that is not marked `ignore`, against that file and the current
+sources.
+
 ### Fresh
 
 ```typescript
 // routes/api/users/[id].ts
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
 import { z } from "zod";
+import { getUser, updateUser } from "./examples/readme.ts";
 
 // The `endpoint()` wrapper enables TypeScript to infer types from your Zod
 // schemas and pass them to the handler callback. Without it, `params`, `body`,
@@ -93,15 +99,19 @@ export interface State {
   user: { id: string };
 }
 export const api = withState<State>();
+```
 
+```typescript ignore
 // routes/api/projects.ts
+import { z } from "zod";
 import { api } from "../../utils.ts";
+import { createProject, Project } from "../../examples/readme.ts";
 
 export const handler = api.createApiHandlers({
   POST: api.endpoint({
     body: z.object({ name: z.string() }),
     response: Project,
-    handler: (ctx, { body }) => createProject(ctx.state.user.id, body.name),
+    handler: (ctx, { body }) => createProject(body, ctx.state.user.id),
   }),
 });
 ```
@@ -128,12 +138,17 @@ contract, and the FastAPI and axum servers generated from it answer with the
 same status.
 
 ```typescript
-POST: endpoint({
-  body: NewProject,
-  response: Project,
-  status: 201,
-  handler: (ctx, { body }) => createProject(body), // sent with 201
-}),
+import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
+import { createProject, NewProject, Project } from "./examples/readme.ts";
+
+export const handler = createApiHandlers({
+  POST: endpoint({
+    body: NewProject,
+    response: Project,
+    status: 201,
+    handler: (ctx, { body }) => createProject(body), // sent with 201
+  }),
+});
 ```
 
 A handler may fall off its end after it returned `fail()` or `ok()` on another
@@ -153,6 +168,7 @@ Bun's request instead of a Fresh context:
 ```typescript
 // routes/api/users/[id].ts
 import { z } from "zod";
+import { getUser } from "./examples/readme.ts";
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/bun";
 
 export const handler = createApiHandlers({
@@ -168,7 +184,7 @@ export const handler = createApiHandlers({
 `Bun.serve()` takes as is. `fileRoutes()` builds the whole `routes` option from
 a directory, with the file conventions the generators read:
 
-```typescript
+```typescript ignore
 // server.ts
 import { fileRoutes } from "@dgellow/typed-endpoints/bun";
 
@@ -203,7 +219,7 @@ Differences from Deno:
 
 ### Hono
 
-```typescript
+```typescript ignore
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -237,6 +253,7 @@ destructure them from `createApiHandlers()`:
 ```typescript
 // app/api/users/[id]/route.ts
 import { z } from "zod";
+import { getUser, User } from "./examples/readme.ts";
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/next";
 
 export const { GET, DELETE } = createApiHandlers({
@@ -264,6 +281,7 @@ typed-endpoints -r app/api -o src/api.ts --format client --convention next
 ```typescript
 // src/routes/api/users/[id]/+server.ts
 import { z } from "zod";
+import { getUser } from "./examples/readme.ts";
 import {
   createApiHandlers,
   endpoint,
@@ -285,6 +303,7 @@ Generate with `--convention sveltekit` on `src/routes`.
 ```typescript
 // src/pages/api/users/[id].ts
 import { z } from "zod";
+import { getUser } from "./examples/readme.ts";
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/astro";
 
 export const prerender = false;
@@ -309,6 +328,7 @@ default export:
 ```typescript
 // server/api/users/[id].get.ts
 import { z } from "zod";
+import { getUser } from "./examples/readme.ts";
 import { createHandler, endpoint } from "@dgellow/typed-endpoints/nitro";
 
 export default createHandler(endpoint({
@@ -370,7 +390,7 @@ How the integrations are verified:
 
 Add the Vite plugin to generate an OpenAPI spec at build time:
 
-```typescript
+```typescript ignore
 // vite.config.ts
 import { openApiPlugin } from "@dgellow/typed-endpoints";
 
@@ -439,6 +459,9 @@ deno run -A jsr:@dgellow/typed-endpoints/cli -r routes/api -o src/api-types.ts -
 This generates the types of the API and its routes as a value:
 
 ```typescript
+// The generator writes the types out; `User` and `Post` stand for them here.
+import type { Post, User } from "./examples/readme.ts";
+
 export interface Api {
   users: {
     list: { path: "/api/users"; response: User[] };
@@ -454,6 +477,11 @@ export interface Api {
         params: { id: string };
         response: Post[];
       };
+      retrieve: {
+        path: "/api/users/{id}/posts/{postId}";
+        params: { id: string; postId: string };
+        response: Post;
+      };
     };
   };
 }
@@ -463,12 +491,16 @@ export const routes = {
   "users.retrieve": { method: "GET", path: "/api/users/{id}" },
   "users.create": { method: "POST", path: "/api/users" },
   "users.posts.list": { method: "GET", path: "/api/users/{id}/posts" },
+  "users.posts.retrieve": {
+    method: "GET",
+    path: "/api/users/{id}/posts/{postId}",
+  },
 } as const;
 ```
 
 Use both with the typed client:
 
-```typescript
+```typescript ignore
 import { createClient } from "@dgellow/typed-endpoints/client";
 import { type Api, routes } from "./api-types.ts";
 
@@ -512,15 +544,23 @@ A call rejects with `ClientError` for any status outside 200 to 299; its `body`
 is `unknown`. An endpoint can declare its error responses per status code:
 
 ```typescript
-import { endpoint, fail } from "@dgellow/typed-endpoints/fresh";
+import { z } from "zod";
+import {
+  createApiHandlers,
+  endpoint,
+  fail,
+} from "@dgellow/typed-endpoints/fresh";
+import { Conflict, Item, items, NotFound } from "./examples/readme.ts";
 
-GET: endpoint({
-  params: z.object({ id: z.string() }),
-  response: Item,
-  responses: { 404: NotFound, 409: Conflict },
-  handler: (_ctx, { params }) =>
-    items.get(params.id) ?? fail(404, { error: "not_found", id: params.id }),
-}),
+export const handler = createApiHandlers({
+  GET: endpoint({
+    params: z.object({ id: z.string() }),
+    response: Item,
+    responses: { 404: NotFound, 409: Conflict },
+    handler: (_ctx, { params }) =>
+      items.get(params.id) ?? fail(404, { error: "not_found", id: params.id }),
+  }),
+});
 ```
 
 `fail(status, body)` answers with a declared error. Every integration module
@@ -533,7 +573,7 @@ the response schema rejects.
 Every client method then has `result()`. It takes the same arguments and
 resolves with the response or a declared error, as a value typed by its status:
 
-```typescript
+```typescript ignore
 const result = await client.items.update.result("a", { title, version });
 
 if (result.ok) {
@@ -571,19 +611,27 @@ is answered with; another one is declared in `responses` (200 to 203) and
 answered with `ok(status, body)`:
 
 ```typescript
-import { endpoint, ok } from "@dgellow/typed-endpoints/fresh";
+import { z } from "zod";
+import {
+  createApiHandlers,
+  endpoint,
+  ok,
+} from "@dgellow/typed-endpoints/fresh";
+import { Note, NoteBody, notes, NotFound, save } from "./examples/readme.ts";
 
-PUT: endpoint({
-  params: z.object({ id: z.string() }),
-  body: NoteBody,
-  response: Note, // 200
-  responses: { 201: Note, 404: NotFound },
-  handler: (_ctx, { params, body }) => {
-    const created = !notes.has(params.id);
-    const note = save(params.id, body);
-    return created ? ok(201, note) : note;
-  },
-}),
+export const handler = createApiHandlers({
+  PUT: endpoint({
+    params: z.object({ id: z.string() }),
+    body: NoteBody,
+    response: Note, // 200
+    responses: { 201: Note, 404: NotFound },
+    handler: (_ctx, { params, body }) => {
+      const created = !notes.has(params.id);
+      const note = save(params.id, body);
+      return created ? ok(201, note) : note;
+    },
+  }),
+});
 ```
 
 `ok()` is `fail()` for a success: the status has to be one the endpoint
@@ -594,7 +642,7 @@ is the status of `response`, and a 204 in `responses`, which has no body.
 The client tells the successes apart in `result()`, by status, as it does the
 errors; a plain call resolves with the body of either:
 
-```typescript
+```typescript ignore
 const result = await client.notes.update.result("a", body);
 if (result.ok && result.status === 201) result.data; // the body declared for 201
 ```
@@ -631,22 +679,33 @@ answer without a body has no `content-type` to declare. The client reads a
 `+json` body as JSON.
 
 ```typescript
-import { endpoint, fail, withHeaders } from "@dgellow/typed-endpoints/fresh";
+import { z } from "zod";
+import {
+  createApiHandlers,
+  endpoint,
+  fail,
+  withHeaders,
+} from "@dgellow/typed-endpoints/fresh";
+import { Busy, create, Note, NoteBody, overloaded } from "./examples/readme.ts";
 
-POST: endpoint({
-  body: NoteBody,
-  response: Note,
-  status: 201,
-  responseHeaders: z.object({ location: z.string() }),
-  responses: {
-    503: { schema: Busy, headers: z.object({ "retry-after": z.string() }) },
-  },
-  handler: (_ctx, { body }) => {
-    if (overloaded()) return fail(503, { error: "busy" }, { "retry-after": "30" });
-    const note = create(body);
-    return withHeaders(note, { location: `/api/notes/${note.id}` });
-  },
-}),
+export const handler = createApiHandlers({
+  POST: endpoint({
+    body: NoteBody,
+    response: Note,
+    status: 201,
+    responseHeaders: z.object({ location: z.string() }),
+    responses: {
+      503: { schema: Busy, headers: z.object({ "retry-after": z.string() }) },
+    },
+    handler: (_ctx, { body }) => {
+      if (overloaded()) {
+        return fail(503, { error: "busy" }, { "retry-after": "30" });
+      }
+      const note = create(body);
+      return withHeaders(note, { location: `/api/notes/${note.id}` });
+    },
+  }),
+});
 ```
 
 `withHeaders(value, headers)` is the success of `response` with its headers;
@@ -654,7 +713,7 @@ POST: endpoint({
 them per response, the contract carries them (`headers`, by status), and
 `result()` gives them with every answer, typed by status where declared:
 
-```typescript
+```typescript ignore
 const created = await client.notes.create.result(body);
 if (created.ok) created.headers.location; // string
 ```
@@ -673,15 +732,16 @@ Define paginated endpoints with automatic query/response schema generation:
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
 import { cursor } from "@dgellow/typed-endpoints";
 import { z } from "zod";
+import { getUserPage } from "./examples/readme.ts";
 
-const UserSchema = z.object({
+export const UserSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.email(),
 });
 
 // cursor.paginated generates both query and response schemas
-const users = cursor.paginated({
+export const users = cursor.paginated({
   item: UserSchema,
   names: { items: "data", cursor: "nextCursor" },
   defaultLimit: 20,
@@ -695,7 +755,7 @@ export const handler = createApiHandlers({
     async handler(ctx, { query }) {
       // query.cursor is string | undefined
       // query.limit is number (with default 20, max 100)
-      const { rows, next } = await getUsers(query.cursor, query.limit);
+      const { rows, next } = await getUserPage(query.cursor, query.limit);
       // page() puts the items and the cursor under the configured names.
       return users.page({ items: rows, cursor: next });
     },
@@ -719,7 +779,7 @@ Its argument is typed by the helper:
 On the client, a `list` method of a paginated endpoint can be iterated, page by
 page or item by item:
 
-```typescript
+```typescript ignore
 import { createClient } from "@dgellow/typed-endpoints/client";
 import { type Api, routes } from "./api-types.ts";
 
@@ -792,16 +852,17 @@ it is either too wide (every property optional) or wrong.
 `projection()` and `expansion()` declare the dependency in the route:
 
 ```typescript
+import { z } from "zod";
 import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
-import {
-  expansion,
-  fieldsOf,
-  projection,
-  relationsOf,
-} from "@dgellow/typed-endpoints";
+import { fieldsOf, projection } from "@dgellow/typed-endpoints";
+import { getUsers } from "./examples/readme.ts";
 
-const User = z.object({ id: z.string(), name: z.string(), email: z.string() });
-const Team = z.object({ id: z.string(), title: z.string() });
+export const User = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+});
+export const Team = z.object({ id: z.string(), title: z.string() });
 
 // routes/api/users.ts
 export const handler = createApiHandlers({
@@ -812,15 +873,29 @@ export const handler = createApiHandlers({
     handler: async () => ({ data: await getUsers() }),
   }),
 });
+```
 
+```typescript
 // routes/api/users/[id].ts
-const relations = { team: Team, manager: User };
+import { z } from "zod";
+import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
+import { expansion, relationsOf } from "@dgellow/typed-endpoints";
+import { getUserWithRelations } from "./examples/readme.ts";
+
+export const User = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+});
+export const Team = z.object({ id: z.string(), title: z.string() });
+export const relations = { team: Team, manager: User };
 export const handler = createApiHandlers({
   GET: endpoint({
     params: z.object({ id: z.string() }),
     query: z.object({ expand: relationsOf(relations) }),
     response: expansion(User, "expand", relations),
-    handler: (_ctx, { params, query }) => { ... },
+    // The relations asked for are kept; the others are cut.
+    handler: (_ctx, { params }) => getUserWithRelations(params.id),
   }),
 });
 ```
@@ -828,7 +903,7 @@ export const handler = createApiHandlers({
 The client types generated with `--format client` compute the response type of
 each call from its arguments:
 
-```typescript
+```typescript ignore
 const page = await client.users.list({ query: { fields: ["id", "name"] } });
 page.data[0].name; // string
 page.data[0].email; // compile error: not requested
@@ -884,10 +959,13 @@ Many APIs take the selection as one string, with nesting:
 declares it, and the client parses the string of each call at the type level:
 
 ```typescript
+import { z } from "zod";
+import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
 import { selection, selectOf } from "@dgellow/typed-endpoints";
+import { getPosts } from "./examples/readme.ts";
 
-const Author = z.object({ id: z.string(), name: z.string() });
-const Post = z.object({
+export const Author = z.object({ id: z.string(), name: z.string() });
+export const Post = z.object({
   id: z.string(),
   title: z.string(),
   author: Author,
@@ -906,7 +984,7 @@ export const handler = createApiHandlers({
 });
 ```
 
-```typescript
+```typescript ignore
 const posts = await client.posts.list({
   query: { select: "id,author(name),comments(text,by(name))" },
 });
@@ -984,7 +1062,7 @@ export const handler = createApiHandlers({
 
 Subscribe from the client with typed events:
 
-```typescript
+```typescript ignore
 for await (const event of client.tasks.subscribe("task-123")) {
   switch (event.event) {
     case "progress":
@@ -1013,7 +1091,7 @@ What the server does with what the handler yields:
 - The handler receives `lastEventId`, the `Last-Event-ID` header of a client
   that reconnects, and `signal`, which aborts when the client is gone
 
-```typescript
+```typescript ignore
 async *handler(_ctx, { params, lastEventId }, signal) {
   // Resume after the event the client already has.
   for await (const entry of log.after(params.id, lastEventId, { signal })) {
@@ -1051,7 +1129,7 @@ the PUT body schema (`arbitrary()`):
 `put-put` is the lens law in full (the last PUT wins and nothing of an earlier
 one remains); idempotence is the case `u = w`.
 
-```typescript
+```typescript ignore
 import {
   checkResourceLaws,
   formatResourceLawsReport,
@@ -1789,7 +1867,7 @@ deno run -A jsr:@dgellow/typed-endpoints/cli --format protocol --protocol ./my-p
 
 Or use the Vite plugin for build-time generation:
 
-```typescript
+```typescript ignore
 // vite.config.ts
 import { protocolTypesPlugin } from "@dgellow/typed-endpoints";
 
@@ -2122,7 +2200,7 @@ returns the plan of the remaining runs, or `undefined` to stop.
 A later request that uses an earlier response is a closure: the continuation
 receives the response, typed, and returns the next plan.
 
-```typescript
+```typescript ignore
 import {
   choice,
   each,
@@ -2152,7 +2230,7 @@ const [opened, operations, closed] = await runPlan(fileSession, {
 A repetition whose length depends on the responses returns `undefined` from
 `rest` when it is done:
 
-```typescript
+```typescript ignore
 const poll = (id: string): PlanOf<typeof polling> => ({
   next: { id },
   rest: (job) => job.status === "running" ? poll(id) : undefined,
@@ -2163,7 +2241,7 @@ The predicate of a `branch` is asked about the latest response of the step it
 names. When the predicate is a type guard, each side of the plan receives its
 half of the type:
 
-```typescript
+```typescript ignore
 const login = sequence(
   authorize,
   branch(authorize, (prev) => prev.type === "success", {
@@ -2250,7 +2328,7 @@ treats a value with a `then` method as a promise.
 
 ### Protocol Introspection
 
-```typescript
+```typescript ignore
 import {
   buildDependencyGraph,
   getStepNames,
@@ -2316,7 +2394,7 @@ a mapping is accepted.
 The protocol client enforces valid step sequences at compile time. After
 executing a step, TypeScript knows which steps become available:
 
-```typescript
+```typescript ignore
 import {
   createMockExecutor,
   createSession,
@@ -2374,7 +2452,7 @@ const refreshable = s2.narrow("exchange", present("refresh_token"));
 A session's state can also shrink. `revoking()` declares that a step ends what
 earlier steps established:
 
-```typescript
+```typescript ignore
 // Logging out ends the login.
 const logout = revoking(
   dependentStep({ name: "logout", dependsOn: login, ... }),
@@ -2401,7 +2479,7 @@ The types follow the session value `execute()` returns. The value it was called
 on still exists with its earlier type, and TypeScript cannot retire it. A
 single-use session closes that gap at runtime:
 
-```typescript
+```typescript ignore
 const session = createSession(oauth2Protocol, executor, { singleUse: true });
 
 const { session: s2 } = await granted.execute("exchange", request);
@@ -2419,7 +2497,7 @@ TypeScript (a value may always be dropped), so the protocol says what happens
 instead. It names the step that releases what a session holds, and a session
 that is ended before a terminal step runs it:
 
-```typescript
+```typescript ignore
 const locking = protocol({
   name: "Locking",
   initial: "acquire",
@@ -2475,7 +2553,7 @@ values move on: a refresh returns new tokens, a page returns the next cursor.
 `renewing()` declares that the response of a step takes the place of an earlier
 step's response:
 
-```typescript
+```typescript ignore
 // Every response of `nextPage` is the latest page.
 const nextPage = renewing(
   dependentStep({
@@ -2525,7 +2603,7 @@ same knowledge flows through `After`.
 A session's type changes with every step, which makes a loop over session values
 awkward to type. A plan loops with `repeat`:
 
-```typescript
+```typescript ignore
 // firstPage >> (has a cursor ? nextPage : nothing)*
 const browse = sequence(
   firstPage,
@@ -2575,7 +2653,7 @@ deno run -A jsr:@dgellow/typed-endpoints/cli -r routes/api -o src/api-routes.ts 
 
 This generates:
 
-```typescript
+```typescript ignore
 export const apiRoutes = {
   authLogin: { method: "POST", path: "/api/auth/login" },
   authExchange: { method: "POST", path: "/api/auth/exchange" },
@@ -2588,7 +2666,7 @@ set on the endpoints). An endpoint without one gets a derived id:
 
 Use with the HTTP executor:
 
-```typescript
+```typescript ignore
 import {
   createHttpExecutor,
   createSession,
@@ -2640,7 +2718,7 @@ Features:
 Instead of duplicating schemas between endpoints and protocol steps, compose
 protocols directly from your endpoint definitions:
 
-```typescript
+```typescript ignore
 import { handler as loginHandler } from "./routes/api/auth/login.ts";
 import { handler as refreshHandler } from "./routes/api/auth/refresh.ts";
 import { handler as profileHandler } from "./routes/api/auth/profile.ts";
@@ -2715,7 +2793,7 @@ with a 200 that carries a `type` field. An endpoint declares such responses per
 status, and a step made from it with `outcome: true` has the outcome of the call
 as its response, one variant per declared status:
 
-```typescript
+```typescript ignore
 // routes/api/authorize.ts
 POST: endpoint({
   body: z.object({ client_id: z.string(), scope: z.string() }),
@@ -2745,7 +2823,7 @@ const exchange = fromEndpointMapped(tokenHandler, "POST", {
 
 A denied authorization is then a response, not an exception:
 
-```typescript
+```typescript ignore
 const { response, session } = await start.execute("authorize", request);
 response; // { ok: false, status: 403, body: { error: "access_denied" } }
 session.ready("exchange"); // undefined: there is no code to exchange
@@ -2794,7 +2872,7 @@ forbids there, past the session, straight to the executor:
 | `revoked`           | a step whose dependency was revoked; where the step ran before, the request it sent then, again (a replay) |
 | `forged`            | an available step, with a request built for another earlier response                                       |
 
-```typescript
+```typescript ignore
 import {
   createHttpExecutor,
   formatFuzzReport,
@@ -2885,7 +2963,9 @@ current tokens of the grant.
 generator: the same seed gives the same value.
 
 ```typescript
+import { z } from "zod";
 import { arbitrary, seededRandom } from "@dgellow/typed-endpoints";
+import { User as UserSchema } from "./examples/readme.ts";
 
 arbitrary(z.object({ id: z.uuid(), tags: z.array(z.string()).max(3) }), {
   seed: 7,
@@ -2909,7 +2989,7 @@ past `maxDepth`, optional parts are left out and lists are empty.
 Protocols are exported to the `x-protocols` extension, a list at the root of the
 OpenAPI document:
 
-```typescript
+```typescript ignore
 import {
   addProtocolToSpec,
   protocolToOpenApi,
@@ -2979,7 +3059,7 @@ providing a dual "API hierarchy" for defining protocols from endpoints.
 
 **Current state** - explicit handler imports and method specification:
 
-```typescript
+```typescript ignore
 import { handler as loginHandler } from "./routes/api/auth/login.ts";
 
 const authProtocol = protocol({
@@ -2991,7 +3071,7 @@ const authProtocol = protocol({
 
 **Potential direction** - generated hierarchy that mirrors the client:
 
-```typescript
+```typescript ignore
 // tsgen generates api-steps.ts alongside client types
 import { apiSteps } from "./generated/api-steps.ts";
 
@@ -3006,7 +3086,7 @@ const authProtocol = protocol({
 
 Or a fluent builder pattern:
 
-```typescript
+```typescript ignore
 steps: {
   login: fromEndpoint(loginHandler).post().named("login"),
   refresh: fromEndpoint(refreshHandler).post()
@@ -3049,7 +3129,12 @@ The most common pattern in `dependentStep()` is literal field forwarding:
 data, enabling static analysis while preserving runtime literal enforcement:
 
 ```typescript
-import { fromStep, mappedStep } from "@dgellow/typed-endpoints/protocol";
+import { z } from "zod";
+import {
+  ExchangeResponseSchema,
+  fromStep,
+  mappedStep,
+} from "@dgellow/typed-endpoints/protocol";
 
 const exchangeStep = mappedStep({
   name: "exchange",
@@ -3076,7 +3161,7 @@ The declaration determines the value, so the caller does not restate it. The
 forwarded fields are optional in the request of `execute()` and of a plan; the
 session fills in the ones left out from the response they are mapped to:
 
-```typescript
+```typescript ignore
 const { session } = await start.execute("authorize", request);
 // `code` comes from the response of "authorize"
 await session.execute("exchange", {
@@ -3104,6 +3189,9 @@ runs. A mapped step whose every required field is forwarded takes `{}`
 `dependsOn`. All referenced steps become implicit dependencies:
 
 ```typescript
+import { z } from "zod";
+import { fromStep, mappedStep } from "@dgellow/typed-endpoints/protocol";
+
 const finalizeStep = mappedStep({
   name: "finalize",
   dependsOn: "process",
@@ -3118,7 +3206,7 @@ const finalizeStep = mappedStep({
 
 **Dot-notation paths** for nested response fields:
 
-```typescript
+```typescript ignore
 requestMapping: {
   token: fromStep("exchange", "data.access_token"),
 }
@@ -3132,8 +3220,9 @@ enforce field provenance at compile time:
 
 ```typescript
 import { generateProtocolTypes } from "@dgellow/typed-endpoints";
+import { oauth2AuthCodeProtocol } from "@dgellow/typed-endpoints/protocol";
 
-const types = generateProtocolTypes(oauthProtocol);
+const types = generateProtocolTypes(oauth2AuthCodeProtocol);
 // Writes to file or use as string
 ```
 
@@ -3158,7 +3247,7 @@ type ExchangeRequest = {
 
 TypeScript then enforces provenance:
 
-```typescript
+```typescript ignore
 declare const auth: AuthorizeResponse;
 
 const good: ExchangeRequest = { code: auth.code, ... };   // ✓ correct provenance
@@ -3197,7 +3286,7 @@ Videla's container morphism research:
 
 **File Session Protocol** (from the APLAS paper):
 
-```typescript
+```typescript ignore
 // Write-many-then-close pattern using Kleene star
 const fileSession = protocol({
   name: "FileSession",
@@ -3235,7 +3324,7 @@ const fileSession = protocol({
 
 **Container Morphisms for Middleware:**
 
-```typescript
+```typescript ignore
 // Middleware as morphism composition (f ∘ g ∘ h)
 // Each morphism transforms both request (forward) and response (backward)
 const handler = compose(
@@ -3252,7 +3341,7 @@ Encode valid API operation sequences in the type system, inspired by
 [Dependent Types for Safe and Secure Web Programming](https://dl.acm.org/doi/10.1145/2620678.2620683)
 (Brady, IFL 2013) and session types research.
 
-```typescript
+```typescript ignore
 // Define state machine for resource lifecycle
 const taskProtocol = protocol({
   name: "TaskLifecycle",
@@ -3279,7 +3368,7 @@ Use phantom types to track validation state at compile time, preventing mixing
 of validated and unvalidated data. See
 [Branded Types in TypeScript](https://tigerabrodi.blog/branded-types-in-typescript).
 
-```typescript
+```typescript ignore
 const Email = z.email().brand<"ValidEmail">();
 const UserId = z.string().uuid().brand<"UserId">();
 
@@ -3294,7 +3383,7 @@ Track side effects in endpoint types, inspired by
 [Algebraic Effects and Dependent Types](https://dl.acm.org/doi/10.1145/2544174.2500581)
 (Brady) and the [Effect](https://effect.website/) TypeScript library.
 
-```typescript
+```typescript ignore
 const secured = endpoint({
   requires: ["auth", "database"], // declare required capabilities
   handler: async (ctx, data, { auth, database }) => {
@@ -3323,7 +3412,7 @@ typed-endpoints diff --old v1/api-types.ts --new v2/api-types.ts
 Generate [Pact](https://docs.pact.io/) consumer-driven contracts from endpoint
 definitions for microservices testing.
 
-```typescript
+```typescript ignore
 await generatePactContract({
   consumer: "web-frontend",
   provider: "users-api",
@@ -3338,7 +3427,7 @@ Encode logical constraints in types verified by SMT solvers, inspired by
 [Liquid Types](https://goto.ucsd.edu/~rjhala/liquid/liquid_types.pdf) (Rondon,
 Kawaguchi & Jhala, PLDI 2008).
 
-```typescript
+```typescript ignore
 const PageNumber = z.number().int().min(1).meta({
   refinement: "n >= 1", // captured in OpenAPI x-refinement
 });
