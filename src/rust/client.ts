@@ -27,10 +27,12 @@
  */
 
 import {
+  checkOperationIds,
   type Contract,
   type ContractOperation,
   itemsSchema,
   type JsonSchema,
+  schemaIds,
 } from "../contract/index.ts";
 import { pascalCase, TypeGraph } from "../contract/types.ts";
 import { arm, replyAlias, variantLines, variantOf } from "./axum.ts";
@@ -41,6 +43,7 @@ import {
   documentation,
   identifier,
   listed,
+  RESERVED_TYPES,
   RustModels,
   snakeCase,
   wrapped,
@@ -134,8 +137,24 @@ export function renderRustClient(
   contract: Contract,
   options: RustClientOptions = {},
 ): string {
+  checkOperationIds(contract);
   // One type for both sides of a schema, as in the server module.
   const graph = new TypeGraph({ mergeSides: true });
+  // Names the language and the module have a use for, which no type may
+  // have; then the ids of the schemas, kept for them: a name the module
+  // makes up yields to both.
+  graph.forbid(
+    [
+      ...RESERVED_TYPES,
+      "Client",
+      "Error",
+      "Items",
+      "MaybeAbsent",
+      "Pages",
+      "WithHeaders",
+    ],
+  );
+  graph.reserve(schemaIds(contract).map(pascalCase));
   const models = new RustModels(graph);
   const rendered: Rendered[] = [];
   const skipped: ContractOperation[] = [];
@@ -227,18 +246,19 @@ export function renderRustClient(
     rendered.push({
       operation,
       label,
-      method: snakeCase(operation.operationId),
+      method: identifier(snakeCase(operation.operationId)),
       ...(query && { query }),
       ...(body && { body }),
       ...(requestHeaders && { requestHeaders }),
       ...(response && { response }),
       ...(successes.length === 0 && ownHeaders),
       ...(successes.length === 0 && ownHeaders && response &&
-        { reply: `${base}Reply` }),
+        { reply: graph.claim(`${base}Reply`) }),
       successes,
-      ...(successes.length > 0 && { successEnum: `${base}Success` }),
+      ...(successes.length > 0 &&
+        { successEnum: graph.claim(`${base}Success`) }),
       errors,
-      ...(errors.length > 0 && { errorEnum: `${base}Error` }),
+      ...(errors.length > 0 && { errorEnum: graph.claim(`${base}Error`) }),
       ...(pages && { pages }),
     });
   }

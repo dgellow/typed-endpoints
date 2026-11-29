@@ -31,6 +31,7 @@ import type {
   ContractOperation,
   JsonSchema,
 } from "../contract/index.ts";
+import { checkOperationIds, schemaIds } from "../contract/index.ts";
 import {
   assignment,
   docstring,
@@ -52,8 +53,22 @@ import {
   TEXT,
 } from "./fastapi_runtime.ts";
 import { JAVASCRIPT_NUMBER } from "./javascript_number.ts";
-import { ownStatus, pascalCase, PythonModels, snakeCase } from "./models.ts";
+import {
+  importedNames,
+  ownStatus,
+  pascalCase,
+  PythonModels,
+  RESERVED_NAMES,
+  snakeCase,
+} from "./models.ts";
 import { schemaLiteral } from "./schema.ts";
+
+/** The names a route function reads, which it cannot be named. */
+const LOCAL_NAMES: ReadonlySet<string> = new Set([
+  "handlers",
+  "request",
+  "router",
+]);
 
 /** What the generated module needs to be told. */
 export interface FastApiOptions {
@@ -864,7 +879,14 @@ export function renderFastApi(
   contract: Contract,
   options: FastApiOptions = {},
 ): string {
+  checkOperationIds(contract);
   const models = new PythonModels();
+  // Names the module has a use for, which no class may have; then the ids
+  // of the schemas, kept for them: a name the module makes up yields to
+  // both. An id on both sides of the contract may be two classes.
+  models.forbid([...RESERVED_NAMES, ...importedNames(IMPORTS)]);
+  models.reserve(schemaIds(contract).map(pascalCase));
+  models.split(contract);
   const rendered: Rendered[] = [];
   /** The event classes of the streams: defined after the models. */
   const eventClasses: string[] = [];
@@ -903,7 +925,7 @@ export function renderFastApi(
           true,
         )!;
         dataTypes.set(name, data);
-        const className = `${base}${pascalCase(name)}Event`;
+        const className = models.claim(`${base}${pascalCase(name)}Event`);
         classes.push(className);
         eventClasses.push(
           `class ${className}(${models.base(true)}):`,
@@ -922,13 +944,14 @@ export function renderFastApi(
           "",
         );
       }
+      const events = models.claim(`${base}Event`);
       eventClasses.push(
-        ...assignment(0, `type ${base}Event`, undefined, classes.join(" | ")),
+        ...assignment(0, `type ${events}`, undefined, classes.join(" | ")),
         "",
         "",
       );
       stream = {
-        events: `${base}Event`,
+        events,
         data: dataTypes,
         ...(operation.keepAlive !== undefined &&
           { keepAlive: operation.keepAlive / 1000 }),
@@ -1038,7 +1061,7 @@ export function renderFastApi(
     }
 
     // What a handler returns has a name: its annotation stays short.
-    const result = `${base}Result`;
+    const result = models.claim(`${base}Result`);
     if (!stream) {
       const success = withHeaders(response ?? "None", headers.get(own));
       results.push(
@@ -1471,11 +1494,16 @@ function route(item: Rendered, headed: boolean): string[] {
   ];
   const where = JSON.stringify(item.label);
   const taken = read.length > 0 || item.stream ? ["request: Request"] : [];
+  // The route function is named after the operation, unless that is a
+  // name it reads (the router, the handlers, the request): then with an
+  // underscore after it, as Python spells a name that is taken. FastAPI is
+  // given the operation id, so the function's name says nothing to it.
+  const route = LOCAL_NAMES.has(item.method) ? `${item.method}_` : item.method;
 
   if (item.stream) {
     return [
       ...fit(4, "@", `router.${decorator}(${options.join(", ")})`),
-      ...signature(4, `async def ${item.method}`, taken, "Response"),
+      ...signature(4, `async def ${route}`, taken, "Response"),
       ...before,
       ...fit(
         8,
@@ -1492,7 +1520,7 @@ function route(item: Rendered, headed: boolean): string[] {
   if (headed) {
     return [
       ...fit(4, "@", `router.${decorator}(${options.join(", ")})`),
-      ...signature(4, `async def ${item.method}`, taken, "Response"),
+      ...signature(4, `async def ${route}`, taken, "Response"),
       ...before,
       ...fit(
         8,
@@ -1503,7 +1531,7 @@ function route(item: Rendered, headed: boolean): string[] {
   }
   return [
     ...fit(4, "@", `router.${decorator}(${options.join(", ")})`),
-    ...signature(4, `async def ${item.method}`, taken, "Response"),
+    ...signature(4, `async def ${route}`, taken, "Response"),
     ...before,
     ...fit(
       8,

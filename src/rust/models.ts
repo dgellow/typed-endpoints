@@ -109,6 +109,78 @@ const NEVER_RAW: ReadonlySet<string> = new Set([
   "crate",
 ]);
 
+/**
+ * Type names a generated module cannot give a schema: the prelude of the
+ * 2021 and 2024 editions, what the modules import, and the traits they
+ * derive. A schema with one of these ids is given the next free name.
+ */
+export const RESERVED_TYPES: readonly string[] = [
+  // The prelude.
+  "AsMut",
+  "AsRef",
+  "Box",
+  "Clone",
+  "Copy",
+  "Default",
+  "DoubleEndedIterator",
+  "Drop",
+  "Eq",
+  "ExactSizeIterator",
+  "Extend",
+  "Fn",
+  "FnMut",
+  "FnOnce",
+  "From",
+  "FromIterator",
+  "Future",
+  "Into",
+  "IntoFuture",
+  "IntoIterator",
+  "Iterator",
+  "None",
+  "Ok",
+  "Option",
+  "Ord",
+  "PartialEq",
+  "PartialOrd",
+  "Err",
+  "Result",
+  "Send",
+  "Sized",
+  "Some",
+  "String",
+  "Sync",
+  "ToOwned",
+  "ToString",
+  "TryFrom",
+  "TryInto",
+  "Unpin",
+  "Vec",
+  // Derived, and imported by a generated module.
+  "Arc",
+  "BTreeMap",
+  "Bytes",
+  "Debug",
+  "Deserialize",
+  "DeserializeOwned",
+  "Duration",
+  "Hash",
+  "HashMap",
+  "HeaderMap",
+  "IntoResponse",
+  "Method",
+  "Path",
+  "PhantomData",
+  "Pin",
+  "Query",
+  "Response",
+  "Serialize",
+  "State",
+  "StatusCode",
+  "Stream",
+  "Value",
+];
+
 /** `usersRetrieve`, `data-id` as `users_retrieve`, `data_id`. */
 export function snakeCase(name: string): string {
   const snake = name
@@ -463,8 +535,9 @@ export class RustModels {
   /** Enums for literals and unions, defined when a type first needs one. */
   private readonly enums: EnumInfo[] = [];
   private readonly enumsByKey = new Map<string, EnumInfo>();
+  /** The functions the module defines for defaults. */
+  private readonly functions = new Set<string>();
   private readonly enumsByName = new Map<string, EnumInfo>();
-  private readonly taken = new Set<string>();
   /** Where each definition is used: as what, by which operations. */
   private readonly uses = new Map<string, Map<string, string[]>>();
   /** Types the module's API refers to directly. */
@@ -572,7 +645,7 @@ export class RustModels {
       case "number":
         return "f64";
       case "literal":
-        return this.literal(node.name, node.values);
+        return this.literal(node.name, node.values, node.own);
       case "array":
         return `Vec<${this.typeOf(node.items, true)}>`;
       case "tuple":
@@ -602,13 +675,23 @@ export class RustModels {
     return definition !== undefined && isJson(definition);
   }
 
-  private unique(name: string): string {
+  /**
+   * The name of the function that gives a member its default. Named after
+   * the type and the member, which two pairs can share once cased
+   * (`bar.baz` and `barBaz` of one type): the second gets a number.
+   */
+  private defaultFunction(name: string): string {
     let candidate = name;
-    const used = (n: string) =>
-      this.taken.has(n) || this.graph.definition(n) !== undefined;
-    for (let i = 2; used(candidate); i++) candidate = `${name}${i}`;
-    this.taken.add(candidate);
+    for (let i = 2; this.functions.has(candidate); i++) {
+      candidate = `${name}_${i}`;
+    }
+    this.functions.add(candidate);
     return candidate;
+  }
+
+  /** A name in the module's namespace of types, which the graph keeps. */
+  private unique(name: string, own = false): string {
+    return this.graph.claim(name, own);
   }
 
   private add(key: string, info: EnumInfo): string {
@@ -626,10 +709,8 @@ export class RustModels {
     if (hint === existing.name) return hint;
     const known = this.enumsByName.get(hint);
     if (known) return known === existing ? hint : existing.name;
-    const free = !this.taken.has(hint) &&
-      this.graph.definition(hint) === undefined;
-    if (!free) return existing.name;
-    this.taken.add(hint);
+    if (this.graph.taken(hint)) return existing.name;
+    this.graph.claim(hint);
     this.enumsByName.set(hint, existing);
     this.enums.push({
       name: hint,
@@ -642,7 +723,11 @@ export class RustModels {
   }
 
   /** A set of literal values: an enum when they are all strings. */
-  private literal(hint: string, values: readonly Scalar[]): string {
+  private literal(
+    hint: string,
+    values: readonly Scalar[],
+    own = false,
+  ): string {
     if (!values.every((value) => typeof value === "string")) {
       if (values.every((value) => typeof value === "boolean")) return "bool";
       if (values.every((value) => Number.isInteger(value))) return "i64";
@@ -654,7 +739,7 @@ export class RustModels {
     const existing = this.enumsByKey.get(key);
     if (existing) return this.also(hint, existing);
 
-    const name = this.unique(hint);
+    const name = this.unique(hint, own);
     const used = new Set<string>();
     const variants = new Map<string, string>();
     for (const value of values as string[]) {
@@ -715,7 +800,7 @@ export class RustModels {
     const existing = this.enumsByKey.get(key);
     if (existing) return this.also(node.name, existing);
 
-    const name = this.unique(node.name);
+    const name = this.unique(node.name, node.own);
     return this.add(key, {
       name,
       lines: () => this.enumOf(name, node, types),
@@ -999,8 +1084,10 @@ export class RustModels {
 
     const used = new Set<string>();
     const names = fields.map((field) => {
-      // A public field that begins with an underscore reads as unused.
-      const snake = snakeCase(field.name).replace(/^_(?=\d)/, "field_");
+      // A public field that begins with an underscore reads as unused,
+      // and `_` is no name: a member with no letter or digit is `field`.
+      const cased = snakeCase(field.name).replace(/^_(?=\d)/, "field_");
+      const snake = cased === "_" ? "field" : cased;
       let name = snake;
       for (let i = 2; used.has(name); i++) name = `${snake}_${i}`;
       used.add(name);
@@ -1133,7 +1220,9 @@ export class RustModels {
         initial = OWN_DEFAULTS.get(value)!;
       } else {
         own = false;
-        const fn = `default_${snakeCase(owner.name)}_${snake}`;
+        const fn = this.defaultFunction(
+          `default_${snakeCase(owner.name)}_${snake}`,
+        );
         attributes.push(`default = "${fn}"`);
         initial = `${fn}()`;
         defaults.push(
@@ -1208,7 +1297,7 @@ export class RustModels {
         }
         break;
       case "literal": {
-        const name = this.literal(type.name, type.values);
+        const name = this.literal(type.name, type.values, type.own);
         const variant = typeof value === "string"
           ? this.enumsByName.get(name)?.variants?.get(value)
           : undefined;

@@ -27,6 +27,16 @@ export function generate(
   }
 }
 
+/**
+ * What a case expects of a target: a known failure, a refusal by design
+ * (a known failure without a ticket), or, when `undefined`, to pass.
+ */
+export function expected(item: Case, target: Target): Known | undefined {
+  return item.refused !== undefined
+    ? { issue: "invalid by design", throws: item.refused }
+    : item.known?.[target];
+}
+
 /** What happened to a case, for one target. */
 export interface Outcome {
   /** The message the generator threw. */
@@ -77,14 +87,18 @@ export function report(
 ): void {
   let wrong = 0;
   for (const { item, target, outcome } of rows) {
-    const known = item.known?.[target];
+    const known = expected(item, target);
     const difference = judge(known, outcome);
     const label = `${item.name} (${target})`;
     if (difference === undefined) {
       console.log(
-        `${label}: ${known ? `fails as known (${known.issue}): ` : ""}${
-          describe(outcome)
-        }`,
+        `${label}: ${
+          item.refused !== undefined
+            ? "refused by design: "
+            : known
+            ? `fails as known (${known.issue}): `
+            : ""
+        }${describe(outcome)}`,
       );
     } else {
       wrong++;

@@ -330,6 +330,18 @@ yet; they tell the same object by the same function (`canonical()`, with
 `"closed"`: the two sides of a schema are one class unless a default sets them
 apart, because a Python class says whether a member has to be given).
 
+Names at a module's top level are taken in one order, whatever the order of the
+operations. First come what the language and the module have a use for
+(`forbid()`: the prelude or builtins, the imports, the fixed items), which no
+type may have. Then the ids of the schemas (`reserve()`, from `schemaIds()`),
+kept for those schemas. Then what a generator makes up (`claim()`: `SearchError`
+for the errors of `search`), which yields to both by taking the next number. A
+schema whose id is forbidden is given the next name too (`String2` in Rust,
+`BaseModel2` in Python). An id whose object differs between the input and the
+output side is two Python classes, `<Id>Input` and `<Id>Output`, as Pydantic
+names the two modes of a model. Operation ids that are one name once cased are
+refused (`checkOperationIds()`), by `generateContract()` and by every renderer.
+
 The Rust client (`src/rust/client.ts`) has the same types and no contract: a
 response is read by serde into its type. Its fixed part
 (`src/rust/client_runtime.ts`) carries its own unit tests in a `#[cfg(test)]`

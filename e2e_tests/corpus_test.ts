@@ -14,7 +14,7 @@ import {
   MUTUAL_RECURSION,
   TARGETS,
 } from "./corpus/cases.ts";
-import { generate, judge } from "./corpus/judge.ts";
+import { expected, generate, judge } from "./corpus/judge.ts";
 import { judgeAnswers, typescriptAnswers } from "./corpus/answers.ts";
 import type { Target } from "./corpus/cases.ts";
 
@@ -28,7 +28,7 @@ Deno.test("corpus: a generator throws where a case says it does, and only there"
   const wrong: string[] = [];
   for (const item of CASES) {
     for (const target of TARGETS) {
-      const known = item.known?.[target];
+      const known = expected(item, target);
       const result = generate(item, target);
       if ("throws" in result || known?.throws !== undefined) {
         const difference = judge(
@@ -196,4 +196,101 @@ Deno.test("corpus: the TypeScript handlers refuse a request that breaks a check,
     assertEquals(answers.some((answer) => answer.status === 204), true);
     assertEquals(answers.some((answer) => answer.status === 400), true);
   }
+});
+
+/** The types a module defines at its top level, in order. */
+function typeNames(target: Target, text: string): string[] {
+  const pattern = target === "axum" || target === "rust-client"
+    ? /^pub (?:struct|enum|type) (\w+)/gm
+    : /^(?:class|type) (\w+)/gm;
+  return [...text.matchAll(pattern)].map((match) => match[1]);
+}
+
+Deno.test("corpus: a schema keeps its id; what a generator makes up yields to it", () => {
+  const item = CASES.find((each) =>
+    each.name === "synthesised_names_meet_schema_names"
+  )!;
+  const names = (target: Target) => {
+    const result = generate(item, target);
+    if ("throws" in result) throw new Error(result.throws);
+    return typeNames(target, result.text);
+  };
+  // The schemas are SearchResult and SearchError; the handler's result
+  // (Python) and the error enum (Rust) take the next name.
+  for (const target of ["fastapi", "python-client"] as const) {
+    assertEquals(
+      names(target).filter((name) => name.startsWith("Search")),
+      ["SearchResult", "SearchError", "SearchResult2"],
+      target,
+    );
+  }
+  for (const target of ["axum", "rust-client"] as const) {
+    assertEquals(
+      names(target).filter((name) => name.startsWith("Search")),
+      ["SearchResult", "SearchError", "SearchError2"],
+      target,
+    );
+  }
+});
+
+Deno.test("corpus: a schema whose id the language has a use for gets the next name", () => {
+  const item = CASES.find((each) => each.name === "schemas_named_as_imports")!;
+  const ids = ["BaseModel", "Field", "Any"];
+  const rust = ["Option", "String", "Box", "Vec", "Value"];
+  for (const target of TARGETS) {
+    const result = generate(item, target);
+    if ("throws" in result) throw new Error(result.throws);
+    const defined = new Set(typeNames(target, result.text));
+    const python = target === "fastapi" || target === "python-client";
+    // What Python imports is taken in Python; what Rust has, in Rust.
+    for (const id of ids) {
+      assertEquals(
+        defined.has(python ? `${id}2` : id),
+        true,
+        `${target} ${id}`,
+      );
+    }
+    for (const id of rust) {
+      assertEquals(
+        defined.has(python ? id : `${id}2`),
+        true,
+        `${target} ${id}`,
+      );
+    }
+  }
+  // A module forbids what it imports: the FastAPI module has `Request`,
+  // the client does not.
+  const request = (target: Target) => {
+    const result = generate(item, target);
+    if ("throws" in result) throw new Error(result.throws);
+    return typeNames(target, result.text).filter((name) =>
+      name.startsWith("Request")
+    );
+  };
+  assertEquals(request("fastapi"), ["Request2"]);
+  assertEquals(request("python-client"), ["Request"]);
+});
+
+Deno.test("corpus: one id with a default on both sides is two Python classes, one Rust type", () => {
+  const item = CASES.find((each) =>
+    each.name === "named_schema_with_default_on_both_sides"
+  )!;
+  const names = (target: Target) => {
+    const result = generate(item, target);
+    if ("throws" in result) throw new Error(result.throws);
+    return typeNames(target, result.text).filter((name) =>
+      name.startsWith("Settings")
+    );
+  };
+  // As Pydantic names the two modes of a model; a Rust type is checked
+  // by the runtime against each side.
+  assertEquals(names("fastapi"), [
+    "SettingsInput",
+    "SettingsOutput",
+    "SettingsUpdateResult",
+  ]);
+  // The client names a result only for declared answers besides it.
+  assertEquals(names("python-client"), ["SettingsInput", "SettingsOutput"]);
+  assertEquals(names("axum"), ["Settings"]);
+  assertEquals(names("rust-client"), ["Settings"]);
 });

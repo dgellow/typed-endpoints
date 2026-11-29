@@ -1,4 +1,9 @@
-import { assert, assertEquals } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "@std/assert";
 
 import { generateTypes } from "../tsgen/mod.ts";
 import { type ContractOperation, generateContract } from "./index.ts";
@@ -219,4 +224,43 @@ Deno.test("contract: the headers of a wrapped or piped schema are the object the
     client.includes('503: { "retry-after"?: string | undefined; };'),
     client,
   );
+});
+
+Deno.test("contract: operation ids that are one name once cased are refused", async () => {
+  const dir = await Deno.makeTempDir({
+    dir: new URL("../tsgen/fixtures", import.meta.url).pathname,
+  });
+  try {
+    const route = (operationId: string) =>
+      `import { z } from "zod";
+import { createApiHandlers, endpoint } from "@/integrations/fetch.ts";
+export const handler = createApiHandlers({
+  GET: endpoint({ operationId: ${
+        JSON.stringify(operationId)
+      }, response: z.object({ a: z.string() }), handler: () => ({ a: "" }) }),
+});
+`;
+    // Under a `routes` directory, the root of the Fresh layout.
+    const routes = `${dir}/routes`;
+    await Deno.mkdir(routes);
+    await Deno.writeTextFile(`${routes}/a.ts`, route("fooBar"));
+    await Deno.writeTextFile(`${routes}/b.ts`, route("foo_bar"));
+    const error = await assertRejects(
+      () => generateContract({ routesDirs: [routes] }),
+      Error,
+      "are one name once written in snake_case or PascalCase",
+    );
+    assertStringIncludes(error.message, '"fooBar" (GET /a)');
+    assertStringIncludes(error.message, '"foo_bar" (GET /b)');
+    // Distinct once cased: both are kept.
+    await Deno.writeTextFile(`${routes}/b.ts`, route("fooBaz"));
+    assertEquals(
+      (await generateContract({ routesDirs: [routes] })).operations.map((o) =>
+        o.operationId
+      ),
+      ["fooBar", "fooBaz"],
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

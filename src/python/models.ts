@@ -30,11 +30,12 @@
  * @module
  */
 
-import type { JsonSchema } from "../contract/index.ts";
+import type { Contract, JsonSchema } from "../contract/index.ts";
 import { canonical } from "../contract/types.ts";
 import {
   assignment,
   docstring,
+  type ImportTable,
   quoted,
   splitTop,
   stringConstant,
@@ -102,6 +103,115 @@ const SOFT_KEYWORDS: ReadonlySet<string> = new Set(["case", "match", "type"]);
 
 /** The largest integer Zod's `int()` accepts: `Number.MAX_SAFE_INTEGER`. */
 const SAFE_INTEGER = 9007199254740991;
+
+/**
+ * Names at the top of a generated module that no class may have: the
+ * builtins that start with a capital, and what the modules define for
+ * themselves. A generator adds what it imports. A schema with one of
+ * these ids is given the next free name.
+ */
+export const RESERVED_NAMES: readonly string[] = [
+  // Python's builtins.
+  "ArithmeticError",
+  "AssertionError",
+  "AttributeError",
+  "BaseException",
+  "BaseExceptionGroup",
+  "BlockingIOError",
+  "BrokenPipeError",
+  "BufferError",
+  "BytesWarning",
+  "ChildProcessError",
+  "ConnectionAbortedError",
+  "ConnectionError",
+  "ConnectionRefusedError",
+  "ConnectionResetError",
+  "DeprecationWarning",
+  "EOFError",
+  "Ellipsis",
+  "EncodingWarning",
+  "EnvironmentError",
+  "Exception",
+  "ExceptionGroup",
+  "False",
+  "FileExistsError",
+  "FileNotFoundError",
+  "FloatingPointError",
+  "FutureWarning",
+  "GeneratorExit",
+  "IOError",
+  "ImportError",
+  "ImportWarning",
+  "IndentationError",
+  "IndexError",
+  "InterruptedError",
+  "IsADirectoryError",
+  "KeyError",
+  "KeyboardInterrupt",
+  "LookupError",
+  "MemoryError",
+  "ModuleNotFoundError",
+  "NameError",
+  "None",
+  "NotADirectoryError",
+  "NotImplemented",
+  "NotImplementedError",
+  "OSError",
+  "OverflowError",
+  "PendingDeprecationWarning",
+  "PermissionError",
+  "ProcessLookupError",
+  "PythonFinalizationError",
+  "RecursionError",
+  "ReferenceError",
+  "ResourceWarning",
+  "RuntimeError",
+  "RuntimeWarning",
+  "StopAsyncIteration",
+  "StopIteration",
+  "SyntaxError",
+  "SyntaxWarning",
+  "SystemError",
+  "SystemExit",
+  "TabError",
+  "TimeoutError",
+  "True",
+  "TypeError",
+  "UnboundLocalError",
+  "UnicodeDecodeError",
+  "UnicodeEncodeError",
+  "UnicodeError",
+  "UnicodeTranslateError",
+  "UnicodeWarning",
+  "UserWarning",
+  "ValueError",
+  "Warning",
+  "ZeroDivisionError",
+  // Defined by the generated modules.
+  "ApiError",
+  "AsyncClient",
+  "Client",
+  "EventError",
+  "Fail",
+  "Handlers",
+  "InvalidRequest",
+  "InvalidRequestIssue",
+  "Ok",
+  "PaginationError",
+  "PathError",
+  "Reply",
+  "ResponseError",
+  "SafeInt",
+];
+
+/** Every name a table of imports can bring into a module. */
+export function importedNames(table: readonly ImportTable[]): string[] {
+  return table.flatMap((section) =>
+    section.flatMap(([module, names]) =>
+      names.length > 0 ? names : [module.split(".")[0]]
+    )
+  );
+}
 
 /** `usersRetrieve`, `users-list`, `user_posts` as `UsersRetrieve`... */
 export function pascalCase(name: string): string {
@@ -343,6 +453,17 @@ interface Document {
  */
 export class PythonModels {
   private readonly definitions: Definition[] = [];
+  /** The ids schemas were given: no other class takes one (`reserve()`). */
+  private readonly reserved = new Set<string>();
+  /** Names no class takes, its id or not (`forbid()`). */
+  private readonly forbidden = new Set<string>();
+  /** The name of each schema id, once given. */
+  private readonly idNames = new Map<string, string>();
+  /**
+   * Ids whose object differs between the two sides of the contract: the
+   * name of each side's class, by the side's content (`split()`).
+   */
+  private readonly sides = new Map<string, ReadonlyMap<string, string>>();
   /** The same definitions by name. */
   private readonly byName = new Map<string, Definition>();
   private readonly names = new Set<string>();
@@ -360,7 +481,7 @@ export class PythonModels {
   /** Schemas that are not objects, while their type is worked out. */
   private readonly open = new Map<
     Schema,
-    { hint: string; name?: string | undefined }
+    { hint: string; own: boolean; name?: string | undefined }
   >();
   /** Types that refer to themselves, by content: their name. */
   private readonly recursive = new Map<string, string>();
@@ -635,11 +756,126 @@ export class PythonModels {
     return this.names.has(name);
   }
 
+  /**
+   * Keep names for the schemas that were given them (their ids), before
+   * any class is defined: a name the module makes up for something else
+   * (`SearchResult` for what the handler of `search` returns) then yields
+   * to a schema of that name, whatever order they are met in.
+   */
+  reserve(names: Iterable<string>): void {
+    for (const name of names) this.reserved.add(name);
+  }
+
+  /**
+   * Names no class may have, not even a schema whose id it is: what the
+   * module imports or defines, and Python's builtins. A schema with such
+   * an id gets the next free name.
+   */
+  forbid(names: Iterable<string>): void {
+    for (const name of names) this.forbidden.add(name);
+  }
+
+  /** Whether a definition of the module has the name, or one is kept. */
+  taken(name: string): boolean {
+    return this.names.has(name) || this.reserved.has(name) ||
+      this.forbidden.has(name);
+  }
+
+  /**
+   * Take a name at the module's top level: the name, or the first free
+   * one after it (`Name2`). The classes take theirs this way, and so does
+   * whatever else a generator defines beside them (`<Op>Result`). With
+   * `own`, the name is the id the thing was given, and a name kept for it
+   * is its own.
+   */
+  claim(name: string, own = false): string {
+    if (own && !this.names.has(name) && !this.forbidden.has(name)) {
+      this.names.add(name);
+      return name;
+    }
+    return this.unique(name);
+  }
+
+  /**
+   * Find the ids whose object is one thing on the input side of the
+   * contract and another on the output side, before anything is defined.
+   * A class says whether a member has to be given, so a default makes the
+   * two sides two classes (`canonical(…, "closed")`); they are named as
+   * Pydantic names the two modes of a model: `<Id>Input` and
+   * `<Id>Output`, the same whichever side is met first.
+   */
+  split(contract: Contract): void {
+    const seen = new Map<string, { input: Set<string>; output: Set<string> }>();
+    const visit = (
+      schema: JsonSchema | undefined,
+      side: "input" | "output",
+    ) => {
+      if (!schema) return;
+      const { $defs, $schema: _dialect, ...root } = schema as Schema & {
+        $defs?: Record<string, Schema> | undefined;
+      };
+      const document: Document = { root, rootName: "", defs: $defs ?? {} };
+      for (const [key, definition] of Object.entries(document.defs)) {
+        if (/^__schema\d+$/.test(key) || !isObject(definition)) continue;
+        const entry = seen.get(key) ?? { input: new Set(), output: new Set() };
+        entry[side].add(
+          JSON.stringify(canonical(definition, document, "closed")),
+        );
+        seen.set(key, entry);
+      }
+    };
+    for (const operation of contract.operations) {
+      for (
+        const schema of [
+          operation.params,
+          operation.query,
+          operation.requestHeaders,
+          operation.body,
+        ]
+      ) visit(schema, "input");
+      for (const schema of [operation.response]) visit(schema, "output");
+      for (
+        const part of [
+          operation.successes,
+          operation.headers,
+          operation.errors,
+          operation.events,
+        ]
+      ) {
+        for (const schema of Object.values(part ?? {})) visit(schema, "output");
+      }
+    }
+    for (const [key, { input, output }] of seen) {
+      if (input.size !== 1 || output.size !== 1) continue;
+      const [inside] = input;
+      const [outside] = output;
+      if (inside === outside) continue;
+      const id = this.idName(key);
+      this.sides.set(
+        key,
+        new Map([[inside, `${id}Input`], [outside, `${id}Output`]]),
+      );
+    }
+  }
+
+  /**
+   * The name of the class a schema id gives: the id, unless it is one no
+   * class may have; then the first free one after it, the same each time.
+   */
+  private idName(key: string): string {
+    const known = this.idNames.get(key);
+    if (known !== undefined) return known;
+    const id = pascalCase(key);
+    const name = this.forbidden.has(id) ? this.unique(id) : id;
+    this.idNames.set(key, name);
+    return name;
+  }
+
   // ---------------------------------------------------------------------------
 
   private unique(name: string): string {
     let candidate = name;
-    for (let i = 2; this.names.has(candidate); i++) candidate = `${name}${i}`;
+    for (let i = 2; this.taken(candidate); i++) candidate = `${name}${i}`;
     this.names.add(candidate);
     return candidate;
   }
@@ -884,7 +1120,10 @@ export class PythonModels {
     // An object definition is one class, shared by every document that
     // carries the same definition under the same name.
     if (schema.type === "object" && schema.properties) {
-      const name = pascalCase(key);
+      // The class of this side, when the two sides are two classes.
+      const name = this.sides.get(key)?.get(
+        JSON.stringify(canonical(schema, document, "closed")),
+      ) ?? this.idName(key);
       const content = JSON.stringify([
         canonical(schema, document, "closed"),
         strict,
@@ -902,7 +1141,7 @@ export class PythonModels {
       this.shared.set(name, content);
       return this.objectOf(schema, name, document, strict, true);
     }
-    return this.expand(schema, pascalCase(key), document, strict);
+    return this.expand(schema, this.idName(key), document, strict, true);
   }
 
   /**
@@ -915,6 +1154,7 @@ export class PythonModels {
     hint: string,
     document: Document,
     strict: boolean,
+    own = false,
   ): string {
     const content = JSON.stringify([
       canonical(schema, document, "closed"),
@@ -927,11 +1167,14 @@ export class PythonModels {
     if (open) {
       // Reached again from inside itself. A class defined on the way
       // names it before it exists.
-      open.name ??= this.unique(open.hint);
+      open.name ??= this.claim(open.hint, open.own);
       return forward(open.name);
     }
 
-    const entry: { hint: string; name?: string | undefined } = { hint };
+    const entry: { hint: string; own: boolean; name?: string | undefined } = {
+      hint,
+      own,
+    };
     this.open.set(schema, entry);
     const type = this.typeOf(schema, hint, document, strict);
     this.open.delete(schema);

@@ -32,11 +32,14 @@ import type {
   ContractOperation,
   JsonSchema,
 } from "../contract/index.ts";
+import { checkOperationIds, schemaIds } from "../contract/index.ts";
 import { pascalCase, TypeGraph } from "../contract/types.ts";
 import { RustContract } from "./contract.ts";
 import {
   constantCase,
   documentation,
+  identifier,
+  RESERVED_TYPES,
   RustModels,
   snakeCase,
   wrapped,
@@ -174,8 +177,10 @@ interface Rendered {
   readonly operation: ContractOperation;
   /** `GET /notes/{id}`. */
   readonly label: string;
-  /** Name of the handler method and of the route function. */
+  /** Name of the handler method. */
   readonly method: string;
+  /** Name of the route function: the method's, unless the module has it. */
+  readonly route: string;
   /** The static that describes the operation. */
   readonly constant: string;
   readonly params?: string | undefined;
@@ -253,11 +258,42 @@ export function renderAxum(
   contract: Contract,
   options: AxumOptions = {},
 ): string {
+  checkOperationIds(contract);
   // One type for both sides of a schema: the runtime checks what differs.
   const graph = new TypeGraph({ mergeSides: true });
+  // Names the language and the module have a use for, which no type may
+  // have; then the ids of the schemas, kept for them: a name the module
+  // makes up yields to both.
+  graph.forbid(
+    [
+      ...RESERVED_TYPES,
+      "Event",
+      "EventStream",
+      "Handlers",
+      "InternalError",
+      "MaybeAbsent",
+      "WithHeaders",
+    ],
+  );
+  graph.reserve(schemaIds(contract).map(pascalCase));
   const models = new RustModels(graph);
   const data = new RustContract();
   const rendered: Rendered[] = [];
+  // Functions of the module: the route of an operation is named after it,
+  // unless the module has a function of that name already, or the router
+  // that names the routes has a variable of it (`handlers`).
+  const functions = new Set([
+    "handlers",
+    "router",
+    "router_from_arc",
+    "status",
+  ]);
+  const routeName = (name: string) => {
+    let candidate = identifier(name);
+    for (let i = 2; functions.has(candidate); i++) candidate = `${name}_${i}`;
+    functions.add(candidate);
+    return candidate;
+  };
 
   for (const operation of contract.operations) {
     const label = `${operation.method} ${operation.path}`;
@@ -348,7 +384,7 @@ export function renderAxum(
     // type of that event's data.
     const used = new Set<string>();
     const stream = operation.events && {
-      events: `${base}Event`,
+      events: graph.claim(`${base}Event`),
       variants: Object.entries(operation.events).map(([name, schema], i) => {
         let variant = pascalCase(name).replace(/^_/, "Event");
         if (variant === "" || used.has(variant)) variant = `Event${i + 1}`;
@@ -371,7 +407,8 @@ export function renderAxum(
     rendered.push({
       operation,
       label,
-      method: snakeCase(operation.operationId),
+      method: identifier(snakeCase(operation.operationId)),
+      route: routeName(snakeCase(operation.operationId)),
       constant: data.operation(constant, {
         label,
         params: params?.schema,
@@ -388,11 +425,12 @@ export function renderAxum(
       success: statusCode(own),
       ...(successes.length === 0 && ownHeaders),
       ...(successes.length === 0 && ownHeaders && response &&
-        { reply: `${base}Reply` }),
+        { reply: graph.claim(`${base}Reply`) }),
       successes,
-      ...(successes.length > 0 && { successEnum: `${base}Success` }),
+      ...(successes.length > 0 &&
+        { successEnum: graph.claim(`${base}Success`) }),
       errors,
-      ...(errors.length > 0 && { errorEnum: `${base}Error` }),
+      ...(errors.length > 0 && { errorEnum: graph.claim(`${base}Error`) }),
       ...(stream && { stream }),
     });
   }
@@ -1077,7 +1115,7 @@ function route(item: Rendered, rejection: string): string[] {
   return [
     ...wrapped(
       0,
-      `async fn ${item.method}<H: Handlers>(`,
+      `async fn ${item.route}<H: Handlers>(`,
       extractors,
       ") -> Result<Response, runtime::Refused> {",
     ),
@@ -1168,7 +1206,7 @@ function router(
         ".route(",
         [
           JSON.stringify(axumPath(item.operation.path)),
-          `${item.operation.method.toLowerCase()}(${item.method}::<H>)`,
+          `${item.operation.method.toLowerCase()}(${item.route}::<H>)`,
         ],
         ")",
       )

@@ -181,10 +181,76 @@ export async function generateContract(
   );
 
   const contract: Contract = { version: 1, operations };
+  checkOperationIds(contract);
   if (options.output) {
     await writeFile(options.output, JSON.stringify(contract, null, 2) + "\n");
   }
   return contract;
+}
+
+/**
+ * The ids the schemas of a contract were given (`.meta({ id })`), in the
+ * order they are first met: the names of `$defs` in every document,
+ * except the ones Zod makes up itself (`__schema0`). A generator keeps
+ * them for those schemas before it names anything else.
+ */
+export function schemaIds(contract: Contract): string[] {
+  const ids = new Set<string>();
+  const add = (schema: JsonSchema | undefined) => {
+    const defs = schema?.$defs as Record<string, unknown> | undefined;
+    for (const key of Object.keys(defs ?? {})) {
+      if (!/^__schema\d+$/.test(key)) ids.add(key);
+    }
+  };
+  for (const operation of contract.operations) {
+    add(operation.params);
+    add(operation.query);
+    add(operation.requestHeaders);
+    add(operation.body);
+    add(operation.response);
+    for (
+      const part of [
+        operation.successes,
+        operation.headers,
+        operation.errors,
+        operation.events,
+      ]
+    ) {
+      for (const schema of Object.values(part ?? {})) add(schema);
+    }
+  }
+  return [...ids];
+}
+
+/** The words of an id, lower case: `fooBar` and `foo_bar` are `foo bar`. */
+function words(id: string): string {
+  return id
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter((word) => word !== "")
+    .map((word) => word.toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Refuse operation ids that are one name once a generator writes them in
+ * its case: `fooBar` and `foo_bar` are both `foo_bar` in Python and Rust,
+ * and `FooBar` in their types, so neither could have the name its id
+ * asks for. `generateContract()` calls it, and so does every renderer,
+ * which may be given a contract made by hand.
+ */
+export function checkOperationIds(contract: Contract): void {
+  const seen = new Map<string, ContractOperation>();
+  for (const operation of contract.operations) {
+    const key = words(operation.operationId);
+    const other = seen.get(key);
+    if (other !== undefined) {
+      throw new Error(
+        `The operation ids "${other.operationId}" (${other.method} ${other.path}) and "${operation.operationId}" (${operation.method} ${operation.path}) are one name once written in snake_case or PascalCase. Give one of them another \`operationId\`.`,
+      );
+    }
+    seen.set(key, operation);
+  }
 }
 
 /**

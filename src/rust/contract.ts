@@ -85,7 +85,8 @@ export class RustContract {
   private readonly patterns = new Map<string, string>();
   /** Documents already written, by content: their static. */
   private readonly written = new Map<string, string>();
-  private readonly names = new Set<string>();
+  /** The names of statics; `PATTERNS` is the array of every pattern. */
+  private readonly names = new Set<string>(["PATTERNS"]);
   /** The runtime names the statics use, for the module's imports. */
   private readonly used = new Set<string>(["Schema"]);
 
