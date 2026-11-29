@@ -6,6 +6,10 @@ carries, which is the rule of the TypeScript client (`nextPage()` in
 `src/client/index.ts`).
 """
 
+# A test looks at what the module keeps to itself.
+# pyright: reportPrivateUsage=false
+
+import dataclasses
 import unittest
 from typing import Any, ClassVar
 
@@ -15,22 +19,17 @@ import client_generated as api
 
 
 def step(
-    meta: dict[str, Any],
+    meta: api._Pagination,
     page: object,
     query: dict[str, Any] | None = None,
     page_size: int = 2,
 ) -> object:
     """Ask the generated client where the page after `page` is."""
-    return api._next_page("list", meta, page, query or {}, page_size)  # pyright: ignore[reportPrivateUsage]
+    return api._next_page("list", meta, page, query or {}, page_size)
 
 
 class Cursor(unittest.TestCase):
-    META: ClassVar[dict[str, Any]] = {
-        "style": "cursor",
-        "items": "items",
-        "cursor": "next",
-        "cursorParam": "after",
-    }
+    META: ClassVar = api._Cursor(items="items", cursor="next", cursor_param="after")
 
     def test_the_cursor_of_the_page_is_asked_for_next(self) -> None:
         self.assertEqual(
@@ -51,7 +50,7 @@ class Cursor(unittest.TestCase):
             step(self.META, {"items": [1], "next": "c1"}, {"after": "c1"})
 
     def test_a_nested_cursor(self) -> None:
-        meta = {**self.META, "items": "data.items", "cursor": "data.next"}
+        meta = dataclasses.replace(self.META, items="data.items", cursor="data.next")
         self.assertEqual(
             step(meta, {"data": {"items": [1], "next": "c2"}}),
             ("query", {"after": "c2"}),
@@ -59,13 +58,9 @@ class Cursor(unittest.TestCase):
 
 
 class CursorId(unittest.TestCase):
-    META: ClassVar[dict[str, Any]] = {
-        "style": "cursorId",
-        "items": "items",
-        "cursorIdParam": "after",
-        "idField": "id",
-        "limitParam": "limit",
-    }
+    META: ClassVar = api._CursorId(
+        items="items", id_field="id", cursor_id_param="after", limit_param="limit"
+    )
 
     def test_the_id_of_the_last_item_is_asked_for_next(self) -> None:
         page = {"items": [{"id": 7}, {"id": 9}]}
@@ -87,13 +82,7 @@ class CursorId(unittest.TestCase):
 
 
 class Offset(unittest.TestCase):
-    META: ClassVar[dict[str, Any]] = {
-        "style": "offset",
-        "items": "items",
-        "total": "total",
-        "offsetParam": "offset",
-        "limitParam": "limit",
-    }
+    META: ClassVar = api._Offset(items="items", total="total", offset_param="offset")
 
     def test_the_offset_moves_by_the_items_received(self) -> None:
         self.assertEqual(
@@ -110,14 +99,13 @@ class Offset(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
-    META: ClassVar[dict[str, Any]] = {
-        "style": "page",
-        "items": "items",
-        "total": "total",
-        "totalPages": "pages",
-        "pageParam": "page",
-        "perPageParam": "perPage",
-    }
+    META: ClassVar = api._Page(
+        items="items",
+        page_param="page",
+        per_page_param="perPage",
+        total="total",
+        total_pages="pages",
+    )
 
     def test_the_next_page_number(self) -> None:
         self.assertEqual(step(self.META, {"items": [1, 2]}), ("query", {"page": 2}))
@@ -133,7 +121,7 @@ class Page(unittest.TestCase):
         self.assertIsNone(step(self.META, {"items": [1]}))
         self.assertIsNone(step(self.META, {"items": []}, {"page": 3}))
         # Also the first page, when nothing else says so: no size is known.
-        bare = {"style": "page", "items": "items", "pageParam": "page"}
+        bare = api._Page(items="items", page_param="page")
         self.assertIsNone(step(bare, {"items": []}, page_size=0))
 
     def test_the_first_page_gives_the_size_when_the_query_does_not(self) -> None:
@@ -144,11 +132,7 @@ class Page(unittest.TestCase):
 
 
 class Url(unittest.TestCase):
-    META: ClassVar[dict[str, Any]] = {
-        "style": "url",
-        "items": "items",
-        "nextUrl": "links.next",
-    }
+    META: ClassVar = api._Url(items="items", next_url="links.next")
 
     def test_the_url_of_the_page(self) -> None:
         self.assertEqual(
@@ -160,7 +144,7 @@ class Url(unittest.TestCase):
     def test_a_next_page_on_another_origin_is_not_followed(self) -> None:
         def same(url: str) -> str:
             page = httpx.URL("http://api.example.test/v1/items?page=1")
-            return str(api._same_origin("list", page, url))  # pyright: ignore[reportPrivateUsage]
+            return str(api._same_origin("list", page, url))
 
         following = "http://api.example.test/v1/items?page=2"
         self.assertEqual(same("/v1/items?page=2"), following)
@@ -174,12 +158,6 @@ class Url(unittest.TestCase):
             same("http://other.example.test/v1/items?page=2")
         with self.assertRaisesRegex(RuntimeError, "another origin"):
             same("https://api.example.test/v1/items?page=2")
-
-
-class Unknown(unittest.TestCase):
-    def test_an_unknown_style(self) -> None:
-        with self.assertRaisesRegex(TypeError, "unknown pagination style"):
-            step({"style": "keyset", "items": "items"}, {"items": [1]})
 
 
 if __name__ == "__main__":

@@ -33,9 +33,11 @@ import {
 import {
   assignment,
   docstring,
+  dunderAll,
   fit,
   imports,
   type ImportTable,
+  quoted,
   signature,
 } from "./format.ts";
 import { JAVASCRIPT_NUMBER } from "./javascript_number.ts";
@@ -43,7 +45,6 @@ import {
   argumentName,
   ownStatus,
   pascalCase,
-  pythonLiteral,
   PythonModels,
   snakeCase,
 } from "./models.ts";
@@ -78,7 +79,7 @@ const IMPORTS: readonly ImportTable[] = [
 
 /** `SafeInt`, written when a model uses it. */
 const SAFE_INT = `
-# An integer JavaScript represents exactly: what Zod's int() accepts.
+# An integer a JavaScript number holds exactly: at most 2**53 - 1 either way.
 SafeInt = Annotated[int, Field(ge=-9007199254740991, le=9007199254740991)]
 `.trim();
 
@@ -193,7 +194,7 @@ def _header_text(value: object) -> str:
 
 /** Writing a body. */
 const BODY = `
-def _body(adapter: TypeAdapter[Any], body: object) -> object:
+def _body[T](adapter: TypeAdapter[T], body: T) -> object:
     # Fields that were not set stay absent: absent and null are different.
     return adapter.dump_python(body, mode="json", by_alias=True, exclude_unset=True)
 `.trim();
@@ -328,6 +329,63 @@ def _result[T](
         raise ApiError(response.status_code, content) from None
 `.trim();
 
+/**
+ * The pagination styles, a class each: written before the constants that
+ * hold a value of one.
+ */
+const PAGINATION_STYLES = `
+@dataclass(frozen=True)
+class _Cursor:
+    """The page names the cursor of the next one."""
+
+    items: str
+    cursor: str
+    cursor_param: str
+
+
+@dataclass(frozen=True)
+class _CursorId:
+    """The id of the last item is where the next page starts."""
+
+    items: str
+    id_field: str
+    cursor_id_param: str
+    limit_param: str | None = None
+
+
+@dataclass(frozen=True)
+class _Offset:
+    """The next page starts after the items given so far."""
+
+    items: str
+    total: str
+    offset_param: str
+
+
+@dataclass(frozen=True)
+class _Page:
+    """The pages are numbered."""
+
+    items: str
+    page_param: str
+    per_page_param: str | None = None
+    total: str | None = None
+    total_pages: str | None = None
+
+
+@dataclass(frozen=True)
+class _Url:
+    """The page names the URL of the next one."""
+
+    items: str
+    next_url: str
+
+
+# How a list is paginated: where its items are, and how the page after a page
+# is asked for.
+type _Pagination = _Cursor | _CursorId | _Offset | _Page | _Url
+`.trim();
+
 /** Finding the next page of a list. */
 const PAGINATION = `
 # Where the next page is: a query to ask with, a URL to ask, or nowhere.
@@ -345,8 +403,8 @@ def _at(value: object, path: str | None) -> object:
     return value
 
 
-def _page_items(page: object, meta: Mapping[str, Any]) -> list[Any]:
-    found = _at(page, meta.get("items"))
+def _page_items(page: object, meta: _Pagination) -> list[Any]:
+    found = _at(page, meta.items)
     return cast("list[Any]", found) if isinstance(found, list) else []
 
 
@@ -358,92 +416,89 @@ def _stuck(call: str, what: str) -> PaginationError:
 
 
 def _after_cursor(
-    call: str, meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
+    call: str, meta: _Cursor, page: object, query: Mapping[str, Any]
 ) -> _Step:
-    cursor = _at(page, meta["cursor"])
+    cursor = _at(page, meta.cursor)
     if cursor is None or cursor == "":
         return None
-    if cursor == query.get(meta["cursorParam"]):
+    if cursor == query.get(meta.cursor_param):
         raise _stuck(call, "cursor")
-    return "query", {**query, meta["cursorParam"]: cursor}
+    return "query", {**query, meta.cursor_param: cursor}
 
 
 def _after_item(
-    call: str, meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
+    call: str, meta: _CursorId, page: object, query: Mapping[str, Any]
 ) -> _Step:
     items = _page_items(page, meta)
     if not items:
         return None
     # A page shorter than the size asked for is the last one.
-    limit = query.get(meta.get("limitParam", ""))
+    limit = query.get(meta.limit_param) if meta.limit_param else None
     if isinstance(limit, int) and len(items) < limit:
         return None
-    last = _at(items[-1], meta["idField"])
+    last = _at(items[-1], meta.id_field)
     if last is None:
-        field = meta["idField"]
+        field = meta.id_field
         message = f'{call}: the last item of the page has no "{field}" to continue from'
         raise PaginationError(message)
-    if str(last) == query.get(meta["cursorIdParam"]):
+    if str(last) == query.get(meta.cursor_id_param):
         raise _stuck(call, "item")
-    return "query", {**query, meta["cursorIdParam"]: str(last)}
+    return "query", {**query, meta.cursor_id_param: str(last)}
 
 
-def _after_offset(
-    meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
-) -> _Step:
+def _after_offset(meta: _Offset, page: object, query: Mapping[str, Any]) -> _Step:
     count = len(_page_items(page, meta))
     if count == 0:
         return None
-    offset = int(query.get(meta["offsetParam"], 0)) + count
-    total = _at(page, meta.get("total"))
+    offset = int(query.get(meta.offset_param, 0)) + count
+    total = _at(page, meta.total)
     if isinstance(total, int) and offset >= total:
         return None
-    return "query", {**query, meta["offsetParam"]: offset}
+    return "query", {**query, meta.offset_param: offset}
 
 
 def _after_page(
-    meta: Mapping[str, Any], page: object, query: Mapping[str, Any], page_size: int
+    meta: _Page, page: object, query: Mapping[str, Any], page_size: int
 ) -> _Step:
     count = len(_page_items(page, meta))
-    current = int(query.get(meta["pageParam"], 1))
-    size = int(query.get(meta.get("perPageParam", ""), 0)) or page_size
-    total_pages = _at(page, meta.get("totalPages"))
-    total = _at(page, meta.get("total"))
+    current = int(query.get(meta.page_param, 1))
+    per_page = query.get(meta.per_page_param, 0) if meta.per_page_param else 0
+    size = int(per_page) or page_size
+    total_pages = _at(page, meta.total_pages)
+    total = _at(page, meta.total)
     last = (
         count == 0
         or count < size
         or (isinstance(total_pages, int) and current >= total_pages)
         or (isinstance(total, int) and (current - 1) * size + count >= total)
     )
-    return None if last else ("query", {**query, meta["pageParam"]: current + 1})
+    return None if last else ("query", {**query, meta.page_param: current + 1})
 
 
-def _after_url(meta: Mapping[str, Any], page: object) -> _Step:
-    url = _at(page, meta["nextUrl"])
+def _after_url(meta: _Url, page: object) -> _Step:
+    url = _at(page, meta.next_url)
     return ("url", url) if isinstance(url, str) and url != "" else None
 
 
 def _next_page(
     call: str,
-    meta: Mapping[str, Any],
+    meta: _Pagination,
     page: object,
     query: Mapping[str, Any],
     page_size: int,
 ) -> _Step:
     """Find where the page after \`page\` is, by pagination style."""
-    style = meta["style"]
-    if style == "cursor":
-        return _after_cursor(call, meta, page, query)
-    if style == "cursorId":
-        return _after_item(call, meta, page, query)
-    if style == "offset":
-        return _after_offset(meta, page, query)
-    if style == "page":
-        return _after_page(meta, page, query, page_size)
-    if style == "url":
-        return _after_url(meta, page)
-    message = f'{call}: unknown pagination style "{style}"'
-    raise TypeError(message)
+    match meta:
+        case _Cursor():
+            return _after_cursor(call, meta, page, query)
+        case _CursorId():
+            return _after_item(call, meta, page, query)
+        case _Offset():
+            return _after_offset(meta, page, query)
+        case _Page():
+            return _after_page(meta, page, query, page_size)
+        case _Url():
+            return _after_url(meta, page)
 
 
 def _same_origin(call: str, page: httpx.URL, url: str) -> httpx.URL:
@@ -649,6 +704,7 @@ export function renderPythonClient(
   // adapters, if the module has any.
   const adapterLines = rendered.flatMap(adapters);
   const head = [
+    ...(paginated ? [PAGINATION_STYLES, "", ""] : []),
     ...(results.length > 0
       ? [
         "# What a call returns that takes the declared answers as values.",
@@ -711,6 +767,7 @@ export function renderPythonClient(
     "",
     ...imports(source, IMPORTS),
     "",
+    ...offered(models.usesSafeInt ? `${SAFE_INT}\n${source}` : source),
     // Two empty lines before a class.
     ...(models.usesSafeInt ? [SAFE_INT, "", ""] : [""]),
     source,
@@ -770,7 +827,7 @@ function adapters(item: Rendered): string[] {
       ...assignment(
         0,
         `_${name}_BODY`,
-        "TypeAdapter[Any]",
+        `TypeAdapter[${item.body}]`,
         `TypeAdapter(${item.body})`,
       ),
     );
@@ -829,11 +886,10 @@ function adapters(item: Rendered): string[] {
   }
   if (item.operation.pagination) {
     lines.push(
-      ...assignment(
+      ...fit(
         0,
-        `_${name}_PAGINATION`,
-        "dict[str, Any]",
-        pythonLiteral(item.operation.pagination),
+        `_${name}_PAGINATION = `,
+        pagination(item.operation.pagination),
       ),
     );
     if (item.item) {
@@ -1001,7 +1057,7 @@ function clientClass(
       "        call: str,",
       "        first: httpx.Request,",
       "        query: dict[str, Any],",
-      "        meta: Mapping[str, Any],",
+      "        meta: _Pagination,",
       `    ) -> ${iterator}[object]:`,
       '        """Yield every page of a list, as parsed JSON.',
       "",
@@ -1186,4 +1242,57 @@ function operationMethods(
   }
 
   return lines;
+}
+
+/** `__all__` and the empty line after it; nothing without a public name. */
+function offered(source: string, left: readonly string[] = []): string[] {
+  const all = dunderAll(source, left);
+  return all.length > 0 ? [...all, ""] : [];
+}
+
+/**
+ * The fields of the class of each pagination style, by the name the
+ * metadata gives them: what the client reads to find the next page.
+ */
+const PAGINATION_FIELDS: Readonly<
+  Record<string, readonly [string, Readonly<Record<string, string>>]>
+> = {
+  cursor: ["_Cursor", {
+    items: "items",
+    cursor: "cursor",
+    cursorParam: "cursor_param",
+  }],
+  cursorId: ["_CursorId", {
+    items: "items",
+    idField: "id_field",
+    cursorIdParam: "cursor_id_param",
+    limitParam: "limit_param",
+  }],
+  offset: ["_Offset", {
+    items: "items",
+    total: "total",
+    offsetParam: "offset_param",
+  }],
+  page: ["_Page", {
+    items: "items",
+    pageParam: "page_param",
+    perPageParam: "per_page_param",
+    total: "total",
+    totalPages: "total_pages",
+  }],
+  url: ["_Url", { items: "items", nextUrl: "next_url" }],
+};
+
+/** The pagination of an operation as a value of its style's class. */
+function pagination(
+  meta: NonNullable<ContractOperation["pagination"]>,
+): string {
+  const style = PAGINATION_FIELDS[meta.style];
+  if (!style) throw new Error(`unknown pagination style "${meta.style}"`);
+  const [type, fields] = style;
+  const given = Object.entries(fields).flatMap(([key, field]) => {
+    const value = (meta as unknown as Record<string, unknown>)[key];
+    return typeof value === "string" ? [`${field}=${quoted(value)}`] : [];
+  });
+  return `${type}(${given.join(", ")})`;
 }

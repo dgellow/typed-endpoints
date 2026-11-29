@@ -34,6 +34,7 @@ import type {
 import {
   assignment,
   docstring,
+  dunderAll,
   fit,
   imports,
   type ImportTable,
@@ -76,6 +77,7 @@ const IMPORTS: readonly ImportTable[] = [
     ],
     ["dataclasses", ["dataclass"]],
     ["decimal", ["Decimal"]],
+    ["enum", ["Enum"]],
     ["http", ["HTTPStatus"]],
     [
       "typing",
@@ -97,7 +99,7 @@ const IMPORTS: readonly ImportTable[] = [
 
 /** `SafeInt`, written when a model uses it. */
 const SAFE_INT = `
-# An integer JavaScript represents exactly: what Zod's int() accepts.
+# An integer a JavaScript number holds exactly: at most 2**53 - 1 either way.
 SafeInt = Annotated[int, Field(ge=-9007199254740991, le=9007199254740991)]
 `.trim();
 
@@ -587,35 +589,53 @@ class EventError(ValueError):
     """A handler yielded an event that cannot be written to its stream."""
 
 
-# What the task that runs a handler's generator puts after its last event.
-_END = object()
-_FAILED = object()
+class _Event(Protocol):
+    """What the event classes of every stream have."""
+
+    @property
+    def event(self) -> str: ...
+
+    @property
+    def data(self) -> object: ...
+
+    @property
+    def id(self) -> str | None: ...
+
+    @property
+    def retry(self) -> int | None: ...
 
 
-def _frame(event: object, events: dict[str, TypeAdapter[Any]]) -> str:
+class _Ending(Enum):
+    """What the task that runs a handler's generator puts after its last event."""
+
+    DONE = "done"
+    FAILED = "failed"
+
+
+def _frame(event: _Event, events: dict[str, TypeAdapter[Any]]) -> str:
     """Write one event in text/event-stream framing, after its model checked it."""
-    name = getattr(event, "event", None)
-    data = events.get(name) if isinstance(name, str) else None
+    name = event.event
+    data = events.get(name)
     if data is None:
         message = f"the handler yielded an event the stream does not declare: {name!r}"
         raise EventError(message)
     lines = [f"event: {name}"]
     # An empty id is meaningful: it resets the client's last event id.
-    identifier = getattr(event, "id", None)
+    identifier = event.id
     if identifier is not None:
         # A line break would end the field, and the frame with it.
         if any(character in str(identifier) for character in "\\r\\n\\0"):
             message = f"the id of the event {name!r} has a line break: {identifier!r}"
             raise EventError(message)
         lines.append(f"id: {identifier}")
-    retry = getattr(event, "retry", None)
+    retry = event.retry
     if retry is not None:
-        if int(retry) < 0:
+        if retry < 0:
             message = f"the retry of the event {name!r} is negative: {retry!r}"
             raise EventError(message)
-        lines.append(f"retry: {int(retry)}")
+        lines.append(f"retry: {retry}")
     payload = json.dumps(
-        _dump(data, getattr(event, "data", None)),
+        _dump(data, event.data),
         separators=(",", ":"),
         ensure_ascii=False,
     )
@@ -624,7 +644,7 @@ def _frame(event: object, events: dict[str, TypeAdapter[Any]]) -> str:
 
 
 async def _produce(
-    where: str, source: AsyncIterator[object], queue: asyncio.Queue[object]
+    where: str, source: AsyncIterator[_Event], queue: asyncio.Queue[_Event | _Ending]
 ) -> None:
     """Run a handler's generator from its start to its end, in one task.
 
@@ -637,25 +657,26 @@ async def _produce(
             async for event in source:
                 await queue.put(event)
         finally:
+            # An async iterator is not always a generator, which closes.
             close = getattr(source, "aclose", None)
             if close is not None:
                 await close()
     except Exception:
         logger.exception("%s: SSE stream error", where)
-        await queue.put(_FAILED)
+        await queue.put(_Ending.FAILED)
     else:
-        await queue.put(_END)
+        await queue.put(_Ending.DONE)
 
 
 async def _frames(
     where: str,
-    source: AsyncIterator[object],
+    source: AsyncIterator[_Event],
     events: dict[str, TypeAdapter[Any]],
     keep_alive: float | None,
 ) -> AsyncIterator[str]:
     # One event at a time: the handler is not asked for the next one before
     # this one is written.
-    queue: asyncio.Queue[object] = asyncio.Queue(maxsize=1)
+    queue: asyncio.Queue[_Event | _Ending] = asyncio.Queue(maxsize=1)
     producer = asyncio.create_task(_produce(where, source, queue))
     try:
         while True:
@@ -665,13 +686,14 @@ async def _frames(
                 # A comment: ignored by clients, seen by intermediaries.
                 yield ": keep-alive\\n\\n"
                 continue
-            if event is _END:
+            if event is _Ending.DONE:
                 return
             frame = None
-            if event is not _FAILED:
+            if event is not _Ending.FAILED:
                 try:
                     frame = _frame(event, events)
-                except (ValidationError, ValueError):
+                except (AttributeError, ValidationError, ValueError):
+                    # A value that is not an event has no name to write.
                     logger.exception("%s: SSE stream error", where)
             if frame is None:
                 # A stream has no status once it has begun. The stream ends
@@ -698,7 +720,7 @@ class _EventStream(StreamingResponse):
 
 def _stream(
     where: str,
-    source: AsyncIterator[object],
+    source: AsyncIterator[_Event],
     events: dict[str, TypeAdapter[Any]],
     keep_alive: float | None,
 ) -> _EventStream:
@@ -1218,6 +1240,10 @@ export function renderFastApi(
     "",
     ...imports(source, IMPORTS),
     "",
+    // The logger is reached by its name in `logging`.
+    ...offered(models.usesSafeInt ? `${SAFE_INT}\n${source}` : source, [
+      "logger",
+    ]),
     ...(models.usesSafeInt ? [SAFE_INT, ""] : []),
     source,
     "",
@@ -1490,4 +1516,10 @@ function route(item: Rendered, headed: boolean): string[] {
       })`,
     ),
   ];
+}
+
+/** `__all__` and the empty line after it; nothing without a public name. */
+function offered(source: string, left: readonly string[] = []): string[] {
+  const all = dunderAll(source, left);
+  return all.length > 0 ? [...all, ""] : [];
 }

@@ -20,7 +20,62 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
-# An integer JavaScript represents exactly: what Zod's int() accepts.
+__all__ = [
+    "ApiError",
+    "AsyncClient",
+    "Client",
+    "EchoRetrieveHeaders",
+    "EchoRetrieveResponse",
+    "EchoRetrieveResult",
+    "EdgesCreateBody",
+    "EdgesCreateResponse",
+    "EdgesListQuery",
+    "EdgesListResponse",
+    "Fail",
+    "NotFound",
+    "Note",
+    "NotesCreateBody",
+    "NotesCreateError409",
+    "NotesCreateHeaders",
+    "NotesCreateResult",
+    "NotesDeleteBody",
+    "NotesDeleteResponse",
+    "NotesDeleteResult",
+    "NotesLikesCreateResult",
+    "NotesListQuery",
+    "NotesListResponse",
+    "NotesRetrieveHeaders",
+    "NotesRetrieveResult",
+    "NotesUpdateBody",
+    "NotesUpdateResult",
+    "OddCreateBody",
+    "OddCreateBodyChain",
+    "OddCreateBodyExpr",
+    "OddCreateBodyExprAdd",
+    "OddCreateBodyExprNeg",
+    "OddCreateBodyJson",
+    "OddCreateResponse",
+    "OddCreateResponseChain",
+    "Ok",
+    "PaginationError",
+    "PathError",
+    "Reply",
+    "ResponseError",
+    "SafeInt",
+    "ShapesCreateBody",
+    "ShapesCreateBodyMeta",
+    "ShapesCreateBodyShapeCircle",
+    "ShapesCreateBodyShapeRect",
+    "ShapesCreateResponse",
+    "ShapesCreateResponseMeta",
+    "TreesCreateBody",
+    "TreesCreateResponse",
+    "TreesCreateResponseRoot",
+    "WhoamiListRequestHeaders",
+    "WhoamiListResponse",
+]
+
+# An integer a JavaScript number holds exactly: at most 2**53 - 1 either way.
 SafeInt = Annotated[int, Field(ge=-9007199254740991, le=9007199254740991)]
 
 
@@ -129,12 +184,20 @@ def _is_none(value: object) -> bool:
     return value is None
 
 
+def _untitled(schema: dict[str, Any]) -> None:
+    """Describe the members of a model without the titles Pydantic gives them."""
+    members: dict[str, dict[str, Any]] = schema.get("properties", {})
+    for member in members.values():
+        member.pop("title", None)
+
+
 class _Model(BaseModel):
     """What every model of this module has in common."""
 
     model_config = ConfigDict(
         alias_generator=to_camel,
         allow_inf_nan=False,
+        json_schema_extra=_untitled,
         populate_by_name=True,
         regex_engine="python-re",
         use_attribute_docstrings=True,
@@ -316,29 +379,31 @@ type OddCreateBodyJson = (
 )
 
 
-class OddCreateBodyExpr2(_Json):
-    """An alternative of the member `expr` of `OddCreateBody`."""
+class OddCreateBodyExprNeg(_Json):
+    """The alternative `neg` of the member `expr` of `OddCreateBody`."""
 
     op: Literal["neg"]
     of: "OddCreateBodyExpr"
 
 
-class OddCreateBodyExpr3(_Json):
-    """An alternative of the member `expr` of `OddCreateBody`."""
+class OddCreateBodyExprAdd(_Json):
+    """The alternative `add` of the member `expr` of `OddCreateBody`."""
 
     op: Literal["add"]
     args: "list[OddCreateBodyExpr]"
 
 
-type OddCreateBodyExpr = float | OddCreateBodyExpr2 | OddCreateBodyExpr3
+type OddCreateBodyExpr = float | OddCreateBodyExprNeg | OddCreateBodyExprAdd
 
 
 class OddCreateBody(_Json):
     """The body of `POST /api/odd`."""
 
-    type_: str = Field(validation_alias="type", serialization_alias="type")
-    created_at: str
+    type: str
     created_at_2: str = Field(
+        validation_alias="createdAt", serialization_alias="createdAt"
+    )
+    created_at: str = Field(
         validation_alias="created_at", serialization_alias="created_at"
     )
     field_2fa: bool = Field(validation_alias="2fa", serialization_alias="2fa")
@@ -364,9 +429,11 @@ OddCreateResponseChain = OddCreateBodyChain
 class OddCreateResponse(_Json):
     """The response of `POST /api/odd`."""
 
-    type_: str = Field(validation_alias="type", serialization_alias="type")
-    created_at: str
+    type: str
     created_at_2: str = Field(
+        validation_alias="createdAt", serialization_alias="createdAt"
+    )
+    created_at: str = Field(
         validation_alias="created_at", serialization_alias="created_at"
     )
     field_2fa: bool = Field(validation_alias="2fa", serialization_alias="2fa")
@@ -485,14 +552,66 @@ class WhoamiListResponse(_Json):
 
 
 OddCreateBodyChain.model_rebuild()
-OddCreateBodyExpr2.model_rebuild()
-OddCreateBodyExpr3.model_rebuild()
+OddCreateBodyExprNeg.model_rebuild()
+OddCreateBodyExprAdd.model_rebuild()
 TreesCreateBody.model_rebuild()
 
 
 # =============================================================================
 # Client
 # =============================================================================
+
+
+@dataclass(frozen=True)
+class _Cursor:
+    """The page names the cursor of the next one."""
+
+    items: str
+    cursor: str
+    cursor_param: str
+
+
+@dataclass(frozen=True)
+class _CursorId:
+    """The id of the last item is where the next page starts."""
+
+    items: str
+    id_field: str
+    cursor_id_param: str
+    limit_param: str | None = None
+
+
+@dataclass(frozen=True)
+class _Offset:
+    """The next page starts after the items given so far."""
+
+    items: str
+    total: str
+    offset_param: str
+
+
+@dataclass(frozen=True)
+class _Page:
+    """The pages are numbered."""
+
+    items: str
+    page_param: str
+    per_page_param: str | None = None
+    total: str | None = None
+    total_pages: str | None = None
+
+
+@dataclass(frozen=True)
+class _Url:
+    """The page names the URL of the next one."""
+
+    items: str
+    next_url: str
+
+
+# How a list is paginated: where its items are, and how the page after a page
+# is asked for.
+type _Pagination = _Cursor | _CursorId | _Offset | _Page | _Url
 
 
 # What a call returns that takes the declared answers as values.
@@ -514,20 +633,14 @@ _ECHO_RETRIEVE_HEADERS: dict[int, TypeAdapter[Any]] = {
     200: TypeAdapter(EchoRetrieveHeaders)
 }
 _EDGES_LIST_RESPONSE: TypeAdapter[EdgesListResponse] = TypeAdapter(EdgesListResponse)
-_EDGES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(EdgesCreateBody)
+_EDGES_CREATE_BODY: TypeAdapter[EdgesCreateBody] = TypeAdapter(EdgesCreateBody)
 _EDGES_CREATE_RESPONSE: TypeAdapter[EdgesCreateResponse] = TypeAdapter(
     EdgesCreateResponse
 )
 _NOTES_LIST_RESPONSE: TypeAdapter[NotesListResponse] = TypeAdapter(NotesListResponse)
-_NOTES_LIST_PAGINATION: dict[str, Any] = {
-    "style": "cursor",
-    "items": "items",
-    "cursor": "cursor",
-    "cursorParam": "cursor",
-    "limitParam": "limit",
-}
+_NOTES_LIST_PAGINATION = _Cursor(items="items", cursor="cursor", cursor_param="cursor")
 _NOTES_LIST_ITEM: TypeAdapter[Note] = TypeAdapter(Note)
-_NOTES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(NotesCreateBody)
+_NOTES_CREATE_BODY: TypeAdapter[NotesCreateBody] = TypeAdapter(NotesCreateBody)
 _NOTES_CREATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {
     409: TypeAdapter(NotesCreateError409)
@@ -535,7 +648,7 @@ _NOTES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {
 _NOTES_CREATE_HEADERS: dict[int, TypeAdapter[Any]] = {
     201: TypeAdapter(NotesCreateHeaders)
 }
-_NOTES_DELETE_BODY: TypeAdapter[Any] = TypeAdapter(NotesDeleteBody)
+_NOTES_DELETE_BODY: TypeAdapter[NotesDeleteBody] = TypeAdapter(NotesDeleteBody)
 _NOTES_DELETE_RESPONSE: TypeAdapter[NotesDeleteResponse] = TypeAdapter(
     NotesDeleteResponse
 )
@@ -545,18 +658,18 @@ _NOTES_RETRIEVE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound
 _NOTES_RETRIEVE_HEADERS: dict[int, TypeAdapter[Any]] = {
     200: TypeAdapter(NotesRetrieveHeaders)
 }
-_NOTES_UPDATE_BODY: TypeAdapter[Any] = TypeAdapter(NotesUpdateBody)
+_NOTES_UPDATE_BODY: TypeAdapter[NotesUpdateBody] = TypeAdapter(NotesUpdateBody)
 _NOTES_UPDATE_RESPONSE: TypeAdapter[Note] = TypeAdapter(Note)
 _NOTES_UPDATE_SUCCESSES: dict[int, TypeAdapter[Any]] = {201: TypeAdapter(Note)}
 _NOTES_LIKES_CREATE_RESPONSE: TypeAdapter[object] = TypeAdapter(object)
 _NOTES_LIKES_CREATE_ERRORS: dict[int, TypeAdapter[Any]] = {404: TypeAdapter(NotFound)}
-_ODD_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(OddCreateBody)
+_ODD_CREATE_BODY: TypeAdapter[OddCreateBody] = TypeAdapter(OddCreateBody)
 _ODD_CREATE_RESPONSE: TypeAdapter[OddCreateResponse] = TypeAdapter(OddCreateResponse)
-_SHAPES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(ShapesCreateBody)
+_SHAPES_CREATE_BODY: TypeAdapter[ShapesCreateBody] = TypeAdapter(ShapesCreateBody)
 _SHAPES_CREATE_RESPONSE: TypeAdapter[ShapesCreateResponse] = TypeAdapter(
     ShapesCreateResponse
 )
-_TREES_CREATE_BODY: TypeAdapter[Any] = TypeAdapter(TreesCreateBody)
+_TREES_CREATE_BODY: TypeAdapter[TreesCreateBody] = TypeAdapter(TreesCreateBody)
 _TREES_CREATE_RESPONSE: TypeAdapter[TreesCreateResponse] = TypeAdapter(
     TreesCreateResponse
 )
@@ -593,7 +706,7 @@ def _query(query: BaseModel | None) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
 
 
-def _body(adapter: TypeAdapter[Any], body: object) -> object:
+def _body[T](adapter: TypeAdapter[T], body: T) -> object:
     # Fields that were not set stay absent: absent and null are different.
     return adapter.dump_python(body, mode="json", by_alias=True, exclude_unset=True)
 
@@ -714,8 +827,8 @@ def _at(value: object, path: str | None) -> object:
     return value
 
 
-def _page_items(page: object, meta: Mapping[str, Any]) -> list[Any]:
-    found = _at(page, meta.get("items"))
+def _page_items(page: object, meta: _Pagination) -> list[Any]:
+    found = _at(page, meta.items)
     return cast("list[Any]", found) if isinstance(found, list) else []
 
 
@@ -727,92 +840,89 @@ def _stuck(call: str, what: str) -> PaginationError:
 
 
 def _after_cursor(
-    call: str, meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
+    call: str, meta: _Cursor, page: object, query: Mapping[str, Any]
 ) -> _Step:
-    cursor = _at(page, meta["cursor"])
+    cursor = _at(page, meta.cursor)
     if cursor is None or cursor == "":
         return None
-    if cursor == query.get(meta["cursorParam"]):
+    if cursor == query.get(meta.cursor_param):
         raise _stuck(call, "cursor")
-    return "query", {**query, meta["cursorParam"]: cursor}
+    return "query", {**query, meta.cursor_param: cursor}
 
 
 def _after_item(
-    call: str, meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
+    call: str, meta: _CursorId, page: object, query: Mapping[str, Any]
 ) -> _Step:
     items = _page_items(page, meta)
     if not items:
         return None
     # A page shorter than the size asked for is the last one.
-    limit = query.get(meta.get("limitParam", ""))
+    limit = query.get(meta.limit_param) if meta.limit_param else None
     if isinstance(limit, int) and len(items) < limit:
         return None
-    last = _at(items[-1], meta["idField"])
+    last = _at(items[-1], meta.id_field)
     if last is None:
-        field = meta["idField"]
+        field = meta.id_field
         message = f'{call}: the last item of the page has no "{field}" to continue from'
         raise PaginationError(message)
-    if str(last) == query.get(meta["cursorIdParam"]):
+    if str(last) == query.get(meta.cursor_id_param):
         raise _stuck(call, "item")
-    return "query", {**query, meta["cursorIdParam"]: str(last)}
+    return "query", {**query, meta.cursor_id_param: str(last)}
 
 
-def _after_offset(
-    meta: Mapping[str, Any], page: object, query: Mapping[str, Any]
-) -> _Step:
+def _after_offset(meta: _Offset, page: object, query: Mapping[str, Any]) -> _Step:
     count = len(_page_items(page, meta))
     if count == 0:
         return None
-    offset = int(query.get(meta["offsetParam"], 0)) + count
-    total = _at(page, meta.get("total"))
+    offset = int(query.get(meta.offset_param, 0)) + count
+    total = _at(page, meta.total)
     if isinstance(total, int) and offset >= total:
         return None
-    return "query", {**query, meta["offsetParam"]: offset}
+    return "query", {**query, meta.offset_param: offset}
 
 
 def _after_page(
-    meta: Mapping[str, Any], page: object, query: Mapping[str, Any], page_size: int
+    meta: _Page, page: object, query: Mapping[str, Any], page_size: int
 ) -> _Step:
     count = len(_page_items(page, meta))
-    current = int(query.get(meta["pageParam"], 1))
-    size = int(query.get(meta.get("perPageParam", ""), 0)) or page_size
-    total_pages = _at(page, meta.get("totalPages"))
-    total = _at(page, meta.get("total"))
+    current = int(query.get(meta.page_param, 1))
+    per_page = query.get(meta.per_page_param, 0) if meta.per_page_param else 0
+    size = int(per_page) or page_size
+    total_pages = _at(page, meta.total_pages)
+    total = _at(page, meta.total)
     last = (
         count == 0
         or count < size
         or (isinstance(total_pages, int) and current >= total_pages)
         or (isinstance(total, int) and (current - 1) * size + count >= total)
     )
-    return None if last else ("query", {**query, meta["pageParam"]: current + 1})
+    return None if last else ("query", {**query, meta.page_param: current + 1})
 
 
-def _after_url(meta: Mapping[str, Any], page: object) -> _Step:
-    url = _at(page, meta["nextUrl"])
+def _after_url(meta: _Url, page: object) -> _Step:
+    url = _at(page, meta.next_url)
     return ("url", url) if isinstance(url, str) and url != "" else None
 
 
 def _next_page(
     call: str,
-    meta: Mapping[str, Any],
+    meta: _Pagination,
     page: object,
     query: Mapping[str, Any],
     page_size: int,
 ) -> _Step:
     """Find where the page after `page` is, by pagination style."""
-    style = meta["style"]
-    if style == "cursor":
-        return _after_cursor(call, meta, page, query)
-    if style == "cursorId":
-        return _after_item(call, meta, page, query)
-    if style == "offset":
-        return _after_offset(meta, page, query)
-    if style == "page":
-        return _after_page(meta, page, query, page_size)
-    if style == "url":
-        return _after_url(meta, page)
-    message = f'{call}: unknown pagination style "{style}"'
-    raise TypeError(message)
+    match meta:
+        case _Cursor():
+            return _after_cursor(call, meta, page, query)
+        case _CursorId():
+            return _after_item(call, meta, page, query)
+        case _Offset():
+            return _after_offset(meta, page, query)
+        case _Page():
+            return _after_page(meta, page, query, page_size)
+        case _Url():
+            return _after_url(meta, page)
 
 
 def _same_origin(call: str, page: httpx.URL, url: str) -> httpx.URL:
@@ -914,7 +1024,7 @@ class Client:
         call: str,
         first: httpx.Request,
         query: dict[str, Any],
-        meta: Mapping[str, Any],
+        meta: _Pagination,
     ) -> Iterator[object]:
         """Yield every page of a list, as parsed JSON.
 
@@ -1183,7 +1293,7 @@ class AsyncClient:
         call: str,
         first: httpx.Request,
         query: dict[str, Any],
-        meta: Mapping[str, Any],
+        meta: _Pagination,
     ) -> AsyncIterator[object]:
         """Yield every page of a list, as parsed JSON.
 

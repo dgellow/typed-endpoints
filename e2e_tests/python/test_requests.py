@@ -317,6 +317,22 @@ class Description(unittest.TestCase):
             {"default": 2, "type": "integer", "minimum": 1, "maximum": 100},
         )
 
+    def test_a_member_has_no_title_pydantic_made_from_its_name(self) -> None:
+        # Pydantic would title `createdAt` "Createdat" and `2fa` "2Fa".
+        schemas = app.app.openapi()["components"]["schemas"]
+        odd = schemas["OddCreateResponse"]
+        self.assertEqual(odd["title"], "OddCreateResponse")
+        self.assertEqual(odd["properties"]["createdAt"], {"type": "string"})
+        self.assertEqual(odd["properties"]["2fa"], {"type": "boolean"})
+        titled = [
+            f"{name}.{member}"
+            for name, schema in schemas.items()
+            if name not in {"InvalidRequest", "InvalidRequestIssue"}
+            for member, rules in schema.get("properties", {}).items()
+            if "title" in rules
+        ]
+        self.assertEqual(titled, [])
+
     def test_request_headers_are_parameters_in_a_header(self) -> None:
         headers = self.paths["/api/whoami"]["get"]["parameters"]
         self.assertEqual(

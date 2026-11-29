@@ -16,6 +16,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 from http import HTTPStatus
 from typing import Annotated, Any, Final, Literal, Protocol, cast, override
 from urllib.parse import unquote_to_bytes
@@ -26,7 +27,80 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
-# An integer JavaScript represents exactly: what Zod's int() accepts.
+__all__ = [
+    "EchoRetrieveHeaders",
+    "EchoRetrieveParams",
+    "EchoRetrieveResponse",
+    "EchoRetrieveResult",
+    "EdgesCreateBody",
+    "EdgesCreateResponse",
+    "EdgesCreateResult",
+    "EdgesListQuery",
+    "EdgesListResponse",
+    "EdgesListResult",
+    "EventError",
+    "Fail",
+    "Handlers",
+    "InvalidRequest",
+    "InvalidRequestIssue",
+    "NotFound",
+    "Note",
+    "NotesCreateBody",
+    "NotesCreateError409",
+    "NotesCreateHeaders",
+    "NotesCreateResult",
+    "NotesDeleteBody",
+    "NotesDeleteParams",
+    "NotesDeleteResponse",
+    "NotesDeleteResult",
+    "NotesLikesCreateParams",
+    "NotesLikesCreateResult",
+    "NotesListQuery",
+    "NotesListResponse",
+    "NotesListResult",
+    "NotesRetrieveHeaders",
+    "NotesRetrieveParams",
+    "NotesRetrieveResult",
+    "NotesUpdateBody",
+    "NotesUpdateParams",
+    "NotesUpdateResult",
+    "OddCreateBody",
+    "OddCreateBodyChain",
+    "OddCreateBodyExpr",
+    "OddCreateBodyExprAdd",
+    "OddCreateBodyExprNeg",
+    "OddCreateBodyJson",
+    "OddCreateResponse",
+    "OddCreateResponseChain",
+    "OddCreateResult",
+    "Ok",
+    "Reply",
+    "SafeInt",
+    "ShapesCreateBody",
+    "ShapesCreateBodyMeta",
+    "ShapesCreateBodyShapeCircle",
+    "ShapesCreateBodyShapeRect",
+    "ShapesCreateResponse",
+    "ShapesCreateResponseMeta",
+    "ShapesCreateResult",
+    "TicksListDoneData",
+    "TicksListDoneEvent",
+    "TicksListEvent",
+    "TicksListQuery",
+    "TicksListTickData",
+    "TicksListTickEvent",
+    "TreesCreateBody",
+    "TreesCreateResponse",
+    "TreesCreateResponseRoot",
+    "TreesCreateResult",
+    "WhoamiListRequestHeaders",
+    "WhoamiListResponse",
+    "WhoamiListResult",
+    "create_app",
+    "create_router",
+]
+
+# An integer a JavaScript number holds exactly: at most 2**53 - 1 either way.
 SafeInt = Annotated[int, Field(ge=-9007199254740991, le=9007199254740991)]
 
 logger = logging.getLogger("typed_endpoints")
@@ -135,12 +209,20 @@ def _is_none(value: object) -> bool:
     return value is None
 
 
+def _untitled(schema: dict[str, Any]) -> None:
+    """Describe the members of a model without the titles Pydantic gives them."""
+    members: dict[str, dict[str, Any]] = schema.get("properties", {})
+    for member in members.values():
+        member.pop("title", None)
+
+
 class _Model(BaseModel):
     """What every model of this module has in common."""
 
     model_config = ConfigDict(
         alias_generator=to_camel,
         allow_inf_nan=False,
+        json_schema_extra=_untitled,
         populate_by_name=True,
         regex_engine="python-re",
         use_attribute_docstrings=True,
@@ -343,29 +425,31 @@ type OddCreateBodyJson = (
 )
 
 
-class OddCreateBodyExpr2(_Json):
-    """An alternative of the member `expr` of `OddCreateBody`."""
+class OddCreateBodyExprNeg(_Json):
+    """The alternative `neg` of the member `expr` of `OddCreateBody`."""
 
     op: Literal["neg"]
     of: "OddCreateBodyExpr"
 
 
-class OddCreateBodyExpr3(_Json):
-    """An alternative of the member `expr` of `OddCreateBody`."""
+class OddCreateBodyExprAdd(_Json):
+    """The alternative `add` of the member `expr` of `OddCreateBody`."""
 
     op: Literal["add"]
     args: "list[OddCreateBodyExpr]"
 
 
-type OddCreateBodyExpr = float | OddCreateBodyExpr2 | OddCreateBodyExpr3
+type OddCreateBodyExpr = float | OddCreateBodyExprNeg | OddCreateBodyExprAdd
 
 
 class OddCreateBody(_Json):
     """The body of `POST /api/odd`."""
 
-    type_: str = Field(validation_alias="type", serialization_alias="type")
-    created_at: str
+    type: str
     created_at_2: str = Field(
+        validation_alias="createdAt", serialization_alias="createdAt"
+    )
+    created_at: str = Field(
         validation_alias="created_at", serialization_alias="created_at"
     )
     field_2fa: bool = Field(validation_alias="2fa", serialization_alias="2fa")
@@ -391,9 +475,11 @@ OddCreateResponseChain = OddCreateBodyChain
 class OddCreateResponse(_Json):
     """The response of `POST /api/odd`."""
 
-    type_: str = Field(validation_alias="type", serialization_alias="type")
-    created_at: str
+    type: str
     created_at_2: str = Field(
+        validation_alias="createdAt", serialization_alias="createdAt"
+    )
+    created_at: str = Field(
         validation_alias="created_at", serialization_alias="created_at"
     )
     field_2fa: bool = Field(validation_alias="2fa", serialization_alias="2fa")
@@ -533,8 +619,8 @@ class WhoamiListResponse(_Json):
 
 
 OddCreateBodyChain.model_rebuild()
-OddCreateBodyExpr2.model_rebuild()
-OddCreateBodyExpr3.model_rebuild()
+OddCreateBodyExprNeg.model_rebuild()
+OddCreateBodyExprAdd.model_rebuild()
 TreesCreateBody.model_rebuild()
 
 
@@ -2342,35 +2428,53 @@ class EventError(ValueError):
     """A handler yielded an event that cannot be written to its stream."""
 
 
-# What the task that runs a handler's generator puts after its last event.
-_END = object()
-_FAILED = object()
+class _Event(Protocol):
+    """What the event classes of every stream have."""
+
+    @property
+    def event(self) -> str: ...
+
+    @property
+    def data(self) -> object: ...
+
+    @property
+    def id(self) -> str | None: ...
+
+    @property
+    def retry(self) -> int | None: ...
 
 
-def _frame(event: object, events: dict[str, TypeAdapter[Any]]) -> str:
+class _Ending(Enum):
+    """What the task that runs a handler's generator puts after its last event."""
+
+    DONE = "done"
+    FAILED = "failed"
+
+
+def _frame(event: _Event, events: dict[str, TypeAdapter[Any]]) -> str:
     """Write one event in text/event-stream framing, after its model checked it."""
-    name = getattr(event, "event", None)
-    data = events.get(name) if isinstance(name, str) else None
+    name = event.event
+    data = events.get(name)
     if data is None:
         message = f"the handler yielded an event the stream does not declare: {name!r}"
         raise EventError(message)
     lines = [f"event: {name}"]
     # An empty id is meaningful: it resets the client's last event id.
-    identifier = getattr(event, "id", None)
+    identifier = event.id
     if identifier is not None:
         # A line break would end the field, and the frame with it.
         if any(character in str(identifier) for character in "\r\n\0"):
             message = f"the id of the event {name!r} has a line break: {identifier!r}"
             raise EventError(message)
         lines.append(f"id: {identifier}")
-    retry = getattr(event, "retry", None)
+    retry = event.retry
     if retry is not None:
-        if int(retry) < 0:
+        if retry < 0:
             message = f"the retry of the event {name!r} is negative: {retry!r}"
             raise EventError(message)
-        lines.append(f"retry: {int(retry)}")
+        lines.append(f"retry: {retry}")
     payload = json.dumps(
-        _dump(data, getattr(event, "data", None)),
+        _dump(data, event.data),
         separators=(",", ":"),
         ensure_ascii=False,
     )
@@ -2379,7 +2483,7 @@ def _frame(event: object, events: dict[str, TypeAdapter[Any]]) -> str:
 
 
 async def _produce(
-    where: str, source: AsyncIterator[object], queue: asyncio.Queue[object]
+    where: str, source: AsyncIterator[_Event], queue: asyncio.Queue[_Event | _Ending]
 ) -> None:
     """Run a handler's generator from its start to its end, in one task.
 
@@ -2392,25 +2496,26 @@ async def _produce(
             async for event in source:
                 await queue.put(event)
         finally:
+            # An async iterator is not always a generator, which closes.
             close = getattr(source, "aclose", None)
             if close is not None:
                 await close()
     except Exception:
         logger.exception("%s: SSE stream error", where)
-        await queue.put(_FAILED)
+        await queue.put(_Ending.FAILED)
     else:
-        await queue.put(_END)
+        await queue.put(_Ending.DONE)
 
 
 async def _frames(
     where: str,
-    source: AsyncIterator[object],
+    source: AsyncIterator[_Event],
     events: dict[str, TypeAdapter[Any]],
     keep_alive: float | None,
 ) -> AsyncIterator[str]:
     # One event at a time: the handler is not asked for the next one before
     # this one is written.
-    queue: asyncio.Queue[object] = asyncio.Queue(maxsize=1)
+    queue: asyncio.Queue[_Event | _Ending] = asyncio.Queue(maxsize=1)
     producer = asyncio.create_task(_produce(where, source, queue))
     try:
         while True:
@@ -2420,13 +2525,14 @@ async def _frames(
                 # A comment: ignored by clients, seen by intermediaries.
                 yield ": keep-alive\n\n"
                 continue
-            if event is _END:
+            if event is _Ending.DONE:
                 return
             frame = None
-            if event is not _FAILED:
+            if event is not _Ending.FAILED:
                 try:
                     frame = _frame(event, events)
-                except (ValidationError, ValueError):
+                except (AttributeError, ValidationError, ValueError):
+                    # A value that is not an event has no name to write.
                     logger.exception("%s: SSE stream error", where)
             if frame is None:
                 # A stream has no status once it has begun. The stream ends
@@ -2453,7 +2559,7 @@ class _EventStream(StreamingResponse):
 
 def _stream(
     where: str,
-    source: AsyncIterator[object],
+    source: AsyncIterator[_Event],
     events: dict[str, TypeAdapter[Any]],
     keep_alive: float | None,
 ) -> _EventStream:

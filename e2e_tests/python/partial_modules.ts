@@ -226,7 +226,7 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
 export function unused(source: string): string[] {
   const defined = [
     ...source.matchAll(
-      /^(?:(?:async )?def |class |type )?(_[A-Za-z0-9_]+)(?=[ (:[=])/gm,
+      /^(?:(?:async )?def |class |type )?(_[A-Za-z0-9][A-Za-z0-9_]*)(?=[ (:[=])/gm,
     ),
   ].map((match) => match[1]);
   return [...new Set(defined)].filter((name) =>
@@ -242,7 +242,7 @@ export function undefinedNames(source: string): string[] {
   const defined = new Set(
     [
       ...source.matchAll(
-        /^(?:(?:async )?def |class |type )?(_[A-Za-z0-9_]+)(?=[ (:[=])/gm,
+        /^(?:(?:async )?def |class |type )?(_[A-Za-z0-9][A-Za-z0-9_]*)(?=[ (:[=])/gm,
       ),
       ...source.matchAll(/^ +(?:async )?def (_[A-Za-z0-9_]+)\(/gm),
     ].map((match) => match[1]),

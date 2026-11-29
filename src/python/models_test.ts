@@ -47,11 +47,21 @@ function classes(source: string): string {
   return at < 0 ? "" : source.slice(at);
 }
 
-const MODEL = `class _Model(BaseModel):
+const UNTITLED = `def _untitled(schema: dict[str, Any]) -> None:
+    """Describe the members of a model without the titles Pydantic gives them."""
+    members: dict[str, dict[str, Any]] = schema.get("properties", {})
+    for member in members.values():
+        member.pop("title", None)`;
+
+const MODEL = `${UNTITLED}
+
+
+class _Model(BaseModel):
     """What every model of this module has in common."""
 
     model_config = ConfigDict(
         allow_inf_nan=False,
+        json_schema_extra=_untitled,
         populate_by_name=True,
         regex_engine="python-re",
         use_attribute_docstrings=True,
@@ -284,9 +294,12 @@ Deno.test("python models: an attribute is in snake case, with an alias for its n
           model_name: z.string(),
           "2fa": z.boolean(),
           fine_name: z.string(),
-          // Two names that are one name in snake case.
+          // Two names that are one name in snake case: the one that is
+          // that name on the wire keeps it.
           createdAt: z.string(),
           created_at: z.string(),
+          // A soft keyword is a name.
+          type: z.string(),
         }),
       ).source,
     ),
@@ -306,12 +319,11 @@ Deno.test("python models: an attribute is in snake case, with an alias for its n
     )
     field_2fa: bool = Field(validation_alias="2fa", serialization_alias="2fa")
     fine_name: str
-    created_at: str = Field(
+    created_at_2: str = Field(
         validation_alias="createdAt", serialization_alias="createdAt"
     )
-    created_at_2: str = Field(
-        validation_alias="created_at", serialization_alias="created_at"
-    )`,
+    created_at: str
+    type: str`,
   );
 });
 
@@ -327,13 +339,14 @@ Deno.test("python models: when most names are camel case the models share an ali
     }),
   );
   assertEquals(
-    source.split("\n\n\n")[0],
+    source.split("\n\n\n").find((block) => block.startsWith("class _Model")),
     `class _Model(BaseModel):
     """What every model of this module has in common."""
 
     model_config = ConfigDict(
         alias_generator=to_camel,
         allow_inf_nan=False,
+        json_schema_extra=_untitled,
         populate_by_name=True,
         regex_engine="python-re",
         use_attribute_docstrings=True,
@@ -636,4 +649,32 @@ Deno.test("python models: names and literals", () => {
   assertEquals(pythonLiteral('it\'s "so"'), '"it\'s \\"so\\""');
   assertEquals(pythonLiteral([1, "a", null]), '[1, "a", None]');
   assertEquals(pythonLiteral({ a: [true] }), '{"a": [True]}');
+});
+
+Deno.test("python models: the objects of a union are named by the member that tells them apart", () => {
+  const source = python(
+    z.object({
+      value: z.union([
+        z.number(),
+        z.object({ op: z.literal("neg"), of: z.number() }),
+        z.object({ op: z.literal("abs"), of: z.number() }),
+      ]),
+      // Without such a member, by their place.
+      loose: z.union([
+        z.object({ a: z.string() }),
+        z.object({ b: z.string() }),
+      ]),
+    }),
+  ).source;
+  const named = [...source.matchAll(/^class (\w+)/gm)].map((match) => match[1])
+    .filter((name) => !name.startsWith("_"));
+  assertEquals(named, [
+    "ThingValueNeg",
+    "ThingValueAbs",
+    "ThingLoose1",
+    "ThingLoose2",
+    "Thing",
+  ]);
+  // Only a union of objects alone is told apart by Pydantic's discriminator.
+  assertEquals(source.includes("discriminator"), false);
 });

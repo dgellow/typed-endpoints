@@ -9,6 +9,7 @@ import contextvars
 import logging
 import unittest
 from collections.abc import AsyncIterator
+from typing import cast
 
 import api_generated as api
 
@@ -21,7 +22,7 @@ def tick(n: int, identifier: str | None = None) -> api.TicksListTickEvent:
     return api.TicksListTickEvent(data=api.TicksListTickData(n=n), id=identifier)
 
 
-async def frames(source: AsyncIterator[object]) -> list[str]:
+async def frames(source: AsyncIterator[api.TicksListEvent]) -> list[str]:
     """Collect the frames the module writes for a handler's events."""
     written = api._frames("GET /api/ticks", source, EVENTS, None)  # pyright: ignore[reportPrivateUsage]
     return [frame async for frame in written]
@@ -90,6 +91,16 @@ class Streams(unittest.IsolatedAsyncioTestCase):
             yield api.TicksListTickEvent(
                 data=api.TicksListTickData.model_construct(n="not a number")
             )
+            yield tick(2)
+
+        written = await frames(source())
+        self.assertEqual(written, ['event: tick\ndata: {"n":0}\n\n', ": error\n\n"])
+
+    async def test_a_value_that_is_not_an_event_ends_the_stream(self) -> None:
+        async def source() -> AsyncIterator[api.TicksListEvent]:
+            yield tick(0)
+            # What the types refuse, and a handler may still do.
+            yield cast("api.TicksListEvent", {"event": "tick", "data": {"n": 1}})
             yield tick(2)
 
         written = await frames(source())

@@ -215,9 +215,9 @@ class ClientTest(unittest.TestCase):
     def test_shapes_python_has_to_find_a_way_to_say(self) -> None:
         link = api.OddCreateBodyChain
         odd = api.OddCreateBody(
-            type_="memo",
-            created_at="2026-11-14",
-            created_at_2="2026-11-13",
+            type="memo",
+            created_at_2="2026-11-14",
+            created_at="2026-11-13",
             field_2fa=True,
             pair=("width", 2.5),
             scores={"first": 1, "second": 2},
@@ -228,8 +228,8 @@ class ClientTest(unittest.TestCase):
             anything={"nested": [1, "two", None]},
             chain=link(name="a", origin=None, next=link(name="b", origin=None)),
             json_={"list": [1, "two", None, {"deep": [True]}]},
-            expr=api.OddCreateBodyExpr3(
-                op="add", args=[1, api.OddCreateBodyExpr2(op="neg", of=2)]
+            expr=api.OddCreateBodyExprAdd(
+                op="add", args=[1, api.OddCreateBodyExprNeg(op="neg", of=2)]
             ),
         )
         answer = self.client.odd_create(odd)

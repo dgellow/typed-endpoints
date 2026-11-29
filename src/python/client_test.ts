@@ -121,3 +121,49 @@ Deno.test("python client module: a call with the declared answers gives the head
     assertEquals(plain.includes(part), false, part);
   }
 });
+
+Deno.test("python client module: the pagination of a list is a value of its style's class", () => {
+  const [pages] = PARTIAL_APIS.paginated.operations;
+  const constant = (pagination: unknown) =>
+    renderPythonClient({
+      version: 1,
+      operations: [{ ...pages!, pagination } as typeof pages & object],
+    }).match(/^_NOTES_PAGES_PAGINATION = .*(?:\n(?: .*|\)))*/m)?.[0];
+
+  // What the client does not read (a cursor style's limit) is left out.
+  assertEquals(
+    constant({
+      style: "cursor",
+      items: "items",
+      cursor: "next",
+      cursorParam: "after",
+      limitParam: "limit",
+    }),
+    '_NOTES_PAGES_PAGINATION = _Cursor(items="items", cursor="next", cursor_param="after")',
+  );
+  assertEquals(
+    constant({
+      style: "page",
+      items: "data",
+      pageParam: "page",
+      totalPages: "meta.pages",
+    }),
+    [
+      "_NOTES_PAGES_PAGINATION = _Page(",
+      '    items="data", page_param="page", total_pages="meta.pages"',
+      ")",
+    ].join("\n"),
+  );
+  assertEquals(
+    constant({ style: "url", items: "items", nextUrl: "links.next" }),
+    '_NOTES_PAGES_PAGINATION = _Url(items="items", next_url="links.next")',
+  );
+
+  let refused: string | undefined;
+  try {
+    constant({ style: "keyset", items: "items" });
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  assertEquals(refused, 'unknown pagination style "keyset"');
+});

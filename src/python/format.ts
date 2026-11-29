@@ -505,3 +505,57 @@ export function imports(
   }
   return lines;
 }
+
+/**
+ * `__all__` of a module: the names it defines at its top level that do not
+ * start with an underscore (classes, functions, `type` aliases and
+ * assignments), except `left`. Sorted as ruff sorts it (RUF022): constants,
+ * then classes, then the rest, each in natural order. Written a name per
+ * line, which the formatter keeps for a list with a trailing comma.
+ *
+ * @param source The module as it is written, without `__all__`.
+ * @param left Public names that are not part of what the module offers.
+ */
+export function dunderAll(
+  source: string,
+  left: readonly string[] = [],
+): string[] {
+  const defined = new Set<string>();
+  for (const line of source.split("\n")) {
+    const definition =
+      /^(?:(?:class|(?:async )?def|type) (\w+)|(\w+)(?::[^=]*)? = )/.exec(line);
+    const name = definition?.[1] ?? definition?.[2];
+    if (name !== undefined && !name.startsWith("_")) defined.add(name);
+  }
+  const names = [...defined].filter((name) => !left.includes(name));
+  if (names.length === 0) return [];
+  return [
+    "__all__ = [",
+    ...names.sort(allOrder).map((name) => `    ${quoted(name)},`),
+    "]",
+  ];
+}
+
+/** RUF022's order: SCREAMING_CASE, then CamelCase, then the rest. */
+function allOrder(a: string, b: string): number {
+  const kind = (name: string) =>
+    name.length > 1 && name === name.toUpperCase()
+      ? 0
+      : /^[A-Z]/.test(name)
+      ? 1
+      : 2;
+  return kind(a) - kind(b) || naturalOrder(a, b);
+}
+
+/** Text by its characters, and the digits in it by the number they write. */
+function naturalOrder(a: string, b: string): number {
+  const parts = (text: string) => text.match(/\d+|\D+/g) ?? [];
+  const [left, right] = [parts(a), parts(b)];
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const [x, y] = [left[i]!, right[i]!];
+    if (x === y) continue;
+    if (/^\d/.test(x) && /^\d/.test(y)) return Number(x) - Number(y);
+    return x < y ? -1 : 1;
+  }
+  return left.length - right.length;
+}
