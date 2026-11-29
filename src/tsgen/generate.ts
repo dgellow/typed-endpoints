@@ -130,6 +130,8 @@ export interface EndpointType {
   readonly request?: string | undefined;
   readonly query?: string | undefined;
   readonly params?: string | undefined;
+  /** The request headers the endpoint declares, input side. */
+  readonly requestHeaders?: string | undefined;
   readonly response?: string | undefined;
   /** The response with request-dependent places as `Dependent<...>`. */
   readonly dependentResponse?: string | undefined;
@@ -221,6 +223,7 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         request: def.body,
         query: def.query,
         params: def.params,
+        requestHeaders: def.requestHeaders,
         response: def.response,
         dependentResponse: def.dependentResponse,
         events: def.events,
@@ -398,6 +401,11 @@ function generateTypesFormat(
     }
     if (endpoint.query) {
       lines.push(`export type ${name}Query = ${endpoint.query};`);
+    }
+    if (endpoint.requestHeaders) {
+      lines.push(
+        `export type ${name}RequestHeaders = ${endpoint.requestHeaders};`,
+      );
     }
     if (endpoint.request) {
       lines.push(`export type ${name}Request = ${endpoint.request};`);
@@ -638,6 +646,10 @@ function generateClientFormat(
       }
       if (endpoint.query) {
         lines.push(`${indent}  query: ${endpoint.query};`);
+      }
+      if (endpoint.requestHeaders) {
+        // What a call sends in `options.headers`.
+        lines.push(`${indent}  requestHeaders: ${endpoint.requestHeaders};`);
       }
       if (endpoint.request) {
         lines.push(`${indent}  body: ${endpoint.request};`);

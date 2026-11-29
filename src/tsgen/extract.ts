@@ -39,6 +39,8 @@ export interface ExtractedMethod {
   readonly query?: string | undefined;
   /** Path parameters, input side. */
   readonly params?: string | undefined;
+  /** Request headers, input side. */
+  readonly requestHeaders?: string | undefined;
   /** Response body, output side, as JSON carries it. */
   readonly response?: string | undefined;
   /**
@@ -98,6 +100,8 @@ export interface MethodSchemas {
   readonly body?: JsonSchema | undefined;
   readonly query?: JsonSchema | undefined;
   readonly params?: JsonSchema | undefined;
+  /** Request headers. */
+  readonly requestHeaders?: JsonSchema | undefined;
   readonly response?: JsonSchema | undefined;
   /** Declared success bodies besides `response`, by status. */
   readonly successes?: Readonly<Record<string, JsonSchema>> | undefined;
@@ -140,6 +144,7 @@ interface MethodDefLike {
   readonly body?: ZodType | undefined;
   readonly query?: ZodType | undefined;
   readonly params?: ZodType | undefined;
+  readonly headers?: ZodType | undefined;
   readonly response?: ZodType | undefined;
   readonly events?: Record<string, ZodType> | undefined;
   readonly responses?:
@@ -382,6 +387,9 @@ export async function extractRoutes(
           ...(def.query && { query: describe("query", def.query, "input") }),
           ...(def.params &&
             { params: describe("params", def.params, "input") }),
+          ...(def.headers && {
+            requestHeaders: describe("headers", def.headers, "input"),
+          }),
           ...(def.response &&
             { response: describe("response", def.response, "output") }),
           ...(declaredSuccesses && { successes: described(isSuccess) }),
@@ -409,6 +417,9 @@ export async function extractRoutes(
         ...(def.body && { body: render("body", def.body, "input", "json") }),
         ...withFields(def.query && render("query", def.query, "input")),
         ...(def.params && { params: render("params", def.params, "input") }),
+        ...(def.headers && {
+          requestHeaders: render("headers", def.headers, "input"),
+        }),
         ...(def.response && {
           response: render("response", def.response, "output", "json"),
         }),

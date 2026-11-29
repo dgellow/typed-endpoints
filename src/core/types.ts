@@ -27,6 +27,7 @@ export interface ValidatedRequest<
   TBody = unknown,
   TQuery = unknown,
   TParams = unknown,
+  THeaders = unknown,
 > {
   /** Request body, parsed by the `body` schema. */
   readonly body: TBody;
@@ -34,6 +35,8 @@ export interface ValidatedRequest<
   readonly query: TQuery;
   /** Path parameters, parsed by the `params` schema. */
   readonly params: TParams;
+  /** Request headers, parsed by the `headers` schema. */
+  readonly headers: THeaders;
 }
 
 /**
@@ -115,6 +118,7 @@ export interface ApiMethodDef<
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
 > {
   /**
    * Schema of the JSON request body. Read for every method except GET and
@@ -128,6 +132,15 @@ export interface ApiMethodDef<
   readonly query?: TQuerySchema | undefined;
   /** Schema of the path parameters. */
   readonly params?: TParamsSchema | undefined;
+  /**
+   * Schema of the request headers: an object whose keys are lower-case
+   * header names (`authorization`, `idempotency-key`). Each value is the
+   * header's text (several of one name joined with `, `, as `Headers`
+   * does); a header the request does not send is absent. Headers the
+   * schema does not name are not read. A request the schema rejects is
+   * answered with 400, as for the other parts.
+   */
+  readonly headers?: THeadersSchema | undefined;
   /**
    * Schema of the body of a success (`status`, 200 by default). A value
    * the handler returns is typed by its input type and parsed with it
@@ -217,11 +230,14 @@ export interface SseMethodDef<
   TQuerySchema extends z.ZodType | undefined = undefined,
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
 > {
   /** Schema of the query string. */
   readonly query?: TQuerySchema | undefined;
   /** Schema of the path parameters. */
   readonly params?: TParamsSchema | undefined;
+  /** Schema of the request headers, as for `ApiMethodDef.headers`. */
+  readonly headers?: THeadersSchema | undefined;
   /**
    * Data schema of each event, by event name. What the handler yields is
    * parsed with it before it is sent.

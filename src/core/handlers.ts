@@ -74,6 +74,7 @@ export interface HandlerMethodDef<
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
 > extends
   ApiMethodDef<
     TBodySchema,
@@ -81,11 +82,12 @@ export interface HandlerMethodDef<
     TParamsSchema,
     TResponseSchema,
     TResponses,
-    TResponseHeaders
+    TResponseHeaders,
+    THeadersSchema
   > {
   /**
    * Handles the request. Receives the framework's context and the
-   * validated body, query and path parameters.
+   * validated body, query, path parameters and headers.
    *
    * Returns either:
    *
@@ -113,7 +115,8 @@ export interface HandlerMethodDef<
     validated: ValidatedRequest<
       TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
       TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown
+      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+      THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
     >,
   ) =>
     | HandlerResult<TResponseSchema, TResponses, TResponseHeaders>
@@ -424,7 +427,8 @@ export interface HandlerSseMethodDef<
   TQuerySchema extends z.ZodType | undefined = undefined,
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
-> extends SseMethodDef<TQuerySchema, TParamsSchema, TEvents> {
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+> extends SseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema> {
   /**
    * Produces the events. Receives the framework's context, the validated
    * query and path parameters with the id of the last event the client
@@ -442,6 +446,9 @@ export interface HandlerSseMethodDef<
     validated: {
       query: TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown;
       params: TParamsSchema extends z.ZodType ? z.infer<TParamsSchema>
+        : unknown;
+      /** The request headers, parsed by the `headers` schema. */
+      headers: THeadersSchema extends z.ZodType ? z.infer<THeadersSchema>
         : unknown;
       /**
        * The `Last-Event-ID` header: the id of the last event the client
@@ -910,8 +917,10 @@ function checkStatus(
     readonly status?: unknown;
     readonly responses?: ResponsesDef | undefined;
     readonly responseHeaders?: z.ZodType | undefined;
+    readonly headers?: z.ZodType | undefined;
   },
 ): void {
+  checkHeaders(method, "`headers`", def.headers);
   checkHeaders(method, "`responseHeaders`", def.responseHeaders);
   if (
     def.response === undefined &&
@@ -1036,16 +1045,22 @@ export function buildHandlers<
     // Handle SSE endpoints
     if (isSseEndpoint(def)) {
       const sseDef = def as SseDef;
+      checkHeaders(method, "`headers`", sseDef.headers);
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         const request = access.request(context, ...rest);
-        // Validate query and params only (SSE has no body)
+        // Validate query, params and headers (SSE has no body)
         const result = await validateRequest(
           {
             json: () => Promise.resolve(undefined),
             url: request.url,
             params: await paramsOf(context, rest),
+            headers: request.headers,
           },
-          { query: sseDef.query, params: sseDef.params },
+          {
+            query: sseDef.query,
+            params: sseDef.params,
+            headers: sseDef.headers,
+          },
           "GET",
         );
 
@@ -1063,6 +1078,7 @@ export function buildHandlers<
           {
             query: result.data.query,
             params: result.data.params,
+            headers: result.data.headers,
             lastEventId: request.headers.get("Last-Event-ID") ?? undefined,
           },
           abortController.signal,
@@ -1087,6 +1103,7 @@ export function buildHandlers<
             contentType: request.headers.get("Content-Type"),
             url: request.url,
             params: await paramsOf(context, rest),
+            headers: request.headers,
           },
           methodDef,
           method,
@@ -1148,6 +1165,7 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TResponseSchema extends z.ZodType | undefined = undefined,
     const TResponses extends ResponsesDef | undefined = undefined,
     TResponseHeaders extends z.ZodType | undefined = undefined,
+    THeadersSchema extends z.ZodType | undefined = undefined,
     THandler = unknown,
   >(
     def:
@@ -1158,7 +1176,8 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
         TParamsSchema,
         TResponseSchema,
         TResponses,
-        TResponseHeaders
+        TResponseHeaders,
+        THeadersSchema
       >
       & { readonly handler: THandler },
     ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -1173,7 +1192,8 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TParamsSchema,
     TResponseSchema,
     TResponses,
-    TResponseHeaders
+    TResponseHeaders,
+    THeadersSchema
   >;
 
   /**
@@ -1185,9 +1205,22 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TQuerySchema extends z.ZodType | undefined = undefined,
     TParamsSchema extends z.ZodType | undefined = undefined,
     TEvents extends SseEventDef = SseEventDef,
+    THeadersSchema extends z.ZodType | undefined = undefined,
   >(
-    def: HandlerSseMethodDef<TContext, TQuerySchema, TParamsSchema, TEvents>,
-  ): HandlerSseMethodDef<TContext, TQuerySchema, TParamsSchema, TEvents>;
+    def: HandlerSseMethodDef<
+      TContext,
+      TQuerySchema,
+      TParamsSchema,
+      TEvents,
+      THeadersSchema
+    >,
+  ): HandlerSseMethodDef<
+    TContext,
+    TQuerySchema,
+    TParamsSchema,
+    TEvents,
+    THeadersSchema
+  >;
 
   /**
    * Create the framework's handlers, with automatic validation: one

@@ -417,6 +417,22 @@ Deno.test("generateOpenApiSpec lists the headers an answer declares", async () =
     type: "string",
   });
   assertEquals(post.responses["503"].headers["retry-after"].required, false);
+  // The request headers are header parameters, and a 400 is described.
+  assertEquals(post.parameters, [
+    {
+      schema: { type: "string" },
+      required: true,
+      name: "authorization",
+      in: "header",
+    },
+    {
+      schema: { type: "string" },
+      required: false,
+      name: "idempotency-key",
+      in: "header",
+    },
+  ]);
+  assertEquals(Object.keys(post.responses).includes("400"), true);
   // The headers a pipe sends: the object at its end.
   // deno-lint-ignore no-explicit-any
   const get = (spec.paths as any)["/api/things"].get;

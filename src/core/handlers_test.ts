@@ -11,7 +11,11 @@ import { assertEquals } from "@std/assert";
 import { z } from "zod";
 
 import { applyDependentResponse, expansion, projection } from "./dependent.ts";
-import { createApiHandlers, endpoint } from "../integrations/fetch.ts";
+import {
+  createApiHandlers,
+  endpoint,
+  sseEndpoint,
+} from "../integrations/fetch.ts";
 import { fail, ok, withHeaders } from "./handlers.ts";
 
 const User = z.object({
@@ -1221,5 +1225,107 @@ Deno.test("headers: a value is written as text; one that has none is a 500", asy
     assertEquals(result.status, 500, JSON.stringify(value));
     assertEquals(result.headers.has("x"), false);
     assertEquals(errors.length, 1);
+  }
+});
+
+Deno.test("request headers: parsed by lower-case name, typed, and refused with 400", async () => {
+  const Headers_ = z.object({
+    authorization: z.string().startsWith("Bearer "),
+    "idempotency-key": z.uuid().optional(),
+    "x-retries": z.coerce.number().int().default(0),
+  });
+  const { POST } = createApiHandlers({
+    POST: endpoint({
+      headers: Headers_,
+      response: z.object({
+        token: z.string(),
+        key: z.string().nullable(),
+        retries: z.number(),
+      }),
+      handler: (_request, { headers }) => {
+        // Typed by the schema's output.
+        const token: string = headers.authorization.slice("Bearer ".length);
+        const retries: number = headers["x-retries"];
+        return { token, key: headers["idempotency-key"] ?? null, retries };
+      },
+    }),
+  });
+
+  // A name is matched whatever its case on the wire; other headers are
+  // not read.
+  const accepted = await POST(
+    new Request("http://x/", {
+      method: "POST",
+      headers: { Authorization: "Bearer abc", "X-Retries": "2", Accept: "*/*" },
+    }),
+  );
+  assertEquals(await accepted.json(), { token: "abc", key: null, retries: 2 });
+
+  // A missing header is a 400 that names it, as for the other parts.
+  const refused = await POST(new Request("http://x/", { method: "POST" }));
+  assertEquals(refused.status, 400);
+  const body = await refused.json();
+  assertEquals(body.in, "headers");
+  assertEquals(
+    body.issues.map((issue: { path: unknown[] }) => issue.path),
+    [["authorization"]],
+  );
+
+  // A value the schema refuses.
+  const wrong = await POST(
+    new Request("http://x/", {
+      method: "POST",
+      headers: { authorization: "Bearer abc", "idempotency-key": "nope" },
+    }),
+  );
+  assertEquals([wrong.status, (await wrong.json()).in], [400, "headers"]);
+});
+
+Deno.test("request headers: a schema of names that are not lower-case is refused", () => {
+  let refused: string | undefined;
+  try {
+    createApiHandlers({
+      GET: endpoint({
+        headers: z.object({ Authorization: z.string() }),
+        handler: () => {},
+      }),
+    });
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  assertEquals(
+    refused,
+    'GET: `headers` names the header "Authorization"; header names are written lower-case: "authorization"',
+  );
+});
+
+Deno.test("request headers: an event stream reads them too", async () => {
+  const { GET } = createApiHandlers({
+    GET: sseEndpoint({
+      headers: z.object({ authorization: z.string() }),
+      events: { who: z.object({ token: z.string() }) },
+      async *handler(_request, { headers }) {
+        yield { event: "who", data: { token: headers.authorization } };
+      },
+    }),
+  });
+  const stream = await GET(
+    new Request("http://x/", { headers: { authorization: "t1" } }),
+  );
+  assertEquals(await stream.text(), 'event: who\ndata: {"token":"t1"}\n\n');
+  const refused = await GET(new Request("http://x/"));
+  assertEquals([refused.status, (await refused.json()).in], [400, "headers"]);
+});
+
+Deno.test("request headers: an undeclared header is not in the handler's argument, at compile time", () => {
+  const never = false as boolean;
+  if (never) {
+    endpoint({
+      headers: z.object({ authorization: z.string() }),
+      handler: (_request, { headers }) => {
+        // @ts-expect-error `cookie` is not declared
+        void headers.cookie;
+      },
+    });
   }
 });

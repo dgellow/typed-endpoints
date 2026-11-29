@@ -56,6 +56,11 @@ export interface ContractOperation {
   readonly params?: JsonSchema | undefined;
   /** Schema of the query parameters. */
   readonly query?: JsonSchema | undefined;
+  /**
+   * Schema of the request headers: an object of lower-case names, each a
+   * header's text.
+   */
+  readonly requestHeaders?: JsonSchema | undefined;
   /** Schema of the JSON request body. */
   readonly body?: JsonSchema | undefined;
   /** Schema of the JSON response body of a success. */
@@ -151,6 +156,8 @@ export async function generateContract(
       })),
       ...(schemas.params && { params: schemas.params }),
       ...(schemas.query && { query: schemas.query }),
+      ...(schemas.requestHeaders &&
+        { requestHeaders: schemas.requestHeaders }),
       ...(schemas.body && { body: schemas.body }),
       ...(schemas.response && { response: schemas.response }),
       ...(endpoint.status !== undefined && { status: endpoint.status }),

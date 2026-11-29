@@ -40,6 +40,12 @@ export interface MethodDef {
   readonly params?: Record<string, string> | undefined;
   /** Query parameter types. */
   readonly query?: Record<string, unknown> | undefined;
+  /**
+   * The request headers the endpoint declares, by lower-case name: what a
+   * call passes in `options.headers`, required where the endpoint
+   * requires it.
+   */
+  readonly requestHeaders?: Record<string, unknown> | undefined;
   /** Request body type. */
   readonly body?: unknown;
   /** Response body type. */
@@ -111,6 +117,11 @@ export interface RequestOptions {
    * (`createClient({ routes })`).
    */
   readonly params?: Readonly<Record<string, string>> | undefined;
+  /**
+   * Headers of this call, after the ones given to `createClient()`. Typed
+   * by the headers the endpoint declares, where it declares some.
+   */
+  readonly headers?: Readonly<Record<string, unknown>> | undefined;
 }
 
 // -----------------------------------------------------------------------------
@@ -186,18 +197,35 @@ export type ParamsOption<M, TNames extends string> = [TNames] extends [never]
  */
 export type MethodOptions<M, TNames extends string = never> =
   & (M extends { query: infer Q } ?
-      & Omit<RequestOptions, "query" | "params">
+      & Omit<RequestOptions, "query" | "params" | "headers">
       & (Record<never, never> extends Q ? { query?: Q | undefined }
         : { query: Q })
-    : Omit<RequestOptions, "params">)
+    : Omit<RequestOptions, "params" | "headers">)
+  & HeadersOption<M>
   & ParamsOption<M, TNames>;
+
+/**
+ * The `headers` option: the headers the endpoint declares, required when
+ * one of them is, and any other header besides.
+ */
+export type HeadersOption<M> = M extends { requestHeaders: infer H }
+  ? Record<never, never> extends H
+    ? { readonly headers?: (H & Readonly<Record<string, unknown>>) | undefined }
+  : { readonly headers: H & Readonly<Record<string, unknown>> }
+  : { readonly headers?: Readonly<Record<string, string>> | undefined };
 
 /** Whether a call has to pass options: a required query, or path params. */
 export type NeedsOptions<M, TNames extends string = never> = [TNames] extends
   [never]
-  ? M extends { query: infer Q } ? Record<never, never> extends Q ? false : true
-  : false
+  ? M extends { query: infer Q }
+    ? Record<never, never> extends Q ? NeedsHeaders<M> : true
+  : NeedsHeaders<M>
   : true;
+
+/** Whether the endpoint requires a header. */
+type NeedsHeaders<M> = M extends { requestHeaders: infer H }
+  ? Record<never, never> extends H ? false : true
+  : false;
 
 /** The trailing options argument of a method. */
 export type OptionsArg<M, TNames extends string = never> =
@@ -472,6 +500,11 @@ export interface SubscribeOptions {
   /** Ends the subscription and closes the connection. */
   readonly signal?: AbortSignal | undefined;
   /**
+   * Headers of this subscription, after the ones given to
+   * `createClient()`; sent again on every reconnection.
+   */
+  readonly headers?: Readonly<Record<string, unknown>> | undefined;
+  /**
    * Reconnect after a network failure or a 5xx response. Default: true.
    *
    * Not retried: 4xx responses and events whose data is not valid JSON.
@@ -498,7 +531,8 @@ export type TypedSseEvent<TEvents extends SseEventsDef> = {
 
 /** Options of a subscription, with the path parameters it has to supply. */
 export type SubscribeOptionsFor<M> =
-  & Omit<SubscribeOptions, "params">
+  & Omit<SubscribeOptions, "params" | "headers">
+  & HeadersOption<M>
   & ParamsOption<M, ParentParams<M>>;
 
 /**
@@ -517,8 +551,12 @@ export type SubscribeMethod<M extends SseMethodDef> = [PathOf<M>] extends
   : (
     ...args: [
       ...IdArg<M>,
-      ...([ParentParams<M>] extends [never] ? [options?: SubscribeOptionsFor<M>]
-        : [options: SubscribeOptionsFor<M>]),
+      ...(
+        [ParentParams<M>] extends [never]
+          ? NeedsHeaders<M> extends true ? [options: SubscribeOptionsFor<M>]
+          : [options?: SubscribeOptionsFor<M>]
+          : [options: SubscribeOptionsFor<M>]
+      ),
     ]
   ) => AsyncIterable<TypedSseEvent<M["events"]>>;
 

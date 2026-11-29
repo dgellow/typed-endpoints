@@ -10,6 +10,14 @@ export interface Api {
       status: 200;
     };
   };
+  me: {
+    list: {
+      path: "/api/me";
+      requestHeaders: { authorization: string; "x-trace"?: string | undefined; };
+      response: { token: string; trace: string | null; };
+      status: 200;
+    };
+  };
   session: {
     update: {
       path: "/api/session";
@@ -133,6 +141,7 @@ export interface Api {
 /** Pass to `createClient<Api>({ baseUrl, routes })`. */
 export const routes = {
   "files.retrieve": { method: "GET", path: "/api/files/{+path}" },
+  "me.list": { method: "GET", path: "/api/me" },
   "session.update": { method: "PUT", path: "/api/session" },
   "session.delete": { method: "DELETE", path: "/api/session" },
   "users.events.subscribe": { method: "GET", path: "/api/users/{id}/events" },

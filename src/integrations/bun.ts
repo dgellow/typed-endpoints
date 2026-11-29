@@ -86,6 +86,7 @@ export type BunApiMethodDef<
   TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
 > = HandlerMethodDef<
   BunRequest,
   TBodySchema,
@@ -93,7 +94,8 @@ export type BunApiMethodDef<
   TParamsSchema,
   TResponseSchema,
   TResponses,
-  TResponseHeaders
+  TResponseHeaders,
+  THeadersSchema
 >;
 
 /**
@@ -109,6 +111,7 @@ export function endpoint<
   TResponseSchema extends z.ZodType | undefined = undefined,
   const TResponses extends ResponsesDef | undefined = undefined,
   TResponseHeaders extends z.ZodType | undefined = undefined,
+  THeadersSchema extends z.ZodType | undefined = undefined,
   THandler = unknown,
 >(
   def:
@@ -118,7 +121,8 @@ export function endpoint<
       TParamsSchema,
       TResponseSchema,
       TResponses,
-      TResponseHeaders
+      TResponseHeaders,
+      THeadersSchema
     >
     & { readonly handler: THandler },
   ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -132,7 +136,8 @@ export function endpoint<
   TParamsSchema,
   TResponseSchema,
   TResponses,
-  TResponseHeaders
+  TResponseHeaders,
+  THeadersSchema
 >;
 export function endpoint(def: unknown): unknown {
   return def;
@@ -143,7 +148,14 @@ export type BunSseMethodDef<
   TQuerySchema extends z.ZodType | undefined = undefined,
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
-> = HandlerSseMethodDef<BunRequest, TQuerySchema, TParamsSchema, TEvents>;
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+> = HandlerSseMethodDef<
+  BunRequest,
+  TQuerySchema,
+  TParamsSchema,
+  TEvents,
+  THeadersSchema
+>;
 
 /**
  * Define an SSE endpoint with full type inference.
@@ -154,9 +166,10 @@ export function sseEndpoint<
   TQuerySchema extends z.ZodType | undefined = undefined,
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
+  THeadersSchema extends z.ZodType | undefined = undefined,
 >(
-  def: BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents>,
-): BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents> {
+  def: BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema>,
+): BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema> {
   return def;
 }
 

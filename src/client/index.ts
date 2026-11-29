@@ -89,6 +89,7 @@ export type {
   ElementAt,
   Empty,
   HeadersAt,
+  HeadersOption,
   IdArg,
   ItemOf,
   ListMethod,
@@ -340,6 +341,21 @@ const CLIENT_METHODS: ReadonlySet<string> = new Set([
   ...ID_METHODS,
   ...BODY_METHODS,
 ]);
+
+/**
+ * Headers of a call as text. A declared header may be typed by what its
+ * schema accepts (a number, a boolean); it is sent as JavaScript writes
+ * it. One left out (`undefined`) is not sent.
+ */
+function headerText(
+  headers: RequestOptions["headers"],
+): Record<string, string> {
+  const text: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (value !== undefined) text[name] = String(value);
+  }
+  return text;
+}
 
 /** Whether a path template ends with a parameter, e.g. `/users/{id}`. */
 function endsWithParameter(template: string): boolean {
@@ -649,7 +665,7 @@ export function createClient<Api extends ApiSchema>(
     options?: RequestOptions,
   ): Promise<unknown> {
     const url = cfg.baseUrl + path + buildQuery(options?.query);
-    return requestUrl(method, url, body, options?.signal);
+    return requestUrl(method, url, body, options?.signal, options?.headers);
   }
 
   async function requestUrl(
@@ -657,8 +673,9 @@ export function createClient<Api extends ApiSchema>(
     url: string,
     body?: unknown,
     signal?: AbortSignal,
+    callHeaders?: RequestOptions["headers"],
   ): Promise<unknown> {
-    const answer = await send(method, url, body, signal);
+    const answer = await send(method, url, body, signal, callHeaders);
     if (!answer.ok) {
       throw new ClientError(answer.status, answer.statusText, answer.body);
     }
@@ -671,6 +688,7 @@ export function createClient<Api extends ApiSchema>(
     url: string,
     body?: unknown,
     signal?: AbortSignal,
+    callHeaders?: RequestOptions["headers"],
   ): Promise<
     {
       ok: boolean;
@@ -680,8 +698,10 @@ export function createClient<Api extends ApiSchema>(
       body: unknown;
     }
   > {
+    // The headers of the client, then the ones of this call.
     const headers: Record<string, string> = {
       ...cfg.headers,
+      ...headerText(callHeaders),
     };
 
     let bodyStr: string | undefined;
@@ -743,7 +763,13 @@ export function createClient<Api extends ApiSchema>(
       args,
     );
     const url = cfg.baseUrl + path + buildQuery(options.query);
-    const answer = await send(method, url, body, options.signal);
+    const answer = await send(
+      method,
+      url,
+      body,
+      options.signal,
+      options.headers,
+    );
     const { headers } = answer;
     if (answer.ok) {
       return { ok: true, status: answer.status, data: answer.body, headers };
@@ -852,7 +878,13 @@ export function createClient<Api extends ApiSchema>(
     while (true) {
       const page = url === undefined
         ? await request(method, path, undefined, { ...options, query })
-        : await requestUrl(method, url, undefined, options.signal);
+        : await requestUrl(
+          method,
+          url,
+          undefined,
+          options.signal,
+          options.headers,
+        );
       if (pageSize === 0) {
         const items = valueAt(page, meta.items);
         pageSize = Array.isArray(items) ? items.length : 0;
@@ -919,7 +951,7 @@ export function createClient<Api extends ApiSchema>(
             return createSseSubscription(
               fetchFn,
               url,
-              cfg.headers ?? {},
+              { ...cfg.headers, ...headerText(options.headers) },
               options,
             );
           };
