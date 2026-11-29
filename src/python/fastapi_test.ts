@@ -226,3 +226,12 @@ Deno.test("fastapi module: the description FastAPI serves lists the headers of a
     route,
   );
 });
+
+Deno.test("fastapi module: a SafeInt alone imports Annotated, which it is written with", () => {
+  const source = renderFastApi(PARTIAL_APIS.safe_int_only);
+  assertEquals(source.includes("SafeInt = Annotated[int, Field("), true);
+  assertEquals(
+    /^from typing import .*\bAnnotated\b/m.test(source),
+    true,
+  );
+});

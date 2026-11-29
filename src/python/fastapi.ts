@@ -1223,6 +1223,7 @@ export function renderFastApi(
   body.push("", "", ...banner("Responses"), responses.join("\n\n\n"));
 
   const source = body.join("\n");
+  const withSafeInt = models.usesSafeInt ? `${SAFE_INT}\n${source}` : source;
   const lines: string[] = [
     ...docstring(
       0,
@@ -1238,10 +1239,12 @@ export function renderFastApi(
       ].join("\n"),
     ),
     "",
-    ...imports(source, IMPORTS),
+    // What the module names, `SafeInt` included: an API whose only
+    // integers are in it imports `Annotated` for it alone.
+    ...imports(withSafeInt, IMPORTS),
     "",
     // The logger is reached by its name in `logging`.
-    ...offered(models.usesSafeInt ? `${SAFE_INT}\n${source}` : source, [
+    ...offered(withSafeInt, [
       "logger",
     ]),
     ...(models.usesSafeInt ? [SAFE_INT, ""] : []),

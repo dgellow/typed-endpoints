@@ -9,6 +9,9 @@ recombine/
 __pycache__/
 # Written and removed by scripts/test-python
 e2e_tests/python/partial_*.py
+e2e_tests/python/corpus_*.py
 
 # Rust (e2e_tests/rust)
 target/
+# Written and removed by scripts/test-rust
+e2e_tests/rust/examples/

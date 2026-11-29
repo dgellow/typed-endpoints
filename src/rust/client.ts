@@ -569,12 +569,13 @@ function pathParts(
 }
 
 /**
- * The statement that sends a request, as rustfmt writes it: a chain wider
- * than its `chain_width` has a line per call.
+ * The statement that sends a request, as rustfmt writes it: a chain as
+ * wide as its `chain_width` (60) or wider has a line per call. Measured
+ * with the pinned rustfmt: 59 characters stay on one line, 60 do not.
  */
 function sending(args: readonly string[]): string[] {
   const call = `send(${args.join(", ")})`;
-  return `self.${call}.await?`.length <= 60
+  return `self.${call}.await?`.length < 60
     ? [`        let answer = self.${call}.await?;`]
     : [
       "        let answer = self",

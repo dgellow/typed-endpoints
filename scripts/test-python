@@ -56,6 +56,11 @@ uv run --frozen python -m unittest --quiet test_pagination
 uv run --frozen python -m unittest --quiet test_streams
 uv run --frozen python -m unittest --quiet test_client_offline
 
+# The adversarial corpus (e2e_tests/corpus/cases.ts): small APIs that each
+# break one assumption, through ruff, pyright and an import. A case that
+# fails today has to fail the way it records, with its ticket.
+(cd "$root" && deno run --allow-read --allow-write="$project" --allow-run=uv e2e_tests/python/corpus.ts "$project")
+
 # A free port, then the application on it.
 port="$(uv run --frozen python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 log="$(mktemp)"

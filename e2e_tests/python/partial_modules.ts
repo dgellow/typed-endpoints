@@ -175,6 +175,26 @@ const AUTHORIZED: ContractOperation = {
   },
 };
 
+// An integer that a JavaScript number holds exactly is a `SafeInt`, and
+// nothing else in the module is `Annotated`: the import is there for it.
+const COUNTED: ContractOperation = {
+  operationId: "countsCreate",
+  method: "POST",
+  path: "/counts",
+  pathParams: [],
+  body: {
+    type: "object",
+    properties: {
+      count: {
+        type: "integer",
+        minimum: -9007199254740991,
+        maximum: 9007199254740991,
+      },
+    },
+    required: ["count"],
+  },
+};
+
 function contract(...operations: ContractOperation[]): Contract {
   return { version: 1, operations };
 }
@@ -195,6 +215,7 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
   headers_on_error: contract(RETRIED),
   headers_on_every_answer: contract(HEADED, TOUCH, LIST),
   request_headers_only: contract(AUTHORIZED),
+  safe_int_only: contract(COUNTED),
   paginated_with_request_headers: contract({
     ...PAGES,
     requestHeaders: AUTHORIZED.requestHeaders!,

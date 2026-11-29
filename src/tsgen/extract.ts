@@ -164,7 +164,10 @@ interface MethodDefLike {
  * schema carries (Standard Schema). No import of `zod` is needed, which
  * this module, loaded by URL into the user's context, could not rely on.
  */
-function jsonSchemaOf(schema: ZodType, io: "input" | "output"): JsonSchema {
+export function jsonSchemaOf(
+  schema: ZodType,
+  io: "input" | "output",
+): JsonSchema {
   const standard = (schema as unknown as {
     "~standard"?: {
       jsonSchema?:
