@@ -122,7 +122,7 @@ Deno.test("type graph: an object is a definition; the node refers to it", () => 
     }).describe("A person"),
     { name: "Person" },
   );
-  assertEquals(type, { kind: "ref", name: "Person", cyclic: false });
+  assertEquals(type, { kind: "ref", name: "Person" });
   assertEquals(definitions, [{
     kind: "object",
     name: "Person",
@@ -193,9 +193,9 @@ Deno.test("type graph: the same object in a second place is another name for the
   // Same fields, but values that arrive as text are read differently.
   const third = graph.define("Filter", jsonSchema(Money), true);
 
-  assertEquals(first, { kind: "ref", name: "Price", cyclic: false });
-  assertEquals(second, { kind: "ref", name: "Refund", cyclic: false });
-  assertEquals(third, { kind: "ref", name: "Filter", cyclic: false });
+  assertEquals(first, { kind: "ref", name: "Price" });
+  assertEquals(second, { kind: "ref", name: "Refund" });
+  assertEquals(third, { kind: "ref", name: "Filter" });
   assertEquals(
     graph.definitions.map((d) =>
       d.kind === "alias" ? `${d.name} = ${d.target}` : d.name
@@ -216,7 +216,7 @@ Deno.test("type graph: a name that is taken gets a number", () => {
     jsonSchema(z.object({ b: z.string() })),
     false,
   );
-  assertEquals(other, { kind: "ref", name: "Thing2", cyclic: false });
+  assertEquals(other, { kind: "ref", name: "Thing2" });
 });
 
 Deno.test("type graph: a schema with an id is one definition, wherever it is used", () => {
@@ -255,8 +255,8 @@ Deno.test("type graph: a union names its variants; a field that tells them apart
     tag: "kind",
     discriminator: "kind",
     variants: [
-      { kind: "ref", name: "ShapeCircle", cyclic: false },
-      { kind: "ref", name: "ShapeSquare", cyclic: false },
+      { kind: "ref", name: "ShapeCircle" },
+      { kind: "ref", name: "ShapeSquare" },
     ],
   });
   assertEquals(definitions.map((d) => d.name), ["ShapeCircle", "ShapeSquare"]);
@@ -281,7 +281,7 @@ Deno.test("type graph: a union names its variants; a field that tells them apart
   assertEquals("discriminator" in same.type, false);
 });
 
-Deno.test("type graph: a schema that refers to itself is marked where the cycle closes", () => {
+Deno.test("type graph: a schema that holds itself by value is in a cycle", () => {
   const Tree: z.ZodType = z.object({
     label: z.string(),
     get children() {
@@ -292,7 +292,7 @@ Deno.test("type graph: a schema that refers to itself is marked where the cycle 
     },
   });
   const { type, definitions } = graphOf(Tree, { name: "Tree" });
-  assertEquals(type, { kind: "ref", name: "Tree", cyclic: false });
+  assertEquals(type, { kind: "ref", name: "Tree" });
   assertEquals(definitions.length, 1);
   const [tree] = definitions;
   assertEquals(tree.kind === "object" && tree.fields.slice(1), [
@@ -300,16 +300,62 @@ Deno.test("type graph: a schema that refers to itself is marked where the cycle 
       name: "children",
       type: {
         kind: "array",
-        items: { kind: "ref", name: "Tree", cyclic: true },
+        items: { kind: "ref", name: "Tree" },
       },
       required: true,
     },
     {
       name: "parent",
-      type: { kind: "ref", name: "Tree", cyclic: true },
+      type: { kind: "ref", name: "Tree" },
       required: false,
     },
   ]);
+  // `parent` holds a Tree by value; `children` through an array.
+  const graph = new TypeGraph({ mergeSides: true });
+  graph.define(
+    "Tree",
+    Tree["~standard"].jsonSchema.input({
+      target: "draft-2020-12",
+    }),
+    false,
+  );
+  assertEquals([...graph.components().keys()], ["Tree"]);
+});
+
+Deno.test("type graph: the components do not depend on the order the definitions were met in", () => {
+  // A holds B and B holds A, by value; C holds A through an array only.
+  const defs = {
+    A: {
+      type: "object",
+      properties: { b: { $ref: "#/$defs/B" } },
+      required: [],
+    },
+    B: {
+      type: "object",
+      properties: { a: { $ref: "#/$defs/A" } },
+      required: [],
+    },
+    C: {
+      type: "object",
+      properties: { all: { type: "array", items: { $ref: "#/$defs/A" } } },
+      required: [],
+    },
+  };
+  const components = (...roots: string[]) => {
+    const graph = new TypeGraph({ mergeSides: true });
+    for (const root of roots) {
+      graph.define(root, { $ref: `#/$defs/${root}`, $defs: defs }, false);
+    }
+    const found = graph.components();
+    // Each definition in a cycle, and whether it is in A's.
+    return [...found.keys()].sort().map((name) =>
+      `${name}${found.get(name) === found.get("A") ? " with A" : ""}`
+    );
+  };
+  const expected = ["A with A", "B with A"];
+  assertEquals(components("A", "C"), expected);
+  assertEquals(components("B", "C"), expected);
+  assertEquals(components("C", "B", "A"), expected);
 });
 
 Deno.test("type graph: a type that refers to itself and is not an object is a definition", () => {
@@ -320,7 +366,7 @@ Deno.test("type graph: a type that refers to itself and is not an object is a de
     z.array(z.lazy(() => Json)),
     z.record(z.string(), z.lazy(() => Json)),
   ]);
-  const self: TypeNode = { kind: "ref", name: "Json", cyclic: true };
+  const self: TypeNode = { kind: "ref", name: "Json" };
   const json: Definition = {
     kind: "named",
     name: "Json",
@@ -338,14 +384,14 @@ Deno.test("type graph: a type that refers to itself and is not an object is a de
 
   // As the root of a document.
   const root = graphOf(Json, { name: "Json" });
-  assertEquals(root.type, { kind: "ref", name: "Json", cyclic: false });
+  assertEquals(root.type, { kind: "ref", name: "Json" });
   assertEquals(root.definitions, [json]);
 
   // In two fields of an object: one definition, named after the first.
   const graph = new TypeGraph();
   const schema = z.object({ data: Json, more: Json.optional() });
   graph.define("Doc", jsonSchema(schema), false);
-  const data: TypeNode = { kind: "ref", name: "DocData", cyclic: false };
+  const data: TypeNode = { kind: "ref", name: "DocData" };
   assertEquals(graph.definitions.map((d) => d.name), ["DocData", "Doc"]);
   assertEquals(graph.object("Doc")?.fields.map((field) => field.type), [
     data,
@@ -359,7 +405,7 @@ Deno.test("type graph: a type that refers to itself and is not an object is a de
   assertEquals(graph.nullable(data), true);
   assertEquals(graph.nullable({ kind: "string" }), false);
   assertEquals(
-    graph.nullable({ kind: "ref", name: "Doc", cyclic: false }),
+    graph.nullable({ kind: "ref", name: "Doc" }),
     false,
   );
   // It is not an object.
@@ -380,7 +426,7 @@ Deno.test("type graph: a union that refers to itself through an object", () => {
   const { type, definitions } = graphOf(z.object({ expr: Expr }), {
     name: "Sum",
   });
-  assertEquals(type, { kind: "ref", name: "Sum", cyclic: false });
+  assertEquals(type, { kind: "ref", name: "Sum" });
   assertEquals(definitions.map((d) => `${d.kind} ${d.name}`), [
     "object SumExprNeg",
     "named SumExpr",
@@ -398,7 +444,7 @@ Deno.test("type graph: a union that refers to itself through an object", () => {
   const [inner] = definitions;
   assertEquals(inner.kind === "object" && inner.fields[1], {
     name: "of",
-    type: { kind: "ref", name: "SumExpr", cyclic: true },
+    type: { kind: "ref", name: "SumExpr" },
     required: true,
   });
 });
@@ -488,7 +534,7 @@ Deno.test("type graph: mergeSides makes the two sides of a schema one type", () 
         },
         {
           name: "owner",
-          type: { kind: "ref", name: "FirstOwner", cyclic: false },
+          type: { kind: "ref", name: "FirstOwner" },
           required: true,
         },
       ],

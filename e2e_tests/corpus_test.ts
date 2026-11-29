@@ -7,7 +7,7 @@
  * ruff, pyright, rustfmt and clippy.
  */
 
-import { assertEquals, assertNotEquals } from "@std/assert";
+import { assertEquals } from "@std/assert";
 import {
   ANSWER_CASES,
   CASES,
@@ -97,15 +97,12 @@ Deno.test("corpus: the types do not depend on the order of the operations", () =
     // Both orders define Alpha.beta and Beta.alpha.
     assertEquals(Object.keys(a).sort(), Object.keys(b).sort(), target);
     assertEquals(Object.keys(a).length > 0, true, target);
+    assertEquals(a, b, target);
     if (target === "axum" || target === "rust-client") {
-      // Known (SAM-1011): the reference that closes the cycle in the walk
-      // is the one boxed, so the order decides which field is a `Box`.
-      // Once this fails, SAM-1011 is fixed: assert equality here too.
-      assertNotEquals(a, b, target);
-      assertEquals(a["Alpha.beta"], "Option<Beta>", target);
-      assertEquals(b["Alpha.beta"], "Option<Box<Beta>>", target);
-    } else {
-      assertEquals(a, b, target);
+      // A and B hold each other by value: both references are boxed,
+      // whichever operation came first.
+      assertEquals(a["Alpha.beta"], "Option<Box<Beta>>", target);
+      assertEquals(a["Beta.alpha"], "Option<Box<Alpha>>", target);
     }
   }
 });
