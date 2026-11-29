@@ -229,8 +229,9 @@ export interface TypeGraphOptions {
 }
 
 export class TypeGraph {
-  /** Every definition, each after the definitions it uses. */
-  readonly definitions: Definition[] = [];
+  private readonly list: Definition[] = [];
+  /** The same definitions by name. */
+  private readonly byName = new Map<string, Definition>();
 
   private readonly names = new Set<string>();
   /** Named `$defs`: their content, to tell a reuse from a clash. */
@@ -276,9 +277,27 @@ export class TypeGraph {
       : this.expand(root, name, document, text);
   }
 
+  /** Every definition, each after the definitions it uses. */
+  get definitions(): readonly Definition[] {
+    return this.list;
+  }
+
+  /** The definition of that name. */
+  definition(name: string): Definition | undefined {
+    return this.byName.get(name);
+  }
+
+  /** Add a definition, after every definition it uses. */
+  private add(definition: Definition): void {
+    this.list.push(definition);
+    if (!this.byName.has(definition.name)) {
+      this.byName.set(definition.name, definition);
+    }
+  }
+
   /** The definition of that name, following other names to the object. */
   object(name: string): ObjectDefinition | undefined {
-    const definition = this.definitions.find((d) => d.name === name);
+    const definition = this.byName.get(name);
     if (!definition || definition.kind === "named") return undefined;
     return definition.kind === "alias"
       ? this.object(definition.target)
@@ -295,7 +314,7 @@ export class TypeGraph {
       return type.variants.some((variant) => this.nullable(variant, seen));
     }
     if (type.kind !== "ref" || seen.has(type.name)) return false;
-    const definition = this.definitions.find((d) => d.name === type.name);
+    const definition = this.byName.get(type.name);
     return definition?.kind === "named" &&
       this.nullable(definition.type, new Set([...seen, type.name]));
   }
@@ -467,7 +486,7 @@ export class TypeGraph {
     if (same !== undefined && !this.building.has(same)) {
       const alias = this.unique(hint);
       known.set(key, alias);
-      this.definitions.push({ kind: "alias", name: alias, target: same });
+      this.add({ kind: "alias", name: alias, target: same });
       return { kind: "ref", name: alias, cyclic: false };
     }
     const name = this.unique(hint);
@@ -529,7 +548,7 @@ export class TypeGraph {
     if (entry.name === undefined) return type;
 
     this.recursive.set(content, entry.name);
-    this.definitions.push({
+    this.add({
       kind: "named",
       name: entry.name,
       type: type.kind === "union" ? { ...type, name: entry.name } : type,
@@ -571,7 +590,7 @@ export class TypeGraph {
       const same = this.known.get(content);
       if (same !== undefined) {
         const alias = this.unique(name);
-        this.definitions.push({ kind: "alias", name: alias, target: same });
+        this.add({ kind: "alias", name: alias, target: same });
         return { kind: "ref", name: alias, cyclic: false };
       }
     }
@@ -603,7 +622,7 @@ export class TypeGraph {
     );
 
     this.building.delete(typeName);
-    this.definitions.push({
+    this.add({
       kind: "object",
       name: typeName,
       ...(typeof schema.description === "string" &&

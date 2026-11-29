@@ -11,7 +11,7 @@ import { importRouteApi } from "./module_api.ts";
 import { protocolOfModule } from "../protocol/dsl.ts";
 import { addProtocolsToSpec } from "../protocol/openapi.ts";
 import type { Protocol } from "../protocol/types.ts";
-import { denoEval, isDeno } from "./runtime.ts";
+import { denoEval, isDeno, preloadModules } from "./runtime.ts";
 import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
 import {
   apiPathToTemplate,
@@ -169,7 +169,9 @@ export async function generateOpenApiSpec(
   const operations: Operation[] = [];
   const methodsOfPath = new Map<string, HttpMethod[]>();
 
-  for (const source of await routeSources(routesDirs, convention, true)) {
+  const sources = await routeSources(routesDirs, convention, true);
+  await preloadModules(sources.map((source) => source.url));
+  for (const source of sources) {
     const { filePath, apiPath } = source;
     let apiDef: ApiDef | undefined;
     try {

@@ -343,6 +343,8 @@ interface Document {
  */
 export class PythonModels {
   private readonly definitions: Definition[] = [];
+  /** The same definitions by name. */
+  private readonly byName = new Map<string, Definition>();
   private readonly names = new Set<string>();
   /** Named `$defs` by name: their content, to tell a reuse from a clash. */
   private readonly shared = new Map<string, string>();
@@ -616,8 +618,16 @@ export class PythonModels {
 
   /** The class a name stands for. */
   private target(name: string): string {
-    const definition = this.definitions.find((d) => d.name === name);
+    const definition = this.byName.get(name);
     return definition?.kind === "alias" ? this.target(definition.target) : name;
+  }
+
+  /** Add a definition, after every definition it uses. */
+  private add(definition: Definition): void {
+    this.definitions.push(definition);
+    if (!this.byName.has(definition.name)) {
+      this.byName.set(definition.name, definition);
+    }
   }
 
   /** Whether a class of that name was defined. */
@@ -856,7 +866,7 @@ export class PythonModels {
     if (same !== undefined && !this.building.has(same)) {
       // Under the name it has here too, as an object written in place is.
       const alias = this.unique(hint);
-      this.definitions.push({ kind: "alias", name: alias, target: same });
+      this.add({ kind: "alias", name: alias, target: same });
       known.set(key, alias);
       return alias;
     }
@@ -929,7 +939,7 @@ export class PythonModels {
 
     this.recursive.set(content, entry.name);
     this.usesTypeStatement = true;
-    this.definitions.push({
+    this.add({
       kind: "type",
       name: entry.name,
       // The right side of a `type` statement is evaluated when it is
@@ -982,7 +992,7 @@ export class PythonModels {
       const same = this.rendered.get(content);
       if (same !== undefined) {
         const alias = this.unique(name);
-        this.definitions.push({ kind: "alias", name: alias, target: same });
+        this.add({ kind: "alias", name: alias, target: same });
         return alias;
       }
     }
@@ -1054,7 +1064,7 @@ export class PythonModels {
     // resolves that name once it exists.
     this.building.delete(className);
     this.base(strict);
-    this.definitions.push({
+    this.add({
       kind: "class",
       name: className,
       strict,

@@ -21,11 +21,26 @@
 /** The widest line the formatter writes. */
 export const WIDTH = 88;
 
-const CLOSERS: Readonly<Record<string, string>> = {
-  "(": ")",
-  "[": "]",
-  "{": "}",
-};
+// Character codes the scanners compare with: a code is a number, where a
+// one-character string would be looked up as a property.
+const OPEN_PAREN = 0x28;
+const CLOSE_PAREN = 0x29;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+const DOUBLE_QUOTE = 0x22;
+const SINGLE_QUOTE = 0x27;
+const BACKSLASH = 0x5c;
+
+function opens(code: number): boolean {
+  return code === OPEN_PAREN || code === OPEN_BRACKET || code === OPEN_BRACE;
+}
+
+function closes(code: number): boolean {
+  return code === CLOSE_PAREN || code === CLOSE_BRACKET ||
+    code === CLOSE_BRACE;
+}
 
 /**
  * The parts of a text between a separator, where the separator is not
@@ -33,21 +48,24 @@ const CLOSERS: Readonly<Record<string, string>> = {
  */
 export function splitTop(text: string, separator: string): string[] {
   const parts: string[] = [];
+  const first = separator.charCodeAt(0);
   let depth = 0;
-  let quote = "";
+  let quote = 0;
   let start = 0;
   for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = "";
-    } else if (c === '"' || c === "'") {
+    const c = text.charCodeAt(i);
+    if (quote !== 0) {
+      if (c === BACKSLASH) i++;
+      else if (c === quote) quote = 0;
+    } else if (c === DOUBLE_QUOTE || c === SINGLE_QUOTE) {
       quote = c;
-    } else if (c in CLOSERS) {
+    } else if (opens(c)) {
       depth++;
-    } else if (c === ")" || c === "]" || c === "}") {
+    } else if (closes(c)) {
       depth--;
-    } else if (depth === 0 && text.startsWith(separator, i)) {
+    } else if (
+      depth === 0 && c === first && text.startsWith(separator, i)
+    ) {
       parts.push(text.slice(start, i));
       start = i + separator.length;
       i = start - 1;
@@ -71,20 +89,20 @@ function bracketed(text: string): Bracketed | undefined {
   if (close !== ")" && close !== "]" && close !== "}") return undefined;
   // The bracket that the last one closes.
   let depth = 0;
-  let quote = "";
+  let quote = 0;
   let opened = -1;
   const stack: number[] = [];
   for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = "";
-    } else if (c === '"' || c === "'") {
+    const c = text.charCodeAt(i);
+    if (quote !== 0) {
+      if (c === BACKSLASH) i++;
+      else if (c === quote) quote = 0;
+    } else if (c === DOUBLE_QUOTE || c === SINGLE_QUOTE) {
       quote = c;
-    } else if (c in CLOSERS) {
+    } else if (opens(c)) {
       stack.push(i);
       depth++;
-    } else if (c === ")" || c === "]" || c === "}") {
+    } else if (closes(c)) {
       opened = stack.pop() ?? -1;
       depth--;
       // Closed before the end: the text is not one bracketed expression.

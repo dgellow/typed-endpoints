@@ -64,3 +64,36 @@ export async function denoEval(
     stderr: decoder.decode(stderr),
   };
 }
+
+/**
+ * Load and run modules ahead of their one-by-one `import()`, which then
+ * finds each in the module cache.
+ *
+ * On Deno, every dynamic `import()` builds the module graph of what it
+ * imports again, also the modules every route shares (Zod, this library),
+ * so importing route files one at a time grows faster than their number:
+ * measured with Deno 2.9.6, 1,395 route files take 11.5 to 15 s imported
+ * one after another and 2.0 to 2.6 s as the imports of one module. That
+ * module is a blob URL (a `data:` URL is as slow as the imports one by one).
+ * Bun and Node load them as they did: nothing is measured there.
+ *
+ * A module that fails to load or run is not reported here: its own
+ * `import()` fails again, with an error that can name its file.
+ *
+ * @param urls URLs of the modules, in the order they are to run.
+ */
+export async function preloadModules(urls: readonly string[]): Promise<void> {
+  if (!isDeno() || urls.length < 2) return;
+  const source = urls.map((url) => `import ${JSON.stringify(url)};`)
+    .join("\n");
+  const entry = URL.createObjectURL(
+    new Blob([source], { type: "text/javascript" }),
+  );
+  try {
+    await import(entry);
+  } catch {
+    // Reported by the import of the module that failed.
+  } finally {
+    URL.revokeObjectURL(entry);
+  }
+}

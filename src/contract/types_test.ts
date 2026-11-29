@@ -32,7 +32,7 @@ function jsonSchema(
 function graphOf(
   schema: z.ZodType,
   options: { name?: string; text?: boolean; io?: "input" | "output" } = {},
-): { type: TypeNode; definitions: Definition[] } {
+): { type: TypeNode; definitions: readonly Definition[] } {
   const graph = new TypeGraph();
   const type = graph.define(
     options.name ?? "Thing",

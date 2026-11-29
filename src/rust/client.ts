@@ -368,7 +368,10 @@ export function renderRustClient(
   lines.push("}", "");
 
   if (paginated) {
-    lines.push(...banner("Lists"), CLIENT_PAGES, "", ...rules);
+    lines.push(...banner("Lists"), CLIENT_PAGES, "");
+    // One rule per paginated operation: appended one at a time, since an
+    // argument list as long as the API would overflow the stack.
+    for (const rule of rules) lines.push(rule);
   }
   lines.push(clientRuntime(declaring), "");
   return lines.join("\n");
