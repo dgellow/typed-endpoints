@@ -9,6 +9,7 @@ import type { AnyStep, Protocol, RequestLocations } from "./types.ts";
 import type { ExecutionContext, StepExecutor } from "./client.ts";
 import { pathSegment } from "../core/path_segment.ts";
 import { getNestedValue } from "./mapping.ts";
+import { isJsonMediaType } from "../core/media_type.ts";
 
 // =============================================================================
 // Types
@@ -162,7 +163,8 @@ export function createHttpExecutor<
       );
       const url = config.baseUrl + parts.path + parts.query;
 
-      // Build headers
+      // Build headers: the executor's, the token of `auth`, and the
+      // step's own, each in place of one of the same name.
       const headers: Record<string, string> = { ...config.headers };
 
       // Auto-inject auth token from previous step response
@@ -173,16 +175,25 @@ export function createHttpExecutor<
           if (token !== undefined && token !== null) {
             const headerName = config.auth.headerName ?? "Authorization";
             const prefix = config.auth.headerPrefix ?? "Bearer ";
-            headers[headerName] = prefix + String(token);
+            setHeader(headers, headerName, prefix + String(token));
           }
         }
+      }
+      for (const [name, value] of Object.entries(parts.headers)) {
+        setHeader(headers, name, value);
       }
 
       // Build request options
       const requestInit: RequestInit = { method, headers };
 
       if (parts.body !== undefined) {
-        headers["Content-Type"] ??= "application/json";
+        if (
+          !Object.keys(headers).some((key) =>
+            key.toLowerCase() === "content-type"
+          )
+        ) {
+          headers["Content-Type"] = "application/json";
+        }
         requestInit.body = JSON.stringify(parts.body);
       }
 
@@ -217,8 +228,7 @@ export function createHttpExecutor<
         outcome ? { ok: true, status, body, ...headersOf(status) } : body;
 
       // Parse response
-      const contentType = response.headers.get("content-type") ?? "";
-      if (contentType.includes("application/json")) {
+      if (isJsonMediaType(response.headers.get("content-type") ?? "")) {
         return wrap(await response.json());
       }
 
@@ -257,8 +267,9 @@ function appendQuery(params: URLSearchParams, key: string, value: unknown) {
  * Split a step's flat request into the path, query string and body of an
  * HTTP request.
  *
- * Each field goes where the step's `requestLocations` says. A field that is
- * not listed there goes:
+ * Each field goes where the step's `requestLocations` says: the path, the
+ * query, the body or a header, as text. A field that is not listed there
+ * goes:
  * - into the path, if the route template has a `{parameter}` of that name
  * - otherwise into the JSON body, for methods that have one
  * - otherwise into the query string (GET and HEAD)
@@ -273,7 +284,12 @@ function splitRequest(
   template: string,
   request: unknown,
   locations: RequestLocations | undefined,
-): { path: string; query: string; body: unknown } {
+): {
+  path: string;
+  query: string;
+  body: unknown;
+  headers: Record<string, string>;
+} {
   const withBody = hasRequestBody(method);
   const pathKeys = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
 
@@ -290,18 +306,28 @@ function splitRequest(
       path: template,
       query: "",
       body: withBody ? request : undefined,
+      headers: {},
     };
   }
 
   const fields = request as Record<string, unknown>;
   const query = new URLSearchParams();
   const body: Record<string, unknown> = {};
+  const headers: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(fields)) {
     const targets = locations?.[key] ??
       [pathKeys.includes(key) ? "path" : withBody ? "body" : "query"];
     if (targets.includes("query")) appendQuery(query, key, value);
     if (targets.includes("body")) body[key] = value;
+    if (targets.includes("header") && value !== undefined && value !== null) {
+      if (!["string", "number", "boolean"].includes(typeof value)) {
+        throw new Error(
+          `Step "${stepName}": the header "${key}" of ${method} ${template} is not text, a number or a boolean`,
+        );
+      }
+      headers[key] = String(value);
+    }
   }
 
   const path = template.replace(/\{(\w+)\}/g, (_, key: string) => {
@@ -323,5 +349,18 @@ function splitRequest(
     path,
     query: queryString ? `?${queryString}` : "",
     body: withBody ? body : undefined,
+    headers,
   };
+}
+
+/** Set a header in place of any of the same name, whatever its case. */
+function setHeader(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+  }
+  headers[name] = value;
 }

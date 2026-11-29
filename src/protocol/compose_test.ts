@@ -75,6 +75,64 @@ Deno.test("fromEndpoint merges body + params + query into single schema", () => 
   assertEquals(missingRequired.success, false);
 });
 
+Deno.test("fromEndpoint takes the declared headers into the request, sent as headers", async () => {
+  const handler = createApiHandlers({
+    GET: endpoint({
+      query: z.object({ limit: z.number().optional() }),
+      headers: z.object({
+        authorization: z.string(),
+        "x-trace-id": z.string().optional(),
+      }),
+      response: z.object({ items: z.array(z.string()) }),
+      handler: () => ({ items: [] }),
+    }),
+  });
+  const login = fromEndpoint(
+    createApiHandlers({
+      POST: endpoint({
+        response: z.object({ token: z.string() }),
+        handler: () => ({ token: "t" }),
+      }),
+    }),
+    "POST",
+    { name: "login" },
+  );
+  const list = fromEndpointMapped(handler, "GET", {
+    name: "list",
+    dependsOn: "login",
+    // A header is a field of the request, by its lower-case name.
+    requestMapping: { authorization: fromStep("login", "token") },
+  });
+
+  assertEquals(list.requestLocations, {
+    limit: ["query"],
+    authorization: ["header"],
+    "x-trace-id": ["header"],
+  });
+  assertEquals(
+    list.requestSchema.safeParse({ authorization: "t", limit: 2 }).success,
+    true,
+  );
+  assertEquals(list.requestSchema.safeParse({ limit: 2 }).success, false);
+
+  // Typed as a member of the request, and filled in by the mapping.
+  const proto = protocol({
+    name: "Headed",
+    initial: "login",
+    steps: { login, list },
+  });
+  const executor = createMockExecutor(proto, {
+    login: { token: "t" },
+    list: { items: [] },
+  });
+  const { session } = await createSession(proto, executor).execute("login", {});
+  await session.execute("list", { "x-trace-id": "abc", limit: 1 });
+  await assertRejects(() =>
+    // @ts-expect-error a header's value is its schema's type
+    session.execute("list", { "x-trace-id": 1 })
+  );
+});
+
 Deno.test("fromEndpoint uses name from options", () => {
   const handler = createApiHandlers({
     GET: endpoint({
