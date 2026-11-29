@@ -7,6 +7,7 @@ export interface Api {
       path: "/api/files/{+path}";
       params: { path: string; };
       response: { path: string; };
+      status: 200;
     };
   };
   session: {
@@ -14,10 +15,12 @@ export interface Api {
       path: "/api/session";
       body: { theme: string; };
       response: { theme: string; };
+      status: 200;
     };
     delete: {
       path: "/api/session";
       response: { signedOut: boolean; };
+      status: 200;
     };
   };
   users: {
@@ -42,6 +45,7 @@ export interface Api {
         path: "/api/users/{id}/exports";
         params: { id: string; };
         response: undefined;
+        status: 204;
       };
     };
     posts: {
@@ -50,34 +54,40 @@ export interface Api {
         params: { id: string; };
         query: { limit?: number | undefined; };
         response: { id: string; userId: string; title: string; }[];
+        status: 200;
       };
       create: {
         path: "/api/users/{id}/posts";
         params: { id: string; };
         body: { title: string; };
         response: { id: string; userId: string; title: string; };
+        status: 200;
       };
       retrieve: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         response: { id: string; userId: string; title: string; };
+        status: 200;
       };
       replace: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         body: { title: string; };
         response: { via: string; post: { id: string; userId: string; title: string; }; };
+        status: 200;
       };
       delete: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         response: { deleted: string; };
+        status: 200;
       };
       update: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         body: { title?: string | undefined; };
         response: { via: string; post: { id: string; userId: string; title: string; }; };
+        status: 200;
       };
       publish: {
         create: {
@@ -85,16 +95,19 @@ export interface Api {
           params: { id: string; postId: string; };
           query: { notify?: string | undefined; };
           response: { postId: string; how: string; notify: boolean; };
+          status: 200;
         };
         replace: {
           path: "/api/users/{id}/posts/{postId}/publish";
           params: { id: string; postId: string; };
           response: { postId: string; how: string; notify: boolean; };
+          status: 200;
         };
         update: {
           path: "/api/users/{id}/posts/{postId}/publish";
           params: { id: string; postId: string; };
           response: { postId: string; how: string; notify: boolean; };
+          status: 200;
         };
       };
     };
@@ -104,6 +117,7 @@ export interface Api {
         params: { id: string; };
         body: { tags: string[]; };
         response: { remaining: string[]; };
+        status: 200;
       };
     };
   };
@@ -111,6 +125,7 @@ export interface Api {
     list: {
       path: "/health";
       response: { ok: boolean; };
+      status: 200;
     };
   };
 }

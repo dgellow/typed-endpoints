@@ -416,6 +416,11 @@ function generateTypesFormat(
     for (const [status, type] of Object.entries(endpoint.errors ?? {})) {
       lines.push(`export type ${name}Error${status} = ${type};`);
     }
+    // The headers of each answer that declares some, as a client reads
+    // them: text.
+    for (const [status, type] of Object.entries(endpoint.headers ?? {})) {
+      lines.push(`export type ${name}Headers${status} = ${type};`);
+    }
 
     lines.push("");
   }
@@ -649,9 +654,10 @@ function generateClientFormat(
         // with nothing.
         lines.push(`${indent}  response: undefined;`);
       }
-      if (endpoint.successes || endpoint.headers) {
-        // The status of the success of `response`, which `method.result()`
-        // tells apart from the other successes and finds the headers of.
+      if (!endpoint.events) {
+        // The status of the success of `response`: what `method.result()`
+        // gives for it, which it tells apart from the other successes and
+        // finds the headers of.
         lines.push(
           `${indent}  status: ${
             endpoint.status ?? (endpoint.response ? 200 : 204)

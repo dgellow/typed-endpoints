@@ -94,7 +94,7 @@ Deno.test("errors: result() returns the response or a declared error, typed by s
         typeof found,
         | {
           readonly ok: true;
-          readonly status: number;
+          readonly status: 200;
           readonly data: Item;
           readonly headers: Headers;
         }
@@ -140,7 +140,7 @@ Deno.test("errors: several declared statuses are told apart by status", async ()
         typeof stale,
         | {
           readonly ok: true;
-          readonly status: number;
+          readonly status: 200;
           readonly data: Item;
           readonly headers: Headers;
         }

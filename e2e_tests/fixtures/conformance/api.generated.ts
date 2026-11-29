@@ -30,11 +30,13 @@ export interface Api {
       path: "/api/edges";
       query: { label: string[]; };
       response: { labels: string[]; };
+      status: 200;
     };
     create: {
       path: "/api/edges";
       body: { short?: string | undefined; digits?: string | undefined; plain?: string | undefined; word?: string | undefined; count?: number | undefined; step?: number | undefined; huge?: number | undefined; flag?: boolean | undefined; maybe?: string | null | undefined; when?: string | undefined; id?: string | undefined; email?: string | undefined; };
       response: { received: string[]; maybe?: string | null | undefined; count?: number | undefined; };
+      status: 200;
     };
   };
   notes: {
@@ -42,6 +44,7 @@ export interface Api {
       path: "/api/notes";
       query: { cursor?: string | undefined; limit?: number | undefined; tag?: string[] | undefined; };
       response: { items: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; }[]; cursor?: string | undefined; };
+      status: 200;
       pagination: {
         style: "cursor";
         items: "items";
@@ -79,6 +82,7 @@ export interface Api {
       params: { id: string; };
       body: { reason: string; };
       response: { deleted: true; reason: string; };
+      status: 200;
       errors: { 404: { error: "not_found"; id: string; }; };
     };
     likes: {
@@ -86,6 +90,7 @@ export interface Api {
         path: "/api/notes/{id}/likes";
         params: { id: string; };
         response: undefined;
+        status: 204;
         errors: { 404: { error: "not_found"; id: string; }; };
       };
     };
@@ -95,6 +100,7 @@ export interface Api {
       path: "/api/odd";
       body: { type: string; createdAt: string; created_at: string; "2fa": boolean; pair: [string, number]; scores: Record<string, number>; loose: string | number | string[]; looseOrNull: string | number | null; version: 2; level: "very-high" | "low"; anything: unknown; chain: RecursiveInput; json: string | number | boolean | null | RecursiveInput2[] | Record<string, RecursiveInput3>; jsonIfAny?: string | number | boolean | null | RecursiveInput2[] | Record<string, RecursiveInput3> | undefined; expr: number | RecursiveInput4 | RecursiveInput5; limit?: number | null | undefined; };
       response: { type: string; createdAt: string; created_at: string; "2fa": boolean; pair: [string, number]; scores: Record<string, number>; loose: string | number | string[]; looseOrNull: string | number | null; version: 2; level: "very-high" | "low"; anything: unknown; chain: Recursive; json: string | number | boolean | null | Recursive2[] | Record<string, Recursive3>; jsonIfAny?: string | number | boolean | null | Recursive2[] | Record<string, Recursive3> | undefined; expr: number | Recursive4 | Recursive5; limit: number | null; };
+      status: 200;
     };
   };
   shapes: {
@@ -102,6 +108,7 @@ export interface Api {
       path: "/api/shapes";
       body: { shape: { kind: "circle"; radius: number; } | { kind: "rect"; width: number; height: number; }; from: string; meta: { "data-id": string; class?: string | undefined; }; unit?: "mm" | "cm" | undefined; note: string | null; };
       response: { area: number; kind: "circle" | "rect"; from: string; meta: { "data-id": string; class?: string | undefined; }; unit: "mm" | "cm"; note: string | null; };
+      status: 200;
     };
   };
   ticks: {
@@ -119,6 +126,7 @@ export interface Api {
       path: "/api/trees";
       body: RecursiveInput6;
       response: { depth: number; root: Recursive6; };
+      status: 200;
     };
   };
 }

@@ -13,7 +13,12 @@
  */
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { ClientError, createClient } from "@/client/index.ts";
+import {
+  ClientError,
+  createClient,
+  type HeadersAt,
+  type SuccessBody,
+} from "@/client/index.ts";
 import { fileRouter } from "@/integrations/fetch.ts";
 import { generateTypes } from "@/tsgen/mod.ts";
 
@@ -328,6 +333,12 @@ Deno.test("an answer without a body resolves with nothing", async () => {
       undefined,
       "/api/users/7/exports/1",
     ]);
+
+    // The types of the client module name them too.
+    type Create = Api["users"]["exports"]["create"];
+    assertType<Equal<HeadersAt<Create, 202>["location"], string>>();
+    assertType<Equal<SuccessBody<Create, Create["response"]>, undefined>>();
+    assertType<Equal<typeof result.status, 202>>();
 
     // 204, the default without a response.
     const cancelled = await client.users.exports.delete({ params });
