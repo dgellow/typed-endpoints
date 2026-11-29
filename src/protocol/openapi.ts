@@ -42,7 +42,12 @@ import {
   validateProtocol,
 } from "./dsl.ts";
 import { isFieldMapping } from "./mapping.ts";
-import type { AnyComposition, AnyStep, Protocol } from "./types.ts";
+import type {
+  AnyComposition,
+  AnyStep,
+  Protocol,
+  RequestLocation,
+} from "./types.ts";
 
 // =============================================================================
 // x-protocol Extension Types
@@ -54,6 +59,12 @@ export interface XProtocolMapping {
   readonly step: string;
   /** Dot-notation path of the value in that response. */
   readonly path: string;
+  /**
+   * Where the field is sent, when the step knows it (a step made from an
+   * endpoint): `path`, `query`, `body` or `header`, as the parameter or the
+   * body of its operation names it.
+   */
+  readonly in?: readonly RequestLocation[] | undefined;
 }
 
 /**
@@ -200,7 +211,12 @@ export function protocolToOpenApi<
     if (step.__kind === "mapped_step") {
       for (const [field, mapping] of Object.entries(step.requestMapping)) {
         if (isFieldMapping(mapping)) {
-          mappings[field] = { step: mapping.step, path: mapping.path };
+          const located = step.requestLocations?.[field];
+          mappings[field] = {
+            step: mapping.step,
+            path: mapping.path,
+            ...(located && { in: [...located] }),
+          };
         }
       }
     }

@@ -18,6 +18,8 @@ import {
 } from "./dsl.ts";
 import { fromStep } from "./mapping.ts";
 import { oauth2AuthCodeProtocol } from "./oauth.ts";
+import { fromEndpoint, fromEndpointMapped } from "./compose.ts";
+import { createApiHandlers, endpoint } from "../integrations/fetch.ts";
 import {
   addProtocolsToSpec,
   addProtocolToSpec,
@@ -324,4 +326,49 @@ Deno.test("a step entry names its kind, operation, sources, mappings, and what i
     dependsOn: "login",
     revokes: ["login"],
   });
+});
+
+Deno.test("a mapping says where its field is sent, when the step knows it", () => {
+  const login = fromEndpoint(
+    createApiHandlers({
+      POST: endpoint({
+        response: z.object({ token: z.string(), account: z.string() }),
+        handler: () => ({ token: "t", account: "a" }),
+      }),
+    }),
+    "POST",
+    { name: "login", path: "/api/session" },
+  );
+  const statement = fromEndpointMapped(
+    createApiHandlers({
+      GET: endpoint({
+        params: z.object({ account: z.string() }),
+        headers: z.object({ "x-session": z.string() }),
+        response: z.object({ total: z.number() }),
+        handler: () => ({ total: 0 }),
+      }),
+    }),
+    "GET",
+    {
+      name: "statement",
+      path: "/api/accounts/{account}/statement",
+      dependsOn: "login",
+      requestMapping: {
+        account: fromStep("login", "account"),
+        "x-session": fromStep("login", "token"),
+      },
+    },
+  );
+  const exported = protocolToOpenApi(protocol({
+    name: "Statement",
+    initial: "login",
+    steps: { login, statement },
+  }));
+  assertEquals(
+    exported.steps.find((entry) => entry.name === "statement")?.mappings,
+    {
+      account: { step: "login", path: "account", in: ["path"] },
+      "x-session": { step: "login", path: "token", in: ["header"] },
+    },
+  );
 });

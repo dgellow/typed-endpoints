@@ -1254,3 +1254,75 @@ Deno.test("createHttpExecutor gives the headers an answer declares, and the step
   };
   void conflict;
 });
+
+// =============================================================================
+// Request headers
+// =============================================================================
+
+Deno.test("createHttpExecutor sends a header field as a header, in place of a default of the same name", async () => {
+  const sent: Record<string, string>[] = [];
+  const mockFetch: typeof fetch = (_input, init) => {
+    sent.push((init as MockRequestInit | undefined)?.headers ?? {});
+    return Promise.resolve(Response.json({ items: [] }));
+  };
+  const list = fromEndpoint(
+    createApiHandlers({
+      GET: endpoint({
+        query: z.object({ limit: z.number().optional() }),
+        headers: z.object({
+          authorization: z.string(),
+          "x-attempt": z.number().optional(),
+        }),
+        response: z.object({ items: z.array(z.string()) }),
+        handler: () => ({ items: [] }),
+      }),
+    }),
+    "GET",
+    { name: "list", path: "/api/items" },
+  );
+  const proto = protocol({ name: "Headed", initial: "list", steps: { list } });
+  const executor = createHttpExecutor(proto, {
+    baseUrl: "https://api.example.com",
+    fetch: mockFetch,
+    headers: { Authorization: "Bearer of the executor", "X-Client": "c" },
+  });
+  const session = createSession(proto, executor);
+  await session.execute("list", { authorization: "Bearer t", "x-attempt": 2 });
+  // A number as text; the query has no header in it.
+  assertEquals(sent[0], {
+    "X-Client": "c",
+    authorization: "Bearer t",
+    "x-attempt": "2",
+  });
+
+  // A value that is not text has no header to be.
+  await assertRejects(
+    () =>
+      executor.execute(
+        "list",
+        { authorization: { token: "t" } },
+        { responses: {}, history: [] } as never,
+      ),
+    Error,
+    'the header "authorization" of GET /api/items is not text',
+  );
+});
+
+Deno.test("createHttpExecutor reads a +json response as JSON", async () => {
+  const mockFetch: typeof fetch = () =>
+    Promise.resolve(
+      new Response('{"sessionId":"s","accessToken":"t"}', {
+        headers: { "Content-Type": "application/vnd.api+json; charset=utf-8" },
+      }),
+    );
+  const executor = createHttpExecutor(authProtocol, {
+    baseUrl: "https://api.example.com",
+    routes: testRoutes,
+    fetch: mockFetch,
+  });
+  const { response } = await createSession(authProtocol, executor).execute(
+    "login",
+    { username: "x", password: "y" },
+  );
+  assertEquals(response, { sessionId: "s", accessToken: "t" });
+});

@@ -18,7 +18,7 @@ import type { FieldMapping } from "./mapping.ts";
 // =============================================================================
 
 /** Where a request field is sent over HTTP. */
-export type RequestLocation = "path" | "query" | "body";
+export type RequestLocation = "path" | "query" | "body" | "header";
 
 /** The HTTP route a step is served at. */
 export interface StepRoute {

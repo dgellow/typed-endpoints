@@ -83,8 +83,9 @@ export type PartType<
   : z.output<SchemaAt<D, K>>;
 
 /**
- * The flat request of a step made from an endpoint: body, query and params
- * merged, later ones winning, as `mergeRequestSchemas` does at runtime.
+ * The flat request of a step made from an endpoint: body, query, params and
+ * headers merged, later ones winning, as `mergeRequestSchemas` does at
+ * runtime.
  *
  * When a part's type is not known statically (a handler typed as the wide
  * `ApiDef`), the result is `unknown`.
@@ -93,10 +94,14 @@ export type MergedRequest<D, TSide extends "input" | "output"> = unknown extends
   PartType<D, "body", TSide> ? unknown
   : unknown extends PartType<D, "query", TSide> ? unknown
   : unknown extends PartType<D, "params", TSide> ? unknown
+  : unknown extends PartType<D, "headers", TSide> ? unknown
   : Simplify<
     Override<
-      Override<PartType<D, "body", TSide>, PartType<D, "query", TSide>>,
-      PartType<D, "params", TSide>
+      Override<
+        Override<PartType<D, "body", TSide>, PartType<D, "query", TSide>>,
+        PartType<D, "params", TSide>
+      >,
+      PartType<D, "headers", TSide>
     >
   >;
 
@@ -301,6 +306,7 @@ interface MethodDefLike {
   readonly body?: z.ZodType | undefined;
   readonly query?: z.ZodType | undefined;
   readonly params?: z.ZodType | undefined;
+  readonly headers?: z.ZodType | undefined;
   readonly response?: z.ZodType | undefined;
   readonly responses?:
     | Readonly<
@@ -324,15 +330,17 @@ const REQUEST_PARTS = [
   ["body", "body"],
   ["query", "query"],
   ["params", "path"],
+  ["headers", "header"],
 ] as const;
 
 /**
- * Merge body, query, and params schemas into a single request schema, and
- * record which of them each field came from.
+ * Merge body, query, params and headers schemas into a single request
+ * schema, and record which of them each field came from. A header's field
+ * is its lower-case name (`authorization`), as the endpoint declares it.
  *
  * A field declared in several of the schemas appears once in the request and
- * is sent to each place; its schema is the last one in body, query, params
- * order.
+ * is sent to each place; its schema is the last one in body, query, params,
+ * headers order.
  */
 function mergeRequestSchemas(
   def: MethodDefLike,

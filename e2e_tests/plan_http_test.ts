@@ -7,8 +7,9 @@
  *
  *   login >> (logged in ? listItems* : nothing)
  *
- * - `listItems` forwards the token of a successful login, so it has a plan
- *   only on the side of a branch that knows the login succeeded
+ * - `listItems` forwards the token of a successful login, in a header, so
+ *   it has a plan only on the side of a branch that knows the login
+ *   succeeded
  * - cursor pagination is a repetition: the request for page N+1 is built
  *   from the response to page N, and the number of pages is not known when
  *   the plan is written
@@ -66,14 +67,11 @@ const sessionHandler = createApiHandlers({
 // routes/api/items.ts
 const itemsHandler = createApiHandlers({
   GET: endpoint({
-    ...cursor.paginated({
-      item: Item,
-      defaultLimit: 2,
-      extraQuery: { token: z.string() },
-    }),
+    ...cursor.paginated({ item: Item, defaultLimit: 2 }),
+    headers: z.object({ "x-session": z.string() }),
     public: true,
-    handler: (_ctx, { query }) => {
-      if (query.token !== "token-of-ada") {
+    handler: (_ctx, { query, headers }) => {
+      if (headers["x-session"] !== "token-of-ada") {
         return Response.json({ error: "forbidden" }, { status: 403 });
       }
       const start = query.cursor ? Number(query.cursor) : 0;
@@ -100,8 +98,9 @@ const listItems = fromEndpointMapped(itemsHandler, "GET", {
   name: "listItems",
   path: "/api/items",
   dependsOn: "login",
-  // `token` exists on the success variant of the login response only.
-  requestMapping: { token: fromStep("login", "token") },
+  // `token` exists on the success variant of the login response only. It
+  // goes in the header the endpoint declares.
+  requestMapping: { "x-session": fromStep("login", "token") },
 });
 
 // The HTTP executor reads each step's route and field locations here.
@@ -124,7 +123,7 @@ type Pages = PlanOf<typeof pages, { readonly login: LoggedIn }>;
 /** One page after the other, until the server sends no cursor. */
 function everyPage(token: string, from?: string): Pages {
   return {
-    next: { token, limit: 2, ...(from && { cursor: from }) },
+    next: { "x-session": token, limit: 2, ...(from && { cursor: from }) },
     rest: (page) => page.cursor ? everyPage(token, page.cursor) : undefined,
   };
 }
@@ -157,7 +156,12 @@ function startServer(): {
 
   const server = Deno.serve({ port: 0, onListen: () => {} }, async (req) => {
     const url = new URL(req.url);
-    seen.push(`${req.method} ${url.pathname}${url.search}`);
+    const session = req.headers.get("x-session");
+    seen.push(
+      `${req.method} ${url.pathname}${url.search}${
+        session === null ? "" : ` (x-session: ${session})`
+      }`,
+    );
     const handler = table[url.pathname]?.[req.method] as Handler | undefined;
     if (!handler) return new Response("Not Found", { status: 404 });
     return await handler({ req, params: {} });
@@ -201,9 +205,9 @@ Deno.test("E2E plan: login, then every page of a cursor-paginated endpoint", asy
     // Each cursor the client sent is the one the server returned before.
     assertEquals(server.seen, [
       "POST /api/session",
-      "GET /api/items?limit=2&token=token-of-ada",
-      "GET /api/items?cursor=2&limit=2&token=token-of-ada",
-      "GET /api/items?cursor=4&limit=2&token=token-of-ada",
+      "GET /api/items?limit=2 (x-session: token-of-ada)",
+      "GET /api/items?cursor=2&limit=2 (x-session: token-of-ada)",
+      "GET /api/items?cursor=4&limit=2 (x-session: token-of-ada)",
     ]);
   } finally {
     await server.close();
@@ -261,7 +265,7 @@ Deno.test("E2E plan: listing without a branch on the login has no plan", () => {
       first: { user: "ada", password: "secret" },
       rest: () => ({
         // @ts-expect-error: the login is not known to have a `token`
-        next: { token: "token-of-ada", limit: 2 },
+        next: { "x-session": "token-of-ada", limit: 2 },
         rest: () => undefined,
       }),
     }, createHttpExecutor(itemsProtocol, { baseUrl: "" }));

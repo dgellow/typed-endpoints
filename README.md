@@ -2831,10 +2831,14 @@ Features:
   step is resolved when the executor is created
 - **Auth propagation**: Automatically inject tokens from previous step responses
 - **Request mapping**: `{userId}` in the path is filled from the request; for a
-  step created from an endpoint each remaining field goes to the query string or
-  the JSON body according to the endpoint's `query` and `body` schemas; for a
-  hand-written step the remaining fields go to the body, or to the query string
-  for GET and HEAD
+  step created from an endpoint each remaining field goes to the query string,
+  the JSON body or a header according to the endpoint's `query`, `body` and
+  `headers` schemas; for a hand-written step the remaining fields go to the
+  body, or to the query string for GET and HEAD. A header field is sent as text,
+  in place of a header of the same name the executor has, whatever its case, and
+  a mapping fills it like any other field:
+  `requestMapping:
+  { "x-session": fromStep("login", "token") }`
 - **Error handling**: `HttpError` class with status, statusText, and body; a
   step made with `outcome: true` gets its declared error statuses as responses
 
@@ -2974,9 +2978,10 @@ Benefits:
 - **Single source of truth**: Schemas defined once in endpoint, composed into
   protocol
 - **No duplication**: Change endpoint schema, protocol automatically updates
-- **Type-safe**: the step's request type is the endpoint's `body`, `query` and
-  `params` merged into one object, and its response type is the endpoint's
-  `response`; naming a method the handler does not define is a compile error
+- **Type-safe**: the step's request type is the endpoint's `body`, `query`,
+  `params` and `headers` merged into one object (a header by its lower-case
+  name), and its response type is the endpoint's `response`; naming a method the
+  handler does not define is a compile error
 - **Backward compatible**: `step()` and `dependentStep()` still work for manual
   definitions
 
@@ -3172,16 +3177,16 @@ x-protocols:
 
 What a step entry carries:
 
-| Member        | Meaning                                                                                                         |
-| ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `kind`        | `step`, `dependent` (request schema computed from a response) or `mapped` (fields forwarded)                    |
-| `operationId` | The operation of the same document the step performs, when the step knows it (`fromEndpoint()`)                 |
-| `dependsOn`   | The step whose response this one follows                                                                        |
-| `sources`     | Every step whose response it reads, when there is one besides `dependsOn`                                       |
-| `mappings`    | For a mapped step: `{ field: { step, path } }`, where each forwarded request field comes from                   |
-| `revokes`     | Steps whose responses are no longer usable afterwards                                                           |
-| `renews`      | The step whose response this step's response takes the place of                                                 |
-| `next`        | Steps that read this one's response. Not a transition relation: a step without dependencies can run at any time |
+| Member        | Meaning                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | `step`, `dependent` (request schema computed from a response) or `mapped` (fields forwarded)                                                                                       |
+| `operationId` | The operation of the same document the step performs, when the step knows it (`fromEndpoint()`)                                                                                    |
+| `dependsOn`   | The step whose response this one follows                                                                                                                                           |
+| `sources`     | Every step whose response it reads, when there is one besides `dependsOn`                                                                                                          |
+| `mappings`    | For a mapped step: `{ field: { step, path, in } }`, where each forwarded request field comes from, and where it is sent (`path`, `query`, `body`, `header`) when the step knows it |
+| `revokes`     | Steps whose responses are no longer usable afterwards                                                                                                                              |
+| `renews`      | The step whose response this step's response takes the place of                                                                                                                    |
+| `next`        | Steps that read this one's response. Not a transition relation: a step without dependencies can run at any time                                                                    |
 
 The protocol entry also has `onAbandon` when the protocol names one. Request and
 response schemas are not repeated: a step that has an `operationId` refers to
