@@ -126,6 +126,8 @@ export {
   filePathToOpenApiPath,
   generateOpenApiSpec,
   type GeneratorOptions,
+  type OpenApiDocument31,
+  type OpenApiDocument32,
   type OpenApiInfo,
   type OpenApiServer,
   type RouteModule,

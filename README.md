@@ -1715,7 +1715,7 @@ Config:
 
 ### `openApiPlugin(options)`
 
-Vite plugin that generates OpenAPI 3.1 spec at build time.
+Vite plugin that generates an OpenAPI 3.1 or 3.2 spec at build time.
 
 Options:
 
@@ -1723,6 +1723,7 @@ Options:
 - `outputPath` - Output file path (default: "static/openapi.json")
 - `info` - OpenAPI info object (title, version, description)
 - `servers` - OpenAPI servers array
+- `openapi` - `"3.1.0"` (default) or `"3.2.0"`
 - `failOnError` - Fail the build when the spec cannot be generated: a route file
   that cannot be imported, two operations that share an `operationId`, an output
   that cannot be written. The error names the file (default: true). `false` logs
@@ -1731,6 +1732,15 @@ Options:
 - `strict` - Whether a route file that cannot be imported, or two operations
   that share an `operationId`, is an error (default: `failOnError`). With
   `failOnError: false, strict: false` such a route is logged and left out
+
+An event stream (`sseEndpoint()`) is a 200 of `text/event-stream`. Each event is
+described as OpenAPI 3.2 describes one (4.14.4): an object whose `event` is the
+event's name and whose `data` is a string of JSON, with `contentMediaType` and
+`contentSchema` saying which; several events are `oneOf` them. In 3.2 that is
+the `itemSchema` of the stream; in 3.1, which has no `itemSchema`, the stream is
+the array of its events (`schema: { type: "array", items }`), as the OpenAPI
+media type registry models one. A data schema that refers to itself gets an
+`$id`, so that its `$ref: "#"` is that schema, not the spec.
 
 Every operation gets an `operationId`: the endpoint's own, or one derived from
 method and path (`GET /api/users/[id]` → `usersRetrieve`). `--format routes`

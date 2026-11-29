@@ -1,10 +1,11 @@
 import {
   extendZodWithOpenApi,
   OpenApiGeneratorV31,
+  OpenApiGeneratorV32,
   OpenAPIRegistry,
 } from "@asteasolutions/zod-to-openapi";
 import { z } from "zod";
-import type { ApiDef, ApiMethodDef, HttpMethod } from "./types.ts";
+import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import { readModuleApi } from "./module_api.ts";
 import { unwrapSchema } from "./zod_internals.ts";
@@ -65,6 +66,13 @@ export interface GeneratorOptions {
   /** Contents of the `servers` list. Left out of the spec when empty. */
   readonly servers?: readonly OpenApiServer[] | undefined;
   /**
+   * The OpenAPI version of the spec. Default: `"3.1.0"`. The versions
+   * differ in how an event stream is described: 3.2 has `itemSchema`, the
+   * schema of each event; 3.1 describes the stream as the array of its
+   * events.
+   */
+  readonly openapi?: "3.1.0" | "3.2.0" | undefined;
+  /**
    * Fail when a route cannot be described. Default: false.
    *
    * - `false`: a route file that cannot be imported is logged and left out
@@ -105,14 +113,26 @@ function extractPathParams(path: string): string[] {
  * Only includes routes with public: true.
  */
 export async function generateOpenApiSpec(
+  options?: GeneratorOptions & { readonly openapi?: "3.1.0" | undefined },
+): Promise<OpenApiDocument31>;
+/** Generate an OpenAPI 3.2 spec by scanning route files. */
+export async function generateOpenApiSpec(
+  options: GeneratorOptions & { readonly openapi: "3.2.0" },
+): Promise<OpenApiDocument32>;
+/** Generate an OpenAPI spec of the version `options.openapi` names. */
+export async function generateOpenApiSpec(
+  options?: GeneratorOptions,
+): Promise<OpenApiDocument31 | OpenApiDocument32>;
+export async function generateOpenApiSpec(
   options: GeneratorOptions = {},
-): Promise<ReturnType<OpenApiGeneratorV31["generateDocument"]>> {
+): Promise<OpenApiDocument31 | OpenApiDocument32> {
   const {
     routesDir = "routes/api",
     info = {},
     servers = [],
     strict = false,
     convention = "fresh",
+    openapi = "3.1.0",
   } = options;
 
   const registry = new OpenAPIRegistry();
@@ -205,12 +225,15 @@ export async function generateOpenApiSpec(
       op.def,
       extractPathParams(op.path),
       unique ? op.operationId : undefined,
+      openapi,
     );
   }
 
-  const generator = new OpenApiGeneratorV31(registry.definitions);
+  const generator = openapi === "3.2.0"
+    ? new OpenApiGeneratorV32(registry.definitions)
+    : new OpenApiGeneratorV31(registry.definitions);
   return generator.generateDocument({
-    openapi: "3.1.0",
+    openapi,
     info: {
       title: info.title ?? "API",
       version: info.version ?? "1.0.0",
@@ -269,6 +292,7 @@ function registerEndpoint(
   def: MethodDefWithPagination,
   pathParams: string[],
   operationId: string | undefined,
+  openapi: "3.1.0" | "3.2.0",
 ): void {
   const request: Record<string, unknown> = {};
 
@@ -308,7 +332,12 @@ function registerEndpoint(
     string,
     {
       description: string;
-      content?: Record<string, { schema: z.ZodType }> | undefined;
+      content?:
+        | Record<
+          string,
+          { schema: z.ZodType | JsonSchema } | { itemSchema: JsonSchema }
+        >
+        | undefined;
       headers?: z.ZodObject | undefined;
     }
   > = {};
@@ -319,7 +348,19 @@ function registerEndpoint(
     return object instanceof z.ZodObject ? { headers: object } : {};
   };
 
-  if (def.response) {
+  const events = (def as { readonly events?: SseEventDef }).events;
+  if (events) {
+    // An event stream: 200, and the events it carries.
+    const event = eventSchema(events, `${method} ${path}`);
+    responses["200"] = {
+      description: "A stream of events",
+      content: {
+        "text/event-stream": openapi === "3.2.0"
+          ? { itemSchema: event }
+          : { schema: { type: "array", items: event } },
+      },
+    };
+  } else if (def.response) {
     let responseSchema = def.response;
     if (def.responseName) {
       responseSchema = registry.register(def.responseName, def.response);
@@ -414,4 +455,77 @@ function registerEndpoint(
   }
 
   registry.registerPath(pathDef);
+}
+
+/** An OpenAPI 3.1 document. */
+export type OpenApiDocument31 = ReturnType<
+  OpenApiGeneratorV31["generateDocument"]
+>;
+/** An OpenAPI 3.2 document. */
+export type OpenApiDocument32 = ReturnType<
+  OpenApiGeneratorV32["generateDocument"]
+>;
+
+/** A JSON Schema, as zod-to-openapi copies one into the spec. */
+type JsonSchema = Record<string, unknown>;
+
+/**
+ * The schema of one event of a stream with these events, as OpenAPI 3.2
+ * describes an event of `text/event-stream` (4.14.4): an object with the
+ * fields of the event. `event` is the event's name, and `data` is a string
+ * that holds JSON, which `contentMediaType` and `contentSchema` describe,
+ * since the handlers write the data as JSON. `id` and `retry` may be
+ * there. Several events are one of their schemas.
+ */
+function eventSchema(events: SseEventDef, operation: string): JsonSchema {
+  const variants = Object.entries(events).map(([name, schema]) => ({
+    type: "object",
+    required: ["event", "data"],
+    properties: {
+      event: { const: name },
+      data: {
+        type: "string",
+        contentMediaType: "application/json",
+        contentSchema: dataSchema(schema, `${operation} ${name}`),
+      },
+      id: { type: "string" },
+      retry: { type: "integer", minimum: 0 },
+    },
+  }));
+  return variants.length === 1 ? variants[0]! : { oneOf: variants };
+}
+
+/**
+ * The JSON Schema of the data of an event, as it is sent. A schema that
+ * refers to a part of itself (`#` for a schema that refers to itself,
+ * `#/$defs/...` for its definitions) gets an `$id` named after the
+ * operation and the event: the reference then resolves in it, not in the
+ * spec around it (JSON Schema 2020-12, 8.2.1).
+ */
+function dataSchema(schema: z.ZodType, event: string): JsonSchema {
+  const { $schema: _, ...json } = z.toJSONSchema(schema, {
+    io: "output",
+    target: "draft-2020-12",
+    // What JSON Schema cannot state becomes `{}` instead of an error.
+    unrepresentable: "any",
+  }) as JsonSchema;
+  return refersToItself(json)
+    ? {
+      $id: `urn:typed-endpoints:event-data:${
+        event.split(" ").map(encodeURIComponent).join(":")
+      }`,
+      ...json,
+    }
+    : json;
+}
+
+/** Whether a JSON Schema has a `$ref` within itself (one that starts with `#`). */
+function refersToItself(json: unknown): boolean {
+  if (Array.isArray(json)) return json.some(refersToItself);
+  if (typeof json !== "object" || json === null) return false;
+  return Object.entries(json).some(([key, value]) =>
+    key === "$ref"
+      ? typeof value === "string" && value.startsWith("#")
+      : refersToItself(value)
+  );
 }
