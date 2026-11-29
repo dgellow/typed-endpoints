@@ -46,7 +46,7 @@ import {
   type StepExecutor,
 } from "./client.ts";
 import { StepNotAvailableError, StepRefusedError } from "./errors.ts";
-import { type FieldMapping, getNestedValue } from "./mapping.ts";
+import { type FieldMapping, mappedValue } from "./mapping.ts";
 import type { AnyStep, Protocol } from "./types.ts";
 
 // =============================================================================
@@ -321,10 +321,7 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
     >;
     const mappings = step.requestMapping as Record<string, FieldMapping>;
     for (const [field, mapping] of Object.entries(mappings)) {
-      request[field] = getNestedValue(
-        walk.responses[mapping.step],
-        mapping.path,
-      );
+      request[field] = mappedValue(mapping, walk.responses);
     }
     return request;
   };

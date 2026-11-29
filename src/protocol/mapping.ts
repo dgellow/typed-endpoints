@@ -24,6 +24,33 @@ import { z } from "zod";
 // =============================================================================
 
 /**
+ * What a forwarded value goes through before it is the field's value, as
+ * data: tooling reads its name and its arguments, and sessions, plans and
+ * the fuzzer apply it (`mappedValue()`).
+ *
+ * - `prefix`: the text, then the value (`"Bearer " + token`). The value is
+ *   text or a number.
+ */
+export type MappingTransform<TText extends string = string> = {
+  readonly name: "prefix";
+  readonly text: TText;
+};
+
+/**
+ * A transform that puts `text` before the forwarded value.
+ *
+ * @example
+ * ```typescript
+ * fromStep("login", "token", prefix("Bearer ")) // "Bearer <token>"
+ * ```
+ */
+export function prefix<const TText extends string>(
+  text: TText,
+): MappingTransform<TText> {
+  return { name: "prefix", text };
+}
+
+/**
  * A declarative marker indicating a field's value comes from a previous step's response.
  *
  * Plain data object — no Zod, no runtime behavior. Exists for static inspection.
@@ -31,6 +58,7 @@ import { z } from "zod";
 export interface FieldMapping<
   TStep extends string = string,
   TPath extends string = string,
+  TVia extends MappingTransform | undefined = MappingTransform | undefined,
 > {
   /** Discriminant of a field mapping. */
   readonly __kind: "field_mapping";
@@ -38,6 +66,8 @@ export interface FieldMapping<
   readonly step: TStep;
   /** Dot-notation path of the value in that response. */
   readonly path: TPath;
+  /** What the value goes through before it is the field's; none: as it is. */
+  readonly via?: TVia | undefined;
 }
 
 /**
@@ -47,16 +77,23 @@ export interface FieldMapping<
  * ```typescript
  * fromStep("authorize", "code")       // top-level field
  * fromStep("exchange", "data.token")  // nested field via dot-notation
+ * fromStep("login", "token", prefix("Bearer ")) // through a transform
  * ```
  */
-export function fromStep<TStep extends string, TPath extends string>(
+export function fromStep<
+  TStep extends string,
+  TPath extends string,
+  const TVia extends MappingTransform | undefined = undefined,
+>(
   step: TStep,
   path: TPath,
-): FieldMapping<TStep, TPath> {
+  via?: TVia,
+): FieldMapping<TStep, TPath, TVia> {
   return {
     __kind: "field_mapping",
     step,
     path,
+    ...(via !== undefined && { via }),
   };
 }
 
@@ -94,6 +131,34 @@ export function getNestedValue(obj: unknown, path: string): unknown {
     },
     obj,
   );
+}
+
+/**
+ * The value a mapping gives its field, from the responses of the steps
+ * that ran: the value at its path, through its transform. `undefined` when
+ * the source step has not run or its response has nothing at the path.
+ *
+ * Throws a `TypeError` when the transform does not take the value (a
+ * `prefix` of an object): the protocol's types and `validateProtocol()`
+ * refuse such a mapping before a session runs it.
+ */
+export function mappedValue(
+  mapping: FieldMapping,
+  responses: Readonly<Record<string, unknown>>,
+): unknown {
+  const value = getNestedValue(responses[mapping.step], mapping.path);
+  if (value === undefined || mapping.via === undefined) return value;
+  switch (mapping.via.name) {
+    case "prefix":
+      if (typeof value !== "string" && typeof value !== "number") {
+        throw new TypeError(
+          `"${mapping.step}.${mapping.path}" is ${
+            value === null ? "null" : typeof value
+          }, and prefix() takes text or a number`,
+        );
+      }
+      return mapping.via.text + String(value);
+  }
 }
 
 /** Structural equality for values that can travel in a request or response. */

@@ -85,7 +85,8 @@ function collectBrandedOutputs(
 
     const mapping = step.requestMapping as Record<string, unknown>;
     for (const value of Object.values(mapping)) {
-      if (isFieldMapping(value)) {
+      // A value through a transform is not the response's: it has no brand.
+      if (isFieldMapping(value) && value.via === undefined) {
         if (!result.has(value.step)) {
           result.set(value.step, new Set());
         }
@@ -192,7 +193,7 @@ function generateMappedRequestType(
     }`;
 
     const mapping = requestMapping[key];
-    if (isFieldMapping(mapping)) {
+    if (isFieldMapping(mapping) && mapping.via === undefined) {
       const isOptionalWrapper = zodType(fieldSchema) === "optional";
       const innerSchema = isOptionalWrapper
         ? zodDef(fieldSchema).innerType

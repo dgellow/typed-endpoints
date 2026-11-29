@@ -2292,6 +2292,7 @@ The DSL maps category theory concepts from André's research to TypeScript:
 | `dependentStep()` | Sequential Product (>>) | Request schema derived from previous response |
 | `mappedStep()`    | Sequential Product (>>) | Declarative field mappings (static analysis)  |
 | `fromStep()`      | Field reference         | Maps a field to a previous step's response    |
+| `prefix()`        | Transform               | Text before a forwarded value (`"Bearer "`)   |
 | `sequence()`      | Sequential composition  | Chain of steps executed in order              |
 | `repeat()`        | Kleene Star (*)         | Zero-or-more repetitions                      |
 | `repeat1()`       | Kleene Plus (+)         | One-or-more repetitions                       |
@@ -3319,9 +3320,28 @@ and a wrong value is refused with `InvalidRequestError` before the executor
 runs. A mapped step whose every required field is forwarded takes `{}`
 (`src/protocol/forwarded_test.ts`).
 
+A value can go through a transform on its way, given as data as well:
+`fromStep("login", "token", prefix("Bearer "))` forwards `"Bearer "` followed by
+the token. The types check that the source is text or a number and that the
+field takes the prefixed text (a field typed `` `Basic ${string}` `` is a
+compile error); `validateProtocol()` checks the same for a protocol built
+without them; `x-protocols` names the transform (`via`); the type generator
+gives such a field no brand, as it is not the response's value. `prefix()` is
+the one transform there is.
+
+What a mapping cannot say is a constraint that runs backwards through a
+function. PKCE (RFC 7636) sends `code_challenge = BASE64URL(SHA256(verifier))`
+to `authorize` and the verifier itself to `exchange`: the verifier is in no
+response, and the challenge cannot be turned back into it, so there is nothing
+for a session to forward. It is a check on the request (the hash of this field
+equals a field of an earlier request), and no step kind states it yet: a session
+keeps the responses of its steps, not their requests, and a dependent step sees
+the response it follows.
+
 **When to use each:**
 
-- `mappedStep()` — literal field forwarding (the common case)
+- `mappedStep()` — literal field forwarding (the common case), through a
+  transform such as `prefix()`
 - `dependentStep()` — conditional schemas
   (`if (prev.type !== "success") return z.never()`), derived constraints
   (`.max(prev.totalParts)`), or any logic beyond simple forwarding

@@ -16,7 +16,7 @@ import {
   revoking,
   step,
 } from "./dsl.ts";
-import { fromStep } from "./mapping.ts";
+import { fromStep, prefix } from "./mapping.ts";
 import { oauth2AuthCodeProtocol } from "./oauth.ts";
 import { fromEndpoint, fromEndpointMapped } from "./compose.ts";
 import { createApiHandlers, endpoint } from "../integrations/fetch.ts";
@@ -369,6 +369,36 @@ Deno.test("a mapping says where its field is sent, when the step knows it", () =
     {
       account: { step: "login", path: "account", in: ["path"] },
       "x-session": { step: "login", path: "token", in: ["header"] },
+    },
+  );
+});
+
+Deno.test("a mapping through a transform names it", () => {
+  const login = step({
+    name: "login",
+    request: z.object({}),
+    response: z.object({ token: z.string() }),
+  });
+  const profile = mappedStep({
+    name: "profile",
+    dependsOn: "login",
+    requestMapping: {
+      authorization: fromStep("login", "token", prefix("Bearer ")),
+    },
+    requestSchema: z.object({ authorization: z.string() }),
+    response: z.object({}),
+  });
+  const exported = protocolToOpenApi(
+    protocol({ name: "Bearer", initial: "login", steps: { login, profile } }),
+  );
+  assertEquals(
+    exported.steps.find((entry) => entry.name === "profile")?.mappings,
+    {
+      authorization: {
+        step: "login",
+        path: "token",
+        via: { name: "prefix", text: "Bearer " },
+      },
     },
   );
 });
