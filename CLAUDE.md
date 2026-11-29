@@ -122,7 +122,7 @@ src/
 │   ├── extract.ts  # Route import + schema rendering (in-process and subprocess)
 │   └── generate.ts # types / client / routes output formats
 ├── contract/       # generateContract(): the routes as data, JSON Schema per part
-│   └── types.ts    # TypeGraph: schemas as named, shared types with cycles marked
+│   └── types.ts    # TypeGraph: schemas as named, shared types; the cycles as strongly connected components
 ├── python/         # Pydantic models (models.ts), a FastAPI module (fastapi.ts), the contract as dicts (schema.ts), the runtime that checks requests against it (fastapi_runtime.ts), an httpx client (client.ts), numbers as JavaScript writes them (javascript_number.ts), layout as ruff formats (format.ts)
 ├── rust/           # serde types (models.ts), the contract as statics (contract.ts), the runtime that checks against it (runtime.ts), the axum module (axum.ts), a reqwest client (client.ts, client_runtime.ts)
 ├── cli.ts          # CLI entry point
@@ -310,10 +310,12 @@ The Rust generator reads the contract through `TypeGraph`
 (`src/contract/types.ts`), which decides what a nominal language needs decided:
 a name for every object, union and set of literals; the same object recognised
 as one type whatever document it is in (`canonical()`); with `mergeSides`, the
-request side and the response side of a schema as one type; a reference that
-closes a cycle marked (`cyclic`); a non-object type that refers to itself made a
-definition (`named`); the member that decides a union's alternative
-(`discriminatorOf()`, which the types and the checker both use).
+request side and the response side of a schema as one type; the definitions that
+hold each other by value, as strongly connected components (`components()`), on
+which the Rust types box every reference within a cycle, whatever the order of
+the operations; a non-object type that refers to itself made a definition
+(`named`); the member that decides a union's alternative (`discriminatorOf()`,
+which the types and the checker both use).
 
 The module it writes has the API first and two private modules after it:
 `contract` (the schemas as `static` Rust data, also when one refers to itself,

@@ -77,11 +77,11 @@ export type TypeNode =
     readonly own?: boolean | undefined;
   }
   /**
-   * A definition, by name. `cyclic` when the definition is the one being
-   * defined, or encloses it: a language with value types needs
-   * indirection there.
+   * A definition, by name. Whether a language with value types needs
+   * indirection there is a property of the whole graph, not of the
+   * reference: `components()`.
    */
-  | { readonly kind: "ref"; readonly name: string; readonly cyclic: boolean };
+  | { readonly kind: "ref"; readonly name: string };
 
 /** A field of an object. */
 export interface FieldNode {
@@ -317,6 +317,115 @@ export class TypeGraph {
   }
 
   /**
+   * The strongly connected components of the definitions, over the
+   * references a definition holds by value: not the ones inside an array
+   * or a map, which a language with value types holds through a pointer
+   * already. Two definitions in one component, or one that holds itself,
+   * contain each other: a language with value types needs indirection on
+   * a reference from one to the other. It depends on the definitions
+   * alone, not on the order they were met in.
+   *
+   * @returns The component of each definition that is in a cycle, by
+   *   name; a definition in no cycle is not in it.
+   */
+  components(): ReadonlyMap<string, number> {
+    // Edges by index: what each definition holds by value.
+    const index = new Map<string, number>();
+    for (let i = 0; i < this.list.length; i++) {
+      index.set(this.list[i].name, i);
+    }
+    const edges: number[][] = this.list.map(() => []);
+    const held = (from: number, node: TypeNode): void => {
+      switch (node.kind) {
+        case "ref": {
+          const to = index.get(node.name);
+          if (to !== undefined) edges[from].push(to);
+          return;
+        }
+        case "union":
+          for (const variant of node.variants) held(from, variant);
+          return;
+        case "tuple":
+          for (const item of node.items) held(from, item);
+          return;
+        default:
+          // An array or a map holds its items through a pointer.
+          return;
+      }
+    };
+    for (let i = 0; i < this.list.length; i++) {
+      const definition = this.list[i];
+      if (definition.kind === "object") {
+        for (const field of definition.fields) held(i, field.type);
+      } else if (definition.kind === "named") {
+        held(i, definition.type);
+      } else {
+        const to = index.get(definition.target);
+        if (to !== undefined) edges[i].push(to);
+      }
+    }
+
+    // Tarjan's algorithm, with an explicit stack.
+    const count = this.list.length;
+    const order = new Int32Array(count).fill(-1);
+    const low = new Int32Array(count);
+    const onStack = new Uint8Array(count);
+    const stack: number[] = [];
+    const component = new Int32Array(count).fill(-1);
+    let visited = 0;
+    let components = 0;
+    const frames: { node: number; edge: number }[] = [];
+    for (let root = 0; root < count; root++) {
+      if (order[root] !== -1) continue;
+      frames.push({ node: root, edge: 0 });
+      order[root] = low[root] = visited++;
+      stack.push(root);
+      onStack[root] = 1;
+      while (frames.length > 0) {
+        const frame = frames[frames.length - 1];
+        const out = edges[frame.node];
+        if (frame.edge < out.length) {
+          const next = out[frame.edge++];
+          if (order[next] === -1) {
+            order[next] = low[next] = visited++;
+            stack.push(next);
+            onStack[next] = 1;
+            frames.push({ node: next, edge: 0 });
+          } else if (onStack[next]) {
+            low[frame.node] = Math.min(low[frame.node], order[next]);
+          }
+          continue;
+        }
+        frames.pop();
+        if (frames.length > 0) {
+          const parent = frames[frames.length - 1].node;
+          low[parent] = Math.min(low[parent], low[frame.node]);
+        }
+        if (low[frame.node] === order[frame.node]) {
+          let member: number;
+          do {
+            member = stack.pop()!;
+            onStack[member] = 0;
+            component[member] = components;
+          } while (member !== frame.node);
+          components++;
+        }
+      }
+    }
+
+    // In a cycle: a component of more than one, or one that holds itself.
+    const size = new Int32Array(components);
+    for (let i = 0; i < count; i++) size[component[i]]++;
+    const cyclic = new Map<string, number>();
+    for (let i = 0; i < count; i++) {
+      if (size[component[i]] > 1 || edges[i].includes(i)) {
+        cyclic.set(this.list[i].name, component[i]);
+      }
+    }
+    return cyclic;
+  }
+
+  /**
    * Whether `null` is a value of the type, also when the type is a name
    * for one that says so.
    */
@@ -389,7 +498,7 @@ export class TypeGraph {
     if (typeof schema.$ref === "string") {
       if (schema.$ref === "#") {
         return isObject(document.root)
-          ? { kind: "ref", name: document.rootName, cyclic: true }
+          ? { kind: "ref", name: document.rootName }
           : this.expand(document.root, document.rootName, document, text);
       }
       const key = schema.$ref.replace(/^#\/\$defs\//, "");
@@ -530,7 +639,6 @@ export class TypeGraph {
       return {
         kind: "ref",
         name: existing,
-        cyclic: this.building.has(existing),
       };
     }
     // The same object under another name is that object again.
@@ -539,7 +647,7 @@ export class TypeGraph {
       const alias = this.unique(hint);
       known.set(key, alias);
       this.add({ kind: "alias", name: alias, target: same });
-      return { kind: "ref", name: alias, cyclic: false };
+      return { kind: "ref", name: alias };
     }
     const name = this.unique(hint);
     known.set(key, name);
@@ -557,7 +665,7 @@ export class TypeGraph {
       const content = this.content(schema, document, text);
       const known = this.shared.get(name);
       if (known === content) {
-        return { kind: "ref", name, cyclic: this.building.has(name) };
+        return { kind: "ref", name };
       }
       if (known !== undefined) {
         throw new Error(
@@ -604,13 +712,13 @@ export class TypeGraph {
   ): TypeNode {
     const content = this.content(schema, document, text);
     const known = this.recursive.get(content);
-    if (known !== undefined) return { kind: "ref", name: known, cyclic: false };
+    if (known !== undefined) return { kind: "ref", name: known };
 
     const open = this.open.get(schema);
     if (open) {
       // Reached again from inside itself.
       open.name ??= this.claim(open.hint, open.own);
-      return { kind: "ref", name: open.name, cyclic: true };
+      return { kind: "ref", name: open.name };
     }
 
     const entry: Open = { hint, own };
@@ -625,7 +733,7 @@ export class TypeGraph {
       name: entry.name,
       type: type.kind === "union" ? { ...type, name: entry.name } : type,
     });
-    return { kind: "ref", name: entry.name, cyclic: false };
+    return { kind: "ref", name: entry.name };
   }
 
   private objectOf(
@@ -663,7 +771,7 @@ export class TypeGraph {
       if (same !== undefined) {
         const alias = this.unique(name);
         this.add({ kind: "alias", name: alias, target: same });
-        return { kind: "ref", name: alias, cyclic: false };
+        return { kind: "ref", name: alias };
       }
     }
 
@@ -703,7 +811,7 @@ export class TypeGraph {
       text,
       fields,
     });
-    return { kind: "ref", name: typeName, cyclic: false };
+    return { kind: "ref", name: typeName };
   }
 }
 

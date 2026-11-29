@@ -535,6 +535,7 @@ export class RustModels {
   /** Enums for literals and unions, defined when a type first needs one. */
   private readonly enums: EnumInfo[] = [];
   private readonly enumsByKey = new Map<string, EnumInfo>();
+  private cycleCache: ReadonlyMap<string, number> | undefined;
   /** The functions the module defines for defaults. */
   private readonly functions = new Set<string>();
   private readonly enumsByName = new Map<string, EnumInfo>();
@@ -625,8 +626,14 @@ export class RustModels {
   /**
    * @param indirect Whether the type sits inside a `Vec` or a map, where
    * a reference to an enclosing type needs no `Box`.
+   * @param owner The struct the type is a member of, directly or through
+   * an `Option`, a tuple or an enum written in place.
    */
-  private typeOf(node: TypeNode, indirect = false): string {
+  private typeOf(
+    node: TypeNode,
+    indirect = false,
+    owner?: string | undefined,
+  ): string {
     switch (node.kind) {
       case "any":
         this.usesValue = true;
@@ -649,24 +656,47 @@ export class RustModels {
       case "array":
         return `Vec<${this.typeOf(node.items, true)}>`;
       case "tuple":
-        return `(${node.items.map((item) => this.typeOf(item)).join(", ")}${
-          node.items.length === 1 ? "," : ""
-        })`;
+        return `(${
+          node.items.map((item) => this.typeOf(item, false, owner)).join(", ")
+        }${node.items.length === 1 ? "," : ""})`;
       case "map":
         this.usesMap = true;
         return `BTreeMap<String, ${this.typeOf(node.values, true)}>`;
       case "union": {
         const { type, nullable } = withoutNull(node);
-        if (nullable) return `Option<${this.typeOf(type, indirect)}>`;
-        return this.union(node);
+        if (nullable) return `Option<${this.typeOf(type, indirect, owner)}>`;
+        return this.union(node, owner);
       }
       case "ref":
         if (this.isJson(node.name)) {
           this.usesValue = true;
           return "Value";
         }
-        return node.cyclic && !indirect ? `Box<${node.name}>` : node.name;
+        return !indirect && this.holds(owner, node.name)
+          ? `Box<${node.name}>`
+          : node.name;
     }
+  }
+
+  /**
+   * Whether a member of `owner` that refers to `target` by value needs a
+   * `Box`: the two are in one cycle of what definitions hold by value
+   * (`TypeGraph.components()`), so each would contain the other. Every
+   * reference in the cycle is boxed, whichever definition was met first.
+   */
+  private holds(owner: string | undefined, target: string): boolean {
+    if (owner === undefined) return false;
+    const cycles = this.cycles();
+    const component = cycles.get(owner);
+    return component !== undefined && cycles.get(target) === component;
+  }
+
+  /**
+   * The cycles of the graph, once it is complete: asked for when the
+   * definitions are written, after every operation was read.
+   */
+  private cycles(): ReadonlyMap<string, number> {
+    return this.cycleCache ??= this.graph.components();
   }
 
   /** Whether a definition is JSON itself: `serde_json::Value` is that. */
@@ -792,10 +822,12 @@ export class RustModels {
   }
 
   /** One of several types: an enum with a variant for each. */
-  private union(node: UnionNode): string {
-    // A variant that is an enclosing type is held in a `Box`: the enum
-    // is part of that type.
-    const types = node.variants.map((variant) => this.typeOf(variant));
+  private union(node: UnionNode, owner?: string | undefined): string {
+    // A variant that holds the struct the enum is a member of is held in
+    // a `Box`: the enum is part of that struct.
+    const types = node.variants.map((variant) =>
+      this.typeOf(variant, false, owner)
+    );
     const key = `union:${node.discriminator ?? ""}:${types.join("|")}`;
     const existing = this.enumsByKey.get(key);
     if (existing) return this.also(node.name, existing);
@@ -883,7 +915,7 @@ export class RustModels {
     const references = this.references;
     if (!tag || !references) return undefined;
     const structs = node.variants.map((variant) =>
-      variant.kind === "ref" && !variant.cyclic
+      variant.kind === "ref" && !this.cycles().has(variant.name)
         ? this.graph.definition(variant.name)
         : undefined
     );
@@ -971,7 +1003,7 @@ export class RustModels {
     };
     for (const definition of this.graph.definitions) {
       if (definition.kind === "alias") {
-        walk({ kind: "ref", name: definition.target, cyclic: false });
+        walk({ kind: "ref", name: definition.target });
       } else if (definition.kind === "named") {
         walk(definition.type);
       } else {
@@ -1014,7 +1046,7 @@ export class RustModels {
           ? false
           : definition.kind === "alias"
           ? this.isComparable(
-            { kind: "ref", name: definition.target, cyclic: false },
+            { kind: "ref", name: definition.target },
             inner,
           )
           : definition.kind === "named"
@@ -1031,7 +1063,7 @@ export class RustModels {
   }
 
   private derives(name: string, more: readonly string[] = []): string {
-    const self: TypeNode = { kind: "ref", name, cyclic: false };
+    const self: TypeNode = { kind: "ref", name };
     return `#[derive(${
       [
         "Debug",
@@ -1199,7 +1231,7 @@ export class RustModels {
   ): { name: string; initial: string; own: boolean; lines: string[] } {
     const name = identifier(snake);
     const { type: inner, nullable } = withoutNull(field.type);
-    const base = this.typeOf(inner);
+    const base = this.typeOf(inner, false, owner.name);
     const attributes: string[] = [];
     if (rename) attributes.push(`rename = ${rustString(field.name)}`);
     // What the type does not say, for whoever reads it.

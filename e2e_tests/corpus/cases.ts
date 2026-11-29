@@ -186,6 +186,33 @@ export const CASES: readonly Case[] = [
     contract: api(...MUTUAL_RECURSION),
   },
   {
+    name: "recursion_through_a_list",
+    why:
+      "a schema that holds itself only in a list, extended, and listed: a newtype around a list, which needs no box",
+    contract: (() => {
+      // deno-lint-ignore no-explicit-any
+      const Body: z.ZodType<any> = z.object({
+        name: z.string(),
+        get children() {
+          return z.array(Body).optional();
+        },
+      });
+      const Entity = (Body as unknown as z.ZodObject).extend({
+        id: z.string(),
+      });
+      return api(
+        operation("nodesCreate", "/nodes", {
+          body: input(Body),
+          response: output(Entity),
+        }),
+        operation("nodesList", "/nodes", {
+          method: "GET",
+          response: output(z.object({ items: z.array(Entity) })),
+        }),
+      );
+    })(),
+  },
+  {
     name: "strings_with_two_patterns",
     why:
       "a string with more than one pattern is an `allOf` in JSON Schema, not a `pattern`",
