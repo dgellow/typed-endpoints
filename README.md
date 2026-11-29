@@ -1723,10 +1723,14 @@ Options:
 - `outputPath` - Output file path (default: "static/openapi.json")
 - `info` - OpenAPI info object (title, version, description)
 - `servers` - OpenAPI servers array
-- `strict` - Throw when a route file cannot be imported or two operations share
-  an `operationId` (default: false, which logs and continues)
-- `failOnError` - Fail the build when generation fails; implies `strict`
-  (default: false, which logs the error and lets the build finish)
+- `failOnError` - Fail the build when the spec cannot be generated: a route file
+  that cannot be imported, two operations that share an `operationId`, an output
+  that cannot be written. The error names the file (default: true). `false` logs
+  the error and lets the build finish without the spec, or with the one of an
+  earlier build
+- `strict` - Whether a route file that cannot be imported, or two operations
+  that share an `operationId`, is an error (default: `failOnError`). With
+  `failOnError: false, strict: false` such a route is logged and left out
 
 Every operation gets an `operationId`: the endpoint's own, or one derived from
 method and path (`GET /api/users/[id]` → `usersRetrieve`). `--format routes`
@@ -1741,7 +1745,8 @@ Options:
 - `protocolModule` - Path to the protocol module file (required)
 - `outputPath` - Output file path (default: "src/protocol-types.ts")
 - `config` - Path to deno.json (for import map resolution)
-- `failOnError` - Fail the build when generation fails (default: false)
+- `failOnError` - Fail the build when the types cannot be generated, naming the
+  module (default: true). `false` logs the error and lets the build finish
 
 ### `generateTypes(options)`
 
