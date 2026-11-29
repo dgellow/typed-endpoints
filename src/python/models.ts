@@ -93,6 +93,13 @@ const RESERVED: ReadonlySet<string> = new Set([
   "from_orm",
 ]);
 
+/**
+ * Keywords only where a statement starts with them: names elsewhere. A
+ * method is still not given one, which a later annotation in its class
+ * would read (`type[...]`).
+ */
+const SOFT_KEYWORDS: ReadonlySet<string> = new Set(["case", "match", "type"]);
+
 /** The largest integer Zod's `int()` accepts: `Number.MAX_SAFE_INTEGER`. */
 const SAFE_INTEGER = 9007199254740991;
 
@@ -191,8 +198,10 @@ function attributeName(wireName: string): string {
     .replace(/^_+|_+$/g, "")
     .toLowerCase();
   const named = snake === "" || /^[0-9]/.test(snake) ? `field_${snake}` : snake;
-  // `model_` is where Pydantic keeps its own names.
-  return RESERVED.has(named) || named.startsWith("model_")
+  // `model_` is where Pydantic keeps its own names. A soft keyword is a
+  // name in a class body, where nothing else is called by it.
+  return (RESERVED.has(named) && !SOFT_KEYWORDS.has(named)) ||
+      named.startsWith("model_")
     ? `${named}_`
     : named;
 }
@@ -252,6 +261,20 @@ def _is_none(value: object) -> bool:
     not set.
     """
     return value is None
+`.trim();
+
+/**
+ * Written with the base class: the description of a model has no title
+ * for a member. Pydantic would make one from the member's name, which
+ * spells a wire name wrong (`createdAt` is "Createdat", `2fa` is "2Fa"),
+ * and the contract has none.
+ */
+const UNTITLED = `
+def _untitled(schema: dict[str, Any]) -> None:
+    """Describe the members of a model without the titles Pydantic gives them."""
+    members: dict[str, dict[str, Any]] = schema.get("properties", {})
+    for member in members.values():
+        member.pop("title", None)
 `.trim();
 
 /** A member of a model class. */
@@ -413,6 +436,7 @@ export class PythonModels {
     }
     if (this.patterns.size > 0) lines.push("", "");
     if (this.usesIsNone) lines.push(IS_NONE, "", "");
+    if (this.bases.has("model")) lines.push(UNTITLED, "", "");
 
     for (const key of ["model", "json"] as const) {
       if (!this.bases.has(key)) continue;
@@ -422,6 +446,7 @@ export class PythonModels {
           ...(generated ? ["alias_generator=to_camel"] : []),
           // JSON has no number that is not finite.
           "allow_inf_nan=False",
+          "json_schema_extra=_untitled",
           "populate_by_name=True",
           'regex_engine="python-re"',
           "use_attribute_docstrings=True",
@@ -774,10 +799,16 @@ export class PythonModels {
     strict: boolean,
   ): string {
     const tag = discriminator(alternatives, document);
+    // The classes are named by the member that tells the objects apart,
+    // also in a union that has other members.
+    const objects = alternatives.filter((member) =>
+      resolve(member, document).type === "object"
+    );
+    const naming = tag ?? discriminator(objects, document);
     const members = alternatives.map((member, i) => {
-      const value = tag && (resolve(member, document).properties as
+      const value = naming && (resolve(member, document).properties as
         | Record<string, Schema>
-        | undefined)?.[tag]?.const;
+        | undefined)?.[naming]?.const;
       const suffix = typeof value === "string" ? pascalCase(value) : `${i + 1}`;
       const origin = this.origins.get(name);
       const of = origin
@@ -963,14 +994,22 @@ export class PythonModels {
     const required = new Set((schema.required as string[] | undefined) ?? []);
 
     const fields: FieldInfo[] = [];
-    const taken = new Set<string>();
+    // Two names that are one name in snake case: the one that is that
+    // name on the wire keeps it, and the others are numbered.
+    const entries = Object.entries(properties ?? {});
+    const taken = new Set(
+      entries.map(([wire]) => wire).filter((wire) =>
+        attributeName(wire) === wire
+      ),
+    );
     let incomplete = false;
-    for (const [wire, member] of Object.entries(properties ?? {})) {
-      // Two names that are one name in snake case: the second is numbered.
+    for (const [wire, member] of entries) {
       const base = attributeName(wire);
       let attribute = base;
-      for (let i = 2; taken.has(attribute); i++) attribute = `${base}_${i}`;
-      taken.add(attribute);
+      if (base !== wire) {
+        for (let i = 2; taken.has(attribute); i++) attribute = `${base}_${i}`;
+        taken.add(attribute);
+      }
 
       const child = `${className}${pascalCase(wire)}`;
       this.originate(child, `The member \`${wire}\` of \`${className}\``);

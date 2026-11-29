@@ -11,6 +11,7 @@ import { assertEquals } from "@std/assert";
 import {
   assignment,
   docstring,
+  dunderAll,
   fit,
   fromImport,
   imports,
@@ -398,4 +399,35 @@ Deno.test("python format: imports are what the source names, in the formatter's 
       "from pydantic import Field",
     ],
   );
+});
+
+Deno.test("dunderAll(): the public names defined at the top level, in ruff's order", () => {
+  const source = [
+    'logger = logging.getLogger("x")',
+    "SafeInt = Annotated[int, Field(ge=0)]",
+    "MAX_PAGE: Final = 100",
+    "_PRIVATE = 1",
+    "class Expr10(_Model):",
+    "    inner = 1",
+    "class Expr2(_Model):",
+    "class _Route(APIRoute):",
+    "type NotesResult = Note | Fail[Literal[404], NotFound]",
+    "NotesDraftBody = NotesCreateBody",
+    "def create_router(handlers: Handlers) -> APIRouter:",
+    "async def _send() -> None:",
+    "Expr2.model_rebuild()",
+    "    nested = 2",
+  ].join("\n");
+  assertEquals(dunderAll(source, ["logger"]), [
+    "__all__ = [",
+    '    "MAX_PAGE",',
+    '    "Expr2",',
+    '    "Expr10",',
+    '    "NotesDraftBody",',
+    '    "NotesResult",',
+    '    "SafeInt",',
+    '    "create_router",',
+    "]",
+  ]);
+  assertEquals(dunderAll("_x = 1\nclass _Y:\n    pass"), []);
 });
