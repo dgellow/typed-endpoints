@@ -41,7 +41,7 @@ import {
   getStepNames,
   validateProtocol,
 } from "./dsl.ts";
-import { isFieldMapping } from "./mapping.ts";
+import { isFieldMapping, type MappingTransform } from "./mapping.ts";
 import type {
   AnyComposition,
   AnyStep,
@@ -65,6 +65,11 @@ export interface XProtocolMapping {
    * body of its operation names it.
    */
   readonly in?: readonly RequestLocation[] | undefined;
+  /**
+   * What the value goes through before it is the field's, as
+   * `fromStep()` was given it: `{ name: "prefix", text: "Bearer " }`.
+   */
+  readonly via?: MappingTransform | undefined;
 }
 
 /**
@@ -216,6 +221,7 @@ export function protocolToOpenApi<
             step: mapping.step,
             path: mapping.path,
             ...(located && { in: [...located] }),
+            ...(mapping.via && { via: mapping.via }),
           };
         }
       }

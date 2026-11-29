@@ -2,7 +2,7 @@ import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import { assertSnapshot } from "@std/testing/snapshot";
 import { z } from "zod";
 import { mappedStep, protocol, step } from "./dsl.ts";
-import { fromStep } from "./mapping.ts";
+import { fromStep, prefix } from "./mapping.ts";
 import {
   generateProtocolTypes,
   generateProtocolTypesFromModule,
@@ -270,4 +270,28 @@ Deno.test("generateProtocolTypes: recursive schemas become named types, per side
   assertStringIncludes(output, "export type PingResponse = string;");
 
   await assertCompiles(output);
+});
+
+Deno.test("a value mapped through a transform is not the response's, and has no brand", () => {
+  const login = step({
+    name: "login",
+    request: z.object({}),
+    response: z.object({ token: z.string(), user: z.string() }),
+  });
+  const profile = mappedStep({
+    name: "profile",
+    dependsOn: "login",
+    requestMapping: {
+      authorization: fromStep("login", "token", prefix("Bearer ")),
+      user: fromStep("login", "user"),
+    },
+    requestSchema: z.object({ authorization: z.string(), user: z.string() }),
+    response: z.object({}),
+  });
+  const output = generateProtocolTypes(
+    protocol({ name: "Bearer", initial: "login", steps: { login, profile } }),
+  );
+  assertStringIncludes(output, 'user: StepOutput<string, "login", "user">');
+  assertStringIncludes(output, "authorization: string;");
+  assertEquals(output.includes('"login", "token"'), false);
 });

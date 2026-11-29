@@ -802,15 +802,42 @@ export type MappingProblems<TSteps, M, TRequest> = {
         : [PathValue<z.output<R>, P>] extends [never]
           ? `"${S}.${P}" is not in the response of "${S}"`
         : unknown extends PathValue<z.output<R>, P> ? never
-        : F extends keyof TRequest
-          ? [NonNullable<PathValue<z.output<R>, P>>] extends [TRequest[F]]
-            ? never
-          : `"${S}.${P}" is not assignable to the field "${F}"`
+        : F extends keyof TRequest ? ViaProblem<
+            M[F],
+            NonNullable<PathValue<z.output<R>, P>>,
+            TRequest[F],
+            `${S}.${P}`,
+            F
+          >
         : never
       : never
     : `"${F}" is mapped from step "${S}", which is not in the protocol`
     : never;
 }[keyof M & string];
+
+/**
+ * Whether the value at a mapping's path, through the mapping's transform,
+ * is assignable to its field. `prefix()` takes text or a number and gives
+ * text.
+ */
+type ViaProblem<
+  TMapping,
+  TValue,
+  TField,
+  TSource extends string,
+  F extends string,
+> = TMapping extends {
+  readonly via: {
+    readonly name: "prefix";
+    readonly text: infer T extends string;
+  };
+}
+  ? [TValue] extends [string | number]
+    ? [`${T}${TValue}`] extends [TField] ? never
+    : `"${F}" does not take "${T}" followed by "${TSource}"`
+  : `"${TSource}" is not text or a number, which prefix() takes`
+  : [TValue] extends [TField] ? never
+  : `"${TSource}" is not assignable to the field "${F}"`;
 
 /**
  * Mapped steps whose field mappings fit the protocol: each source step
@@ -1189,11 +1216,27 @@ export function validateProtocol<T extends ProtocolLike>(proto: T): {
       const wanted = target === undefined
         ? undefined
         : primitiveKind(target, "input");
-      if (source && isStepKind(source) && wanted !== undefined) {
-        const given = new Set(
+      const given = source && isStepKind(source)
+        ? new Set(
           schemasAtPath(source.response, mapping.path.split("."), "output")
             .map((schema) => primitiveKind(schema, "output")),
-        );
+        )
+        : new Set<string | undefined>();
+      if (mapping.via?.name === "prefix") {
+        // Text or a number in, text out.
+        for (const kind of given) {
+          if (kind !== undefined && kind !== "string" && kind !== "number") {
+            errors.push(
+              `Step "${name}" maps field "${field}" from "${mapping.step}.${mapping.path}" (${kind}) through prefix(), which takes text or a number`,
+            );
+          }
+        }
+        if (wanted !== undefined && wanted !== "string") {
+          errors.push(
+            `Step "${name}" maps field "${field}" (${wanted}) through prefix(), which gives text`,
+          );
+        }
+      } else if (wanted !== undefined) {
         for (const kind of given) {
           if (kind !== undefined && kind !== wanted) {
             errors.push(

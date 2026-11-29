@@ -18,7 +18,7 @@ import {
   validateProtocol,
 } from "./dsl.ts";
 import { lookupPath } from "./introspect.ts";
-import { deriveSchemaWithLiterals, fromStep } from "./mapping.ts";
+import { deriveSchemaWithLiterals, fromStep, prefix } from "./mapping.ts";
 
 const login = step({
   name: "login",
@@ -631,4 +631,155 @@ Deno.test("validateProtocol reports every problem, not the first", () => {
     ),
   );
   assertEquals(errors.length, 4, errors.join("\n"));
+});
+
+Deno.test("a mapping through prefix() takes text or a number and gives the prefixed text", async () => {
+  type Steps = { login: typeof login };
+  type Problems<M, TRequest> = MappingProblems<Steps, M, TRequest>;
+  type Prefixed<S extends string, P extends string, T extends string> = {
+    readonly __kind: "field_mapping";
+    readonly step: S;
+    readonly path: P;
+    readonly via: { readonly name: "prefix"; readonly text: T };
+  };
+  // Text to text, and to a field that says what it starts with.
+  assertType<
+    Equal<
+      Problems<
+        { authorization: Prefixed<"login", "session.token", "Bearer "> },
+        { authorization: string }
+      >,
+      never
+    >
+  >();
+  assertType<
+    Equal<
+      Problems<
+        { authorization: Prefixed<"login", "session.token", "Bearer "> },
+        { authorization: `Bearer ${string}` }
+      >,
+      never
+    >
+  >();
+  // Not text: an object, or a field that is not text.
+  assertType<
+    Equal<
+      Problems<
+        { authorization: Prefixed<"login", "session", "Bearer "> },
+        { authorization: string }
+      >,
+      '"login.session" is not text or a number, which prefix() takes'
+    >
+  >();
+  assertType<
+    Equal<
+      Problems<
+        { count: Prefixed<"login", "session.token", "Bearer "> },
+        { count: number }
+      >,
+      '"count" does not take "Bearer " followed by "login.session.token"'
+    >
+  >();
+  assertType<
+    Equal<
+      Problems<
+        { authorization: Prefixed<"login", "session.token", "Bearer "> },
+        { authorization: `Basic ${string}` }
+      >,
+      '"authorization" does not take "Bearer " followed by "login.session.token"'
+    >
+  >();
+
+  // The same, for a protocol built without the types.
+  const profile = (
+    requestSchema: z.ZodType,
+    path: string,
+  ) =>
+    mappedStep({
+      name: "profile",
+      dependsOn: "login",
+      requestMapping: {
+        authorization: fromStep("login", path, prefix("Bearer ")),
+      },
+      requestSchema,
+      response: z.object({}),
+    });
+  const proto = (step: unknown) => ({
+    __kind: "protocol",
+    name: "Prefixed",
+    initial: "login",
+    steps: { login, profile: step },
+  });
+  assertEquals(
+    errorsOf(
+      proto(profile(z.object({ authorization: z.string() }), "session.token")),
+    ),
+    [],
+  );
+  assertEquals(
+    errorsOf(proto(profile(z.object({ authorization: z.number() }), "type"))),
+    [
+      'Step "profile" maps field "authorization" (number) through prefix(), which gives text',
+    ],
+  );
+  assertEquals(
+    errorsOf(
+      proto(
+        profile(
+          z.object({ authorization: z.string() }),
+          "roles.0.name",
+        ),
+      ),
+    ),
+    [],
+  );
+
+  // In a session: filled in, or checked when given.
+  const signIn = step({
+    name: "signIn",
+    request: z.object({ user: z.string() }),
+    response: z.object({ token: z.string() }),
+  });
+  const proto2 = protocol({
+    name: "Bearer",
+    initial: "signIn",
+    steps: {
+      signIn,
+      profile: mappedStep({
+        name: "profile",
+        dependsOn: "signIn",
+        requestMapping: {
+          authorization: fromStep("signIn", "token", prefix("Bearer ")),
+        },
+        requestSchema: z.object({ authorization: z.string() }),
+        response: z.object({ seen: z.string() }),
+      }),
+    },
+  });
+  const requests: unknown[] = [];
+  const executor = createMockExecutor(proto2, {
+    signIn: { token: "t1" },
+    profile: (request: unknown) => {
+      requests.push(request);
+      return { seen: "yes" };
+    },
+  });
+  const { session } = await createSession(proto2, executor).execute(
+    "signIn",
+    { user: "ada" },
+  );
+  await session.execute("profile", {});
+  await session.execute("profile", { authorization: "Bearer t1" });
+  assertEquals(requests, [
+    { authorization: "Bearer t1" },
+    { authorization: "Bearer t1" },
+  ]);
+  let refused: string | undefined;
+  try {
+    await session.execute("profile", { authorization: "t1" });
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  // The issue names the value the field has to have.
+  assertEquals(refused?.includes("Bearer t1"), true, refused);
 });

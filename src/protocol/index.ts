@@ -133,10 +133,10 @@ export type {
 } from "./dsl.ts";
 
 // Field mapping
-export { fromStep, isFieldMapping } from "./mapping.ts";
+export { fromStep, isFieldMapping, prefix } from "./mapping.ts";
 
 // Field mapping types
-export type { FieldMapping } from "./mapping.ts";
+export type { FieldMapping, MappingTransform } from "./mapping.ts";
 
 // OAuth 2.0 example (for reference)
 export {

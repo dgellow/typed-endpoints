@@ -22,7 +22,7 @@ import {
   fromEndpointDependent,
   fromEndpointMapped,
 } from "./compose.ts";
-import { fromStep } from "./mapping.ts";
+import { fromStep, prefix } from "./mapping.ts";
 
 // =============================================================================
 // Test Endpoint Handlers (simulating route files)
@@ -1325,4 +1325,57 @@ Deno.test("createHttpExecutor reads a +json response as JSON", async () => {
     { username: "x", password: "y" },
   );
   assertEquals(response, { sessionId: "s", accessToken: "t" });
+});
+
+Deno.test("createHttpExecutor sends a bearer token mapped through prefix()", async () => {
+  const sent: (string | null)[] = [];
+  const mockFetch: typeof fetch = (input, init) => {
+    const url = typeof input === "string" ? input : (input as Request).url;
+    if (url.endsWith("/api/session")) {
+      return Promise.resolve(Response.json({ token: "t1" }));
+    }
+    const headers = (init as MockRequestInit | undefined)?.headers ?? {};
+    sent.push(headers["authorization"] ?? null);
+    return Promise.resolve(Response.json({ items: [] }));
+  };
+  const login = fromEndpoint(
+    createApiHandlers({
+      POST: endpoint({
+        response: z.object({ token: z.string() }),
+        handler: () => ({ token: "t1" }),
+      }),
+    }),
+    "POST",
+    { name: "login", path: "/api/session" },
+  );
+  const list = fromEndpointMapped(
+    createApiHandlers({
+      GET: endpoint({
+        headers: z.object({ authorization: z.string().startsWith("Bearer ") }),
+        response: z.object({ items: z.array(z.string()) }),
+        handler: () => ({ items: [] }),
+      }),
+    }),
+    "GET",
+    {
+      name: "list",
+      path: "/api/items",
+      dependsOn: "login",
+      requestMapping: {
+        authorization: fromStep("login", "token", prefix("Bearer ")),
+      },
+    },
+  );
+  const proto = protocol({
+    name: "Bearer",
+    initial: "login",
+    steps: { login, list },
+  });
+  const executor = createHttpExecutor(proto, {
+    baseUrl: "https://api.example.com",
+    fetch: mockFetch,
+  });
+  const { session } = await createSession(proto, executor).execute("login", {});
+  await session.execute("list", {});
+  assertEquals(sent, ["Bearer t1"]);
 });

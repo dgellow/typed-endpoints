@@ -38,6 +38,7 @@ import {
   deriveSchemaWithLiterals,
   getNestedValue,
   isFieldMapping,
+  mappedValue,
 } from "./mapping.ts";
 
 // =============================================================================
@@ -738,11 +739,7 @@ export class ProtocolSession<
       for (const mapping of Object.values(mappedStep.requestMapping)) {
         if (!isFieldMapping(mapping)) continue;
         if (!(mapping.step in responses)) return false;
-        if (
-          getNestedValue(responses[mapping.step], mapping.path) === undefined
-        ) {
-          return false;
-        }
+        if (mappedValue(mapping, responses) === undefined) return false;
       }
       return true;
     }
@@ -863,7 +860,7 @@ export function completeRequest(
     )
   ) {
     if (!isFieldMapping(mapping) || complete[field] !== undefined) continue;
-    const value = getNestedValue(responses[mapping.step], mapping.path);
+    const value = mappedValue(mapping, responses);
     if (value !== undefined) complete[field] = value;
   }
   return complete;
@@ -918,7 +915,7 @@ export function requestSchemaOf(
           mapping.step,
         );
       }
-      const value = getNestedValue(sourceResponse, mapping.path);
+      const value = mappedValue(mapping, responses);
       if (value === undefined) {
         // Without this check the field would be required to be undefined,
         // and a request that leaves it out would pass.
