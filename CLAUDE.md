@@ -81,6 +81,7 @@ src/
 │   ├── path_segment.ts # pathSegment(), pathRest(): a path parameter in a URL; refuses "", "." and ".."
 │   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + SSE for any framework
 │   ├── file_routes.ts # loadFileRoutes(), path formatting for routers
+│   ├── generated_file.ts # writeGenerated(): a generated file replaced whole, written only when it changes
 │   ├── module_api.ts # readModuleApi(): handler object, per-method exports, default export
 │   ├── runtime.ts  # The only place that knows the runtime (Deno subprocess for import maps)
 │   ├── zod_internals.ts # The only reader of schema._zod (def, type, checks, unwrap, optionality)
