@@ -34,6 +34,11 @@ permissions):
   tests, and over the modules generated for APIs that use only a part of the
   generators; then the conformance tests against the generated FastAPI
   application. Python is always run through `uv`
+- `./scripts/bench-codegen` — time code generation on routes shaped like a real
+  API (`scripts/bench_routes.ts`; 120 and 400 resources by default, about 1,000
+  and 3,500 operations): extraction, then each target rendered from one
+  contract. Prints times, heap growth and the SHA-256 of every output, so that
+  two runs show whether a change kept the output identical; asserts nothing
 - `./scripts/test-rust` — run `e2e_tests/rust` (needs `cargo` and `rustup`):
   `cargo fmt --check` (the generated module under the 2021 and 2024 style
   editions) and `cargo clippy -- -D warnings -W clippy::pedantic` over the
@@ -83,7 +88,7 @@ src/
 │   ├── file_routes.ts # loadFileRoutes(), path formatting for routers
 │   ├── generated_file.ts # writeGenerated(): a generated file replaced whole, written only when it changes
 │   ├── module_api.ts # readModuleApi(): handler object, per-method exports, default export; importRouteApi(), the one importer of the generators
-│   ├── runtime.ts  # The only place that knows the runtime (Deno subprocess for import maps)
+│   ├── runtime.ts  # The only place that knows the runtime (Deno subprocess for import maps; preloadModules(): route files as one module graph on Deno)
 │   ├── zod_internals.ts # The only reader of schema._zod (def, type, checks, unwrap, optionality)
 │   ├── arbitrary.ts # arbitrary(schema): a seeded, valid value of any schema
 │   ├── laws.ts     # checkResourceLaws(): lens laws of a GET/PUT route, against a server

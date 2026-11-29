@@ -598,14 +598,14 @@ export class RustModels {
 
   /** Whether a definition is JSON itself: `serde_json::Value` is that. */
   private isJson(name: string): boolean {
-    const definition = this.graph.definitions.find((d) => d.name === name);
+    const definition = this.graph.definition(name);
     return definition !== undefined && isJson(definition);
   }
 
   private unique(name: string): string {
     let candidate = name;
     const used = (n: string) =>
-      this.taken.has(n) || this.graph.definitions.some((d) => d.name === n);
+      this.taken.has(n) || this.graph.definition(n) !== undefined;
     for (let i = 2; used(candidate); i++) candidate = `${name}${i}`;
     this.taken.add(candidate);
     return candidate;
@@ -627,7 +627,7 @@ export class RustModels {
     const known = this.enumsByName.get(hint);
     if (known) return known === existing ? hint : existing.name;
     const free = !this.taken.has(hint) &&
-      !this.graph.definitions.some((d) => d.name === hint);
+      this.graph.definition(hint) === undefined;
     if (!free) return existing.name;
     this.taken.add(hint);
     this.enumsByName.set(hint, existing);
@@ -799,7 +799,7 @@ export class RustModels {
     if (!tag || !references) return undefined;
     const structs = node.variants.map((variant) =>
       variant.kind === "ref" && !variant.cyclic
-        ? this.graph.definitions.find((d) => d.name === variant.name)
+        ? this.graph.definition(variant.name)
         : undefined
     );
     const exclusive = structs.every((struct) =>
@@ -923,9 +923,7 @@ export class RustModels {
         if (known !== undefined) return known;
         // Inside itself: nothing new to find.
         if (seen.has(node.name)) return true;
-        const definition = this.graph.definitions.find((d) =>
-          d.name === node.name
-        );
+        const definition = this.graph.definition(node.name);
         const inner = new Set([...seen, node.name]);
         const result = !definition
           ? false

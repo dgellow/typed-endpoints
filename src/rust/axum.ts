@@ -238,6 +238,11 @@ function banner(title: string): string[] {
   return [rule, `// ${title}`, rule, ""];
 }
 
+/** Append `more` to `lines`, however many lines it has. */
+function append(lines: string[], more: readonly string[]): void {
+  for (const line of more) lines.push(line);
+}
+
 /**
  * Render a contract as the source of a Rust module.
  *
@@ -538,7 +543,12 @@ export function renderAxum(
 
   // Written before the router: what it does depends on the contract.
   const contractModule = data.render();
-  lines.push(...banner("Router"), ...router(rendered, data.hasPatterns), "");
+  lines.push(...banner("Router"));
+  // The router and the contract grow with the API. Spread as the
+  // arguments of one call, they overflow the stack (1,078 operations
+  // were enough): appended one line at a time.
+  append(lines, router(rendered, data.hasPatterns));
+  lines.push("");
   for (const item of rendered) lines.push(...route(item), "");
   if (unnamed) {
     lines.push(
@@ -549,7 +559,8 @@ export function renderAxum(
       "",
     );
   }
-  lines.push(...contractModule, "", RUNTIME, "");
+  append(lines, contractModule);
+  lines.push("", RUNTIME, "");
   if (streaming.length > 0) lines.push(STREAMS, "");
 
   return lines.join("\n");
@@ -788,8 +799,7 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
   // is: a type of this module, in one variant only. Anything else (a
   // string, a number) already converts into `InternalError`. A variant
   // with headers is made with them, so its body alone does not convert.
-  const defined = (type: string) =>
-    graph.definitions.some((definition) => definition.name === type);
+  const defined = (type: string) => graph.definition(type) !== undefined;
   const bare = item.errors.filter((error) => !error.headers);
   const bodies = bare.map((error) =>
     graph.object(error.type)?.name ?? error.type

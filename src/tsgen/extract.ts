@@ -12,6 +12,7 @@
 
 import type { ZodType } from "zod";
 import { importRouteApi } from "../core/module_api.ts";
+import { preloadModules } from "../core/runtime.ts";
 import type { RouteSource } from "../core/routes.ts";
 import { TypeDeclarations, zodToTypeString } from "./zod.ts";
 import {
@@ -204,6 +205,7 @@ export async function extractRoutes(
   const dependentOnly: string[] = [];
   const routes: ExtractedRoute[] = [];
 
+  await preloadModules(sources.map((source) => source.url));
   for (const source of sources) {
     const apiDef = await importRouteApi(source) as
       | Record<string, MethodDefLike>

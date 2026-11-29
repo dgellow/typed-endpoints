@@ -155,6 +155,39 @@ Deno.test("generateTypes: a route that cannot be imported fails with its path", 
   }
 });
 
+Deno.test("generateTypes: a route that cannot be imported beside others fails with its path", async () => {
+  // Several routes are loaded as the imports of one module first
+  // (`preloadModules()`); a failure there is reported by the route's own
+  // import. Once for a module that throws when it runs, once for one that
+  // does not parse, which fails the whole module graph.
+  for (
+    const [broken, words] of [
+      ['throw new Error("boom");\n', "boom"],
+      ["export const = 1;\n", "broken.ts"],
+    ]
+  ) {
+    const dir = await Deno.makeTempDir({
+      dir: new URL("./fixtures", import.meta.url).pathname,
+    });
+    try {
+      await Deno.writeTextFile(`${dir}/a.ts`, "export const a = 1;\n");
+      await Deno.writeTextFile(`${dir}/broken.ts`, broken);
+      await Deno.writeTextFile(`${dir}/c.ts`, "export const c = 1;\n");
+      for (const config of [undefined, "deno.json"]) {
+        const error = await assertRejects(
+          () => generateTypes({ routesDirs: [dir], config }),
+          Error,
+          "Failed to import",
+        );
+        assertStringIncludes(error.message, "broken.ts");
+        assertStringIncludes(error.message, words);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  }
+});
+
 Deno.test("generateTypes: declared successes and a 204 in the client and types formats", async () => {
   const routesDirs = [
     new URL("./fixtures/statuses/routes/api", import.meta.url).pathname,

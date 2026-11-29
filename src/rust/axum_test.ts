@@ -801,3 +801,28 @@ Deno.test("rust axum: an operation without declared headers is written as before
     [],
   );
 });
+
+Deno.test("rust axum: an API whose contract has more lines than a call takes arguments", () => {
+  // 3,000 operations, each with its own body of 40 fields: the contract
+  // module has about 175,000 lines, more than V8 takes as the arguments of
+  // one call. Spreading it into `push()` overflowed the stack.
+  const operations = Array.from({ length: 3000 }, (_, i) =>
+    operation({
+      operationId: `op${i}`,
+      method: "POST",
+      path: `/r${i}`,
+      body: {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from(
+            { length: 40 },
+            (_, f) => [`f${f}_${i}`, { type: "string", minLength: 1 }],
+          ),
+        ),
+        additionalProperties: false,
+      },
+    }));
+  const lines = render(...operations);
+  assertEquals(lines.includes("mod contract {"), true);
+  assertEquals(lines.length > 400_000, true);
+});

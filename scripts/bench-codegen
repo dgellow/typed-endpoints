@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#
+# Time the code generation on routes shaped like a real API: extraction of
+# the contract, then each target rendered from it. Prints numbers, asserts
+# nothing.
+#
+#   scripts/bench-codegen                  120 and 400 resources (about 1,000
+#                                          and 3,500 operations), 3 renderings
+#   scripts/bench-codegen --sizes 40 --reps 5
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/pinned"
+require_pinned deno
+
+cd "$root"
+deno run --allow-read --allow-write --allow-env --allow-run \
+  scripts/bench_codegen.ts "$@"

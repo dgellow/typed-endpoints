@@ -16,8 +16,9 @@
 
 import { assertEquals } from "@std/assert";
 import { fileRouter } from "@/integrations/fetch.ts";
-import { generateFastApi, generatePythonClient } from "@/python/index.ts";
-import { generateAxum, generateRustClient } from "@/rust/index.ts";
+import { generateContract } from "@/contract/index.ts";
+import { renderFastApi, renderPythonClient } from "@/python/index.ts";
+import { renderAxum, renderRustClient } from "@/rust/index.ts";
 import { generateTypes } from "@/tsgen/mod.ts";
 
 import {
@@ -34,10 +35,15 @@ const GENERATED_RUST_CLIENT = "e2e_tests/rust/src/client_generated.rs";
 const GENERATED_CLIENT = "e2e_tests/fixtures/conformance/api.generated.ts";
 
 Deno.test("conformance: the checked-in generated files are what the generators produce", async () => {
-  const python = await generateFastApi({ routesDirs: [ROUTES] });
-  const pythonClient = await generatePythonClient({ routesDirs: [ROUTES] });
-  const rust = await generateAxum({ routesDirs: [ROUTES] });
-  const rustClient = await generateRustClient({ routesDirs: [ROUTES] });
+  // One extraction for the four targets. generateFastApi() and the others
+  // extract each time; the CLI tests compare what they write with the
+  // same files.
+  const contract = await generateContract({ routesDirs: [ROUTES] });
+  const source = { source: ROUTES };
+  const python = renderFastApi(contract, source);
+  const pythonClient = renderPythonClient(contract, source);
+  const rust = renderAxum(contract, source);
+  const rustClient = renderRustClient(contract, source);
   const client = await generateTypes({
     routesDirs: [ROUTES],
     format: "client",
