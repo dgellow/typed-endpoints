@@ -349,6 +349,33 @@ Deno.test("an answer without a body resolves with nothing", async () => {
   }
 });
 
+Deno.test("declared request headers are typed and required in the call", async () => {
+  const { client, close, baseUrl } = await serve();
+  try {
+    const me = await client.me.list({
+      headers: { authorization: "Bearer t1", "x-trace": "abc" },
+    });
+    assertType<Equal<typeof me, { token: string; trace: string | null }>>();
+    assertEquals(me, { token: "t1", trace: "abc" });
+    const untraced = await client.me.list({
+      headers: { authorization: "Bearer t2" },
+    });
+    assertEquals(untraced.trace, null);
+
+    // @ts-expect-error `authorization` is required
+    void (() => client.me.list());
+    // @ts-expect-error `authorization` is required
+    void (() => client.me.list({ headers: { "x-trace": "abc" } }));
+
+    // Sent without it, the server refuses it as for the other parts.
+    const bare = await fetch(`${baseUrl}/api/me`);
+    assertEquals(bare.status, 400);
+    assertEquals((await bare.json()).in, "headers");
+  } finally {
+    await close();
+  }
+});
+
 Deno.test("a resource without an id takes none", async () => {
   const { client, seen, close } = await serve();
   try {

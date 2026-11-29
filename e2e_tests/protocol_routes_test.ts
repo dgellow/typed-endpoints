@@ -20,6 +20,7 @@ import {
 } from "@/protocol/index.ts";
 
 import { handler as files } from "./fixtures/nested/routes/api/files/[...path].ts";
+import { handler as me } from "./fixtures/nested/routes/api/me.ts";
 import { handler as session } from "./fixtures/nested/routes/api/session.ts";
 import { handler as events } from "./fixtures/nested/routes/api/users/[id]/events.ts";
 import { handler as exports } from "./fixtures/nested/routes/api/users/[id]/exports.ts";
@@ -34,6 +35,7 @@ import { handler as reportTags } from "../src/core/fixtures/described/routes/api
 /** Every endpoint of the fixture, with the file-route form of its path. */
 const ENDPOINTS: [HandlerWithApiDef, string][] = [
   [files, "/api/files/[...path]"],
+  [me, "/api/me"],
   [session, "/api/session"],
   [events, "/api/users/[id]/events"],
   [exports, "/api/users/[id]/exports"],

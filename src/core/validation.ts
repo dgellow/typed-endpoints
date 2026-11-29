@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { ApiMethodDef, ValidatedRequest } from "./types.ts";
+import type { ApiMethodDef, ResponsesDef, ValidatedRequest } from "./types.ts";
 import {
   isOptionalField,
   unwrapSchema,
@@ -18,11 +18,11 @@ function formatZodErrors(error: z.ZodError): string {
 }
 
 /** A request that passed validation. */
-export interface ValidationResult<TBody, TQuery, TParams> {
+export interface ValidationResult<TBody, TQuery, TParams, THeaders = unknown> {
   /** Discriminant: validation passed. */
   readonly success: true;
-  /** The parsed body, query and path parameters. */
-  readonly data: ValidatedRequest<TBody, TQuery, TParams>;
+  /** The parsed body, query, path parameters and headers. */
+  readonly data: ValidatedRequest<TBody, TQuery, TParams, THeaders>;
 }
 
 /** One thing a request got wrong, as the schema reports it. */
@@ -45,14 +45,20 @@ export interface ValidationError {
    * The part that failed. `"json"`: the body is not valid JSON.
    * `"content-type"`: the body is not JSON and its content type says so.
    */
-  readonly type: "body" | "query" | "params" | "json" | "content-type";
+  readonly type:
+    | "body"
+    | "query"
+    | "params"
+    | "headers"
+    | "json"
+    | "content-type";
   /** Each failing field. Empty for `"json"` and `"content-type"`. */
   readonly issues: readonly ValidationIssue[];
 }
 
 /** Result of `validateRequest()`. */
-export type ValidationOutcome<TBody, TQuery, TParams> =
-  | ValidationResult<TBody, TQuery, TParams>
+export type ValidationOutcome<TBody, TQuery, TParams, THeaders = unknown> =
+  | ValidationResult<TBody, TQuery, TParams, THeaders>
   | ValidationError;
 
 /** The parts of a request that validation reads. Not tied to a framework. */
@@ -71,6 +77,8 @@ export interface RawRequest {
   readonly url: string;
   /** Path parameters, as the router extracted them. */
   readonly params?: Record<string, string> | undefined;
+  /** The request headers. Read when the method declares `headers`. */
+  readonly headers?: Headers | undefined;
 }
 
 function issuesOf(error: z.ZodError): ValidationIssue[] {
@@ -156,15 +164,25 @@ export async function validateRequest<
   TBodySchema extends z.ZodType | undefined,
   TQuerySchema extends z.ZodType | undefined,
   TParamsSchema extends z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = undefined,
 >(
   req: RawRequest,
-  def: ApiMethodDef<TBodySchema, TQuerySchema, TParamsSchema>,
+  def: ApiMethodDef<
+    TBodySchema,
+    TQuerySchema,
+    TParamsSchema,
+    z.ZodType | undefined,
+    ResponsesDef | undefined,
+    z.ZodType | undefined,
+    THeadersSchema
+  >,
   method: string,
 ): Promise<
   ValidationOutcome<
     TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
     TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-    TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown
+    TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+    THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
   >
 > {
   // Validate body, for every method that can carry one. GET and HEAD
@@ -269,12 +287,29 @@ export async function validateRequest<
     params = result.data;
   }
 
+  // Validate headers: by lower-case name, as `Headers` gives them.
+  let headers: unknown = undefined;
+  if (def.headers) {
+    const raw = Object.fromEntries(req.headers ?? new Headers());
+    const result = def.headers.safeParse(raw);
+    if (!result.success) {
+      return {
+        success: false,
+        error: `Header validation error: ${formatZodErrors(result.error)}`,
+        type: "headers",
+        issues: issuesOf(result.error),
+      };
+    }
+    headers = result.data;
+  }
+
   return {
     success: true,
-    data: { body, query, params } as ValidatedRequest<
+    data: { body, query, params, headers } as ValidatedRequest<
       TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
       TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown
+      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+      THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
     >,
   };
 }

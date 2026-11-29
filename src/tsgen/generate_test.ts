@@ -205,4 +205,9 @@ Deno.test("generateTypes: types format has the headers of each answer, as text",
     types,
     'export type ThingsGetHeaders200 = { "x-count": string; };',
   );
+  // The request headers, under a name of their own.
+  assertStringIncludes(
+    types,
+    'export type ThingsPostRequestHeaders = { authorization: string; "idempotency-key"?: string | undefined; };',
+  );
 });

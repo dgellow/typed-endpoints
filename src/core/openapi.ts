@@ -252,7 +252,7 @@ export async function generateOpenApiSpec(
 /** Body of the 400 answer to a request that failed validation. */
 const InvalidRequest = z.object({
   error: z.string(),
-  in: z.enum(["body", "query", "params", "json"]),
+  in: z.enum(["body", "query", "params", "headers", "json"]),
   issues: z.array(z.object({
     path: z.array(z.union([z.string(), z.number()])),
     message: z.string(),
@@ -310,6 +310,12 @@ function registerEndpoint(
 
   if (def.query) {
     request.query = queryAsSent(def.query);
+  }
+
+  // The request headers, as header parameters: the object they parse to.
+  const requestHeaders = unwrapSchema(def.headers, "input");
+  if (requestHeaders instanceof z.ZodObject) {
+    request.headers = requestHeaders;
   }
 
   // A body is described for every method that declares one, as it is
@@ -438,7 +444,7 @@ function registerEndpoint(
 
   // What the handlers answer when a request fails validation, for every
   // operation that validates something and does not declare its own 400.
-  const validates = def.query || def.params ||
+  const validates = def.query || def.params || def.headers ||
     (def.body && method !== "GET" && method !== "HEAD");
   if (validates && !responses["400"]) {
     responses["400"] = {

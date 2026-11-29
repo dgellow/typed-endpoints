@@ -653,6 +653,43 @@ gives one; axum's handler returns a success enum with a variant per status
 (`NotesUpdateSuccess::Created(note)`), and so does its client. A protocol step
 made with `outcome: true` has a variant per declared success.
 
+#### Request headers
+
+An endpoint declares the headers it reads, as it declares its query: `headers`,
+an object of lower-case names (`createApiHandlers()` refuses another). Each
+value is the header's text, matched whatever its case on the wire; several of
+one name are joined with `,`, as `Headers` does. Headers the schema does not
+name are not read, so the schema is an object that strips unknown keys, not a
+strict one. A request the schema rejects does not reach the handler: a 400 with
+`in: "headers"`.
+
+```typescript
+import { z } from "zod";
+import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
+import { createProject, NewProject, Project } from "./examples/readme.ts";
+
+export const handler = createApiHandlers({
+  POST: endpoint({
+    headers: z.object({
+      authorization: z.string().startsWith("Bearer "),
+      "idempotency-key": z.uuid().optional(),
+    }),
+    body: NewProject,
+    response: Project,
+    status: 201,
+    handler: (_ctx, { headers, body }) =>
+      createProject(body, headers.authorization.slice("Bearer ".length)),
+  }),
+});
+```
+
+The OpenAPI spec lists them as header parameters, and the contract has them as
+`requestHeaders`. The client format writes them as `requestHeaders` in `Api`,
+and a call passes them in `options.headers`, required when one is:
+`client.projects.create(body, { headers: { authorization } })` does not compile
+without `authorization`. `options.headers` also takes any other header, and adds
+to the headers given to `createClient()`.
+
 #### Response headers
 
 An answer can declare its headers: `responseHeaders` for the success of
@@ -1652,6 +1689,8 @@ Each method definition can include:
   HEAD (a DELETE that declares a body is validated like a POST)
 - `query` - Zod schema for query parameters
 - `params` - Zod schema for path parameters
+- `headers` - Zod schema for request headers: an object of lower-case names (see
+  "Request headers")
 - `response` - Zod schema for the response: types and parses what the handler
   returns
 - `status` - Status of a success: 200, 201, 202, 203 or 204 (default: 200 with
@@ -1680,18 +1719,19 @@ whose body names the part that failed and each issue, as Zod reports it:
 }
 ```
 
-- `in` is `body`, `query`, `params`, or `json` for a body that is not valid JSON
+- `in` is `body`, `query`, `params`, `headers`, or `json` for a body that is not
+  valid JSON
 - A request without a body is validated as `undefined`: a body schema that is
   `.optional()` accepts it, any other says what is missing
 - A body that is not JSON under a content type that is not JSON (a form post) is
   a 415 with `in: "content-type"`. JSON under `text/plain`, which `fetch()`
   sends for a string body when no header is set, is read
 - The OpenAPI spec declares this 400 (component `InvalidRequest`) for every
-  operation that has a `body`, `query` or `params` schema and does not declare a
-  400 of its own
+  operation that has a `body`, `query`, `params` or `headers` schema and does
+  not declare a 400 of its own
 
-Limits: there is no schema for request headers or cookies (a handler reads them
-from the request), and a body is JSON or nothing (no form or multipart bodies).
+Limits: there is no schema for cookies (a handler reads them from the request),
+and a body is JSON or nothing (no form or multipart bodies).
 
 ### `sseEndpoint(def)`
 
@@ -1702,6 +1742,7 @@ Definition includes:
 - `events` - Object mapping event names to Zod schemas (required)
 - `query` - Zod schema for query parameters
 - `params` - Zod schema for path parameters
+- `headers` - Zod schema for request headers, as for `endpoint()`
 - `handler` - AsyncGenerator that yields typed events
 - `public`, `summary`, `description`, `tags` - OpenAPI metadata
 

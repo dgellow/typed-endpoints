@@ -7,6 +7,11 @@ export const handler = createApiHandlers({
   // come back.
   POST: endpoint({
     public: true,
+    // Request headers: one required, one that may be left out.
+    headers: z.object({
+      authorization: z.string(),
+      "idempotency-key": z.string().optional(),
+    }),
     response: z.object({ id: z.string() }),
     status: 201,
     responseHeaders: z.object({ location: z.string() }),

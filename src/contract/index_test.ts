@@ -197,6 +197,17 @@ Deno.test("contract: the headers of a wrapped or piped schema are the object the
     additionalProperties: false,
   });
 
+  // The request headers, input side.
+  const requested = operations.thingsCreate.requestHeaders as {
+    properties?: Record<string, unknown>;
+    required?: unknown;
+  };
+  assertEquals(Object.keys(requested.properties ?? {}), [
+    "authorization",
+    "idempotency-key",
+  ]);
+  assertEquals(requested.required, ["authorization"]);
+
   // The client reads them by the same names, as text.
   const client = await generateTypes({
     routesDirs: ["src/core/fixtures/headers/routes"],

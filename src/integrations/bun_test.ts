@@ -143,3 +143,33 @@ Deno.test("fileRoutes: one route per file that exports a handler", async () => {
 Deno.test("fileRoutes: a directory that does not exist is an error", async () => {
   await assertRejects(() => fileRoutes("no/such/routes"));
 });
+
+Deno.test("bun createApiHandlers: request headers are typed and validated", async () => {
+  const { GET } = createApiHandlers({
+    GET: endpoint({
+      headers: z.object({ authorization: z.string() }),
+      response: z.object({ token: z.string() }),
+      handler: (_req, { headers }) => ({ token: headers.authorization }),
+    }),
+  });
+  const accepted = await GET(
+    request("http://x/", { headers: { Authorization: "t1" } }),
+  );
+  assertEquals(await accepted.json(), { token: "t1" });
+  const refused = await GET(request("http://x/"));
+  assertEquals([refused.status, (await refused.json()).in], [400, "headers"]);
+
+  const { GET: stream } = createApiHandlers({
+    GET: sseEndpoint({
+      headers: z.object({ authorization: z.string() }),
+      events: { who: z.object({ token: z.string() }) },
+      async *handler(_req, { headers }) {
+        yield { event: "who", data: { token: headers.authorization } };
+      },
+    }),
+  });
+  const events = await stream(
+    request("http://x/", { headers: { authorization: "t2" } }),
+  );
+  assertEquals(await events.text(), 'event: who\ndata: {"token":"t2"}\n\n');
+});
