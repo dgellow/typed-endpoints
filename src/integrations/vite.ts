@@ -1,22 +1,50 @@
 /**
  * Vite Integration
  *
- * Build-time plugins for Vite that run during `vite build` (closeBundle hook).
+ * Plugins that write generated files from the route definitions, in
+ * `vite build` and in `vite dev`:
  *
- * - openApiPlugin() — generates OpenAPI spec files from route definitions
- * - protocolTypesPlugin() — generates branded TypeScript types from protocol modules
+ * - openApiPlugin() — the OpenAPI spec of the public routes
+ * - typesPlugin() — TypeScript types, the client's `Api`, or the route table
+ * - protocolTypesPlugin() — branded TypeScript types of a protocol module
+ *
+ * Each writes its file when the build or the dev server starts
+ * (`buildStart`), so that the code being built can import it. In `vite dev`
+ * it writes it again when a file it reads changes. A file is written only
+ * when its content changes.
  *
  * @module
  */
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-import type { Plugin } from "vite";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve, sep } from "node:path";
+import type { Plugin, ViteDevServer } from "vite";
 import { generateOpenApiSpec, type GeneratorOptions } from "../core/openapi.ts";
+import { isDeno } from "../core/runtime.ts";
 import { generateProtocolTypesFromModule } from "../protocol/typegen.ts";
+import { generateTypes, type TypeGenOptions } from "../tsgen/generate.ts";
+
+/** What every plugin takes besides what it generates. */
+export interface GeneratingPluginOptions {
+  /**
+   * Fail `vite build` when the file cannot be generated, naming the file
+   * and the error. Default: true. `false` logs the error and lets the
+   * build finish without the file, or with the one of an earlier build.
+   * In `vite dev` an error is always logged and the server goes on: the
+   * file is written again at the next change that fixes it.
+   */
+  readonly failOnError?: boolean | undefined;
+  /**
+   * More paths whose changes regenerate the file in `vite dev`, besides
+   * the routes directories (or the protocol module's directory): the
+   * modules the routes import from elsewhere.
+   */
+  readonly watch?: readonly string[] | undefined;
+}
 
 /** Options of `openApiPlugin()`. */
-export interface OpenApiPluginOptions extends GeneratorOptions {
+export interface OpenApiPluginOptions
+  extends GeneratorOptions, GeneratingPluginOptions {
   /** Output path for the spec file. Default: static/openapi.json */
   readonly outputPath?: string | undefined;
   /**
@@ -30,24 +58,70 @@ export interface OpenApiPluginOptions extends GeneratorOptions {
   readonly failOnError?: boolean | undefined;
 }
 
+/** Options of `typesPlugin()`. */
+export interface TypesPluginOptions
+  extends Omit<TypeGenOptions, "output">, GeneratingPluginOptions {
+  /** Output path of the generated module. */
+  readonly output: string;
+}
+
 /** Options of `protocolTypesPlugin()`. */
-export interface ProtocolTypesPluginOptions {
+export interface ProtocolTypesPluginOptions extends GeneratingPluginOptions {
   /** Path to the protocol module file */
   readonly protocolModule: string;
   /** Output path for the generated types. Default: src/protocol-types.ts */
   readonly outputPath?: string | undefined;
   /** Path to deno.json config (for import map resolution) */
   readonly config?: string | undefined;
-  /**
-   * Fail the build when the types cannot be generated. Default: true.
-   * `false` logs the error and lets the build finish without the types, or
-   * with the ones of an earlier build.
-   */
-  readonly failOnError?: boolean | undefined;
 }
 
 /**
- * Vite plugin to generate branded protocol types at build time.
+ * Vite plugin that writes the OpenAPI spec of the routes marked `public`.
+ */
+export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
+  const {
+    outputPath = "static/openapi.json",
+    failOnError = true,
+    watch = [],
+    ...generatorOptions
+  } = options;
+  const strict = generatorOptions.strict ?? failOnError;
+  const routesDirs = generatorOptions.routesDirs ??
+    [generatorOptions.routesDir ?? "routes/api"];
+  return generatingPlugin({
+    name: "typed-endpoints-openapi",
+    output: outputPath,
+    failOnError,
+    watched: [...routesDirs, ...watch],
+    config: generatorOptions.config,
+    generate: async (config) =>
+      JSON.stringify(
+        await generateOpenApiSpec({ ...generatorOptions, strict, config }),
+        null,
+        2,
+      ) + "\n",
+  });
+}
+
+/**
+ * Vite plugin that writes the types of the routes: flat types, the
+ * client's `Api` and route table, or the route table of the HTTP executor
+ * (`format`), as the CLI does.
+ */
+export function typesPlugin(options: TypesPluginOptions): Plugin {
+  const { output, failOnError = true, watch = [], ...typeOptions } = options;
+  return generatingPlugin({
+    name: "typed-endpoints-types",
+    output,
+    failOnError,
+    watched: [...(typeOptions.routesDirs ?? ["routes/api"]), ...watch],
+    config: typeOptions.config,
+    generate: (config) => generateTypes({ ...typeOptions, config }),
+  });
+}
+
+/**
+ * Vite plugin that writes the branded types of a protocol module.
  */
 export function protocolTypesPlugin(
   options: ProtocolTypesPluginOptions,
@@ -57,76 +131,151 @@ export function protocolTypesPlugin(
     outputPath = "src/protocol-types.ts",
     config,
     failOnError = true,
+    watch = [],
   } = options;
+  return generatingPlugin({
+    name: "typed-endpoints-protocol-types",
+    output: outputPath,
+    source: protocolModule,
+    failOnError,
+    watched: [dirname(protocolModule), ...watch],
+    config,
+    generate: (config) =>
+      generateProtocolTypesFromModule(protocolModule, config),
+  });
+}
+
+/** What a plugin generates, and from what. */
+interface Generating {
+  readonly name: string;
+  /** The file it writes. */
+  readonly output: string;
+  /** What it is generated from, for an error message. */
+  readonly source?: string | undefined;
+  readonly failOnError: boolean;
+  /** Files and directories whose changes regenerate it in `vite dev`. */
+  readonly watched: readonly string[];
+  /** The deno.json the options name, if they name one. */
+  readonly config: string | undefined;
+  /** The content of the file, generated with this deno.json, if any. */
+  readonly generate: (config: string | undefined) => Promise<string>;
+}
+
+/**
+ * A plugin that writes one generated file: when the build or the dev
+ * server starts, and in the dev server again after each change to what it
+ * is generated from. Runs never overlap; changes during a run make one
+ * more run after it.
+ */
+function generatingPlugin(generating: Generating): Plugin {
+  const { name, output, source, failOnError } = generating;
+  const outputPath = resolve(output);
+  let command: "build" | "serve" = "build";
+  // In the dev server, on Deno: the deno.json the route files are imported
+  // with, each time in a new subprocess, so that a change to a module they
+  // import is seen. A process imports a module once.
+  let devConfig: string | undefined;
+
+  /** Write the file; return whether it changed. */
+  async function write(config = generating.config): Promise<boolean> {
+    const content = await generating.generate(config);
+    let current: string | undefined;
+    try {
+      current = await readFile(outputPath, "utf8");
+    } catch {
+      current = undefined;
+    }
+    if (current === content) return false;
+    await mkdir(dirname(outputPath), { recursive: true });
+    await writeFile(outputPath, content);
+    return true;
+  }
+
+  /** The error of a run, naming the file and what it is generated from. */
+  const failure = (error: unknown) =>
+    new Error(
+      `typed-endpoints: cannot generate ${output}${
+        source ? ` from ${source}` : ""
+      }: ${messageOf(error)}`,
+      { cause: error },
+    );
 
   return {
-    name: "typed-endpoints-protocol-types",
-    apply: "build",
+    name,
 
-    async closeBundle() {
+    configResolved(config) {
+      command = config.command;
+    },
+
+    async buildStart() {
       try {
-        const output = await generateProtocolTypesFromModule(
-          protocolModule,
-          config,
-        );
-
-        // Ensure output directory exists
-        await mkdir(dirname(outputPath), { recursive: true });
-
-        await writeFile(outputPath, output);
-        console.log(`\x1b[32m✓\x1b[0m Generated ${outputPath}`);
+        if (await write()) console.log(`\x1b[32m✓\x1b[0m Generated ${output}`);
       } catch (error) {
-        const failure = new Error(
-          `typed-endpoints: cannot generate ${outputPath} from ${protocolModule}: ${
-            messageOf(error)
-          }`,
-          { cause: error },
-        );
-        if (failOnError) throw failure;
-        console.error(`\x1b[31m✗\x1b[0m ${failure.message}`);
+        // In the dev server an error is reported and the server goes on.
+        if (failOnError && command === "build") throw failure(error);
+        console.error(`\x1b[31m✗\x1b[0m ${failure(error).message}`);
       }
+    },
+
+    async configureServer(server: ViteDevServer) {
+      devConfig = generating.config ??
+        (isDeno() ? await denoConfigIn(server.config.root) : undefined);
+      const watched = generating.watched.map((path) => resolve(path));
+      server.watcher.add(watched);
+      let running: Promise<void> | undefined;
+      let again = false;
+      const regenerate = async () => {
+        if (running) {
+          again = true;
+          return;
+        }
+        running = (async () => {
+          do {
+            again = false;
+            try {
+              if (await write(devConfig)) {
+                server.config.logger.info(`Generated ${output}`, {
+                  timestamp: true,
+                });
+              }
+            } catch (error) {
+              server.config.logger.error(failure(error).message, {
+                timestamp: true,
+              });
+            }
+          } while (again);
+        })();
+        await running;
+        running = undefined;
+      };
+      server.watcher.on("all", (_event, path) => {
+        const changed = resolve(path);
+        // Its own output is not a reason to write it again.
+        if (changed === outputPath) return;
+        if (
+          watched.some((dir) =>
+            changed === dir || changed.startsWith(dir + sep)
+          )
+        ) {
+          void regenerate();
+        }
+      });
     },
   };
 }
 
-/**
- * Vite plugin to generate OpenAPI spec at build time.
- * Only includes routes with public: true.
- */
-export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
-  const {
-    outputPath = "static/openapi.json",
-    failOnError = true,
-    ...generatorOptions
-  } = options;
-  const strict = generatorOptions.strict ?? failOnError;
-
-  return {
-    name: "typed-endpoints-openapi",
-    apply: "build",
-
-    async closeBundle() {
-      try {
-        const spec = await generateOpenApiSpec({ ...generatorOptions, strict });
-
-        // Ensure output directory exists
-        await mkdir(dirname(outputPath), { recursive: true });
-
-        await writeFile(
-          outputPath,
-          JSON.stringify(spec, null, 2) + "\n",
-        );
-        console.log(`\x1b[32m✓\x1b[0m Generated ${outputPath}`);
-      } catch (error) {
-        const failure = new Error(
-          `typed-endpoints: cannot generate ${outputPath}: ${messageOf(error)}`,
-          { cause: error },
-        );
-        if (failOnError) throw failure;
-        console.error(`\x1b[31m✗\x1b[0m ${failure.message}`);
-      }
-    },
-  };
+/** The deno.json or deno.jsonc of a directory, if it has one. */
+async function denoConfigIn(dir: string): Promise<string | undefined> {
+  for (const name of ["deno.json", "deno.jsonc"]) {
+    const path = resolve(dir, name);
+    try {
+      await stat(path);
+      return path;
+    } catch {
+      // Not there; the next name.
+    }
+  }
+  return undefined;
 }
 
 /** The message of a thrown value, whatever was thrown. */

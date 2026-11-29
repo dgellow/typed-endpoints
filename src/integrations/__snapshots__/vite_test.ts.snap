@@ -2,12 +2,12 @@ export const snapshot = {};
 
 snapshot[`openApiPlugin returns plugin with correct metadata 1`] = `
 {
-  apply: "build",
+  apply: undefined,
   name: "typed-endpoints-openapi",
 }
 `;
 
-snapshot[`openApiPlugin closeBundle generates spec file 1`] = `
+snapshot[`openApiPlugin buildStart generates spec file 1`] = `
 {
   components: {
     parameters: {},
@@ -23,7 +23,7 @@ snapshot[`openApiPlugin closeBundle generates spec file 1`] = `
 }
 `;
 
-snapshot[`openApiPlugin closeBundle passes generator options through 1`] = `
+snapshot[`openApiPlugin buildStart passes generator options through 1`] = `
 {
   components: {
     parameters: {},
@@ -48,12 +48,12 @@ snapshot[`openApiPlugin closeBundle passes generator options through 1`] = `
 
 snapshot[`protocolTypesPlugin returns plugin with correct metadata 1`] = `
 {
-  apply: "build",
+  apply: undefined,
   name: "typed-endpoints-protocol-types",
 }
 `;
 
-snapshot[`protocolTypesPlugin closeBundle generates types file 1`] = `
+snapshot[`protocolTypesPlugin buildStart generates types file 1`] = `
 '// Generated types for protocol: TestAuth
 
 declare const __brand: unique symbol;
