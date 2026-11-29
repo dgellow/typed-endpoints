@@ -198,7 +198,21 @@ export async function validateRequest<
         };
     }
 
-    const result = def.body.safeParse(rawBody);
+    let result: z.ZodSafeParseResult<unknown>;
+    try {
+      result = def.body.safeParse(rawBody);
+    } catch (error) {
+      // JSON nested deeper than the checker can recurse: a body this
+      // server cannot read, as a parser with a nesting limit would refuse
+      // it (RFC 8259, 9), and as the generated servers answer it.
+      if (!isStackOverflow(error)) throw error;
+      return {
+        success: false,
+        error: "Invalid JSON body",
+        type: "json",
+        issues: [],
+      };
+    }
     if (!result.success) {
       return {
         success: false,
@@ -263,4 +277,14 @@ export async function validateRequest<
       TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown
     >,
   };
+}
+
+/**
+ * Whether a thrown value is the engine running out of stack: a RangeError
+ * that V8 and JavaScriptCore both word "Maximum call stack size exceeded".
+ * Another RangeError (one a refinement throws) is not.
+ */
+function isStackOverflow(error: unknown): boolean {
+  return error instanceof RangeError &&
+    /maximum call stack size exceeded/i.test(error.message);
 }
