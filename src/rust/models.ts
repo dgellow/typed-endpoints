@@ -1259,6 +1259,14 @@ export class RustModels {
         initial = `${fn}()`;
         defaults.push(
           ...(defaults.length > 0 ? [""] : []),
+          // serde asks for a function of the member's type: an `Option`,
+          // which is always `Some` here. clippy's pedantic lints would say
+          // the `Option` is not needed; serde needs it.
+          ...(value.startsWith("Some(")
+            ? [
+              '#[allow(clippy::unnecessary_wraps, reason = "serde asks for the member\'s type")]',
+            ]
+            : []),
           `fn ${fn}() -> ${type} {`,
           `    ${value}`,
           "}",

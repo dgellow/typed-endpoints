@@ -186,6 +186,21 @@ export const CASES: readonly Case[] = [
     contract: api(...MUTUAL_RECURSION),
   },
   {
+    name: "nullable_members_with_defaults",
+    why:
+      "a member that may be null and has a default that is not: serde's default function returns an `Option` that is always `Some`",
+    contract: api(operation("defaultsNullable", "/defaults-nullable", {
+      body: input(z.object({
+        sku: z.string().nullable().default("x"),
+        count: z.number().int().nullable().default(3),
+        none: z.string().nullable().default(null),
+      })),
+      response: output(z.object({
+        sku: z.string().nullable().default("x"),
+      })),
+    })),
+  },
+  {
     name: "recursion_through_a_list",
     why:
       "a schema that holds itself only in a list, extended, and listed: a newtype around a list, which needs no box",
