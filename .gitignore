@@ -10,6 +10,7 @@ __pycache__/
 # Written and removed by scripts/test-python
 e2e_tests/python/partial_*.py
 e2e_tests/python/corpus_*.py
+e2e_tests/python/corpus_requests.json
 
 # Rust (e2e_tests/rust)
 target/

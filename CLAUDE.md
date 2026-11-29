@@ -131,7 +131,7 @@ e2e_tests/          # End-to-end tests (protocol flows, Fresh server, CLI, Vite)
 e2e_tests/bun/      # Tests run by Bun (`bun:test`); excluded from Deno's tools
 e2e_tests/framework-types/ # Compile-only check against the frameworks' types
 e2e_tests/conformance/ # The suite every server passes (suite.ts), the recorded refusals
-e2e_tests/corpus/   # Adversarial corpus: small APIs that each break one assumption of a generator (cases.ts)
+e2e_tests/corpus/   # Adversarial corpus: small APIs that each break one assumption of a generator, and requests every server answers as Zod does (cases.ts)
 e2e_tests/python/   # uv project: generated FastAPI module and client, handlers
 e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-written protocol session (src/oauth_session.rs)
 ```

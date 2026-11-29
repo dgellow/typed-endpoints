@@ -14,8 +14,19 @@
  *   (`clippy::…`), or `rustc` for an error without a code.
  */
 
-import { CASES, type Target } from "../corpus/cases.ts";
+import {
+  ANSWER_CASES,
+  answerContract,
+  CASES,
+  type Target,
+} from "../corpus/cases.ts";
 import { generate, type Outcome, report } from "../corpus/judge.ts";
+import {
+  answerOf,
+  judgeAnswers,
+  typescriptAnswers,
+} from "../corpus/answers.ts";
+import { renderAxum } from "../../src/rust/index.ts";
 
 const [crate] = Deno.args;
 if (!crate) throw new Error("usage: corpus.ts <crate>");
@@ -111,6 +122,112 @@ try {
       if (!clippy.success && codes.size === 0) codes.add("cargo");
       rows.push({ item, target, outcome: { codes: [...codes].sort() } });
     }
+  }
+
+  // What the generated server answers to the requests of each answer
+  // case, against what the TypeScript handlers answer.
+  const answerRows: string[] = [];
+  let answersWrong = 0;
+  for (const item of ANSWER_CASES) {
+    const example = `corpus_answers_${item.name}`;
+    await Deno.writeTextFile(
+      `${crate}/examples/corpus/${example}.rs`,
+      renderAxum(answerContract(item)),
+    );
+    await Deno.writeTextFile(
+      `${crate}/examples/${example}.rs`,
+      `#[path = "corpus/${example}.rs"]
+pub mod generated;
+
+use generated::{CheckBody, Handlers, InternalError};
+
+struct Accept;
+
+impl Handlers for Accept {
+    async fn check(&self, _body: CheckBody) -> Result<(), InternalError> {
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    println!("http://{}", listener.local_addr().unwrap());
+    axum::serve(listener, generated::router(Accept)).await.unwrap();
+}
+`,
+    );
+    const built = await run("cargo", [
+      "build",
+      "--locked",
+      "--quiet",
+      "--example",
+      example,
+    ]);
+    if (!built.success) {
+      answersWrong++;
+      console.error(`answers ${item.name} (axum): does not build`);
+      continue;
+    }
+    const server = new Deno.Command(
+      `${crate}/target/debug/examples/${example}`,
+      {
+        stdout: "piped",
+        stderr: "null",
+      },
+    ).spawn();
+    try {
+      const reader = server.stdout.pipeThrough(new TextDecoderStream())
+        .getReader();
+      let printed = "";
+      while (!printed.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        printed += value;
+      }
+      reader.releaseLock();
+      const url = printed.trim();
+      const actual = [];
+      for (const body of item.requests) {
+        actual.push(
+          await answerOf(
+            await fetch(`${url}/check`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+          ),
+        );
+      }
+      const known = item.known?.axum;
+      const difference = judgeAnswers(
+        known,
+        await typescriptAnswers(item),
+        actual,
+      );
+      if (difference === undefined) {
+        answerRows.push(
+          `answers ${item.name} (axum): ${
+            known
+              ? `differ as known (${known.issue}) at ${known.differ.join(", ")}`
+              : "the same"
+          }`,
+        );
+      } else {
+        answersWrong++;
+        console.error(`answers ${item.name} (axum): ${difference}`);
+      }
+    } finally {
+      server.kill();
+      await server.status;
+      await server.stdout.cancel().catch(() => {});
+    }
+  }
+  for (const row of answerRows) console.log(row);
+  if (answersWrong > 0) {
+    throw new Error(
+      `${answersWrong} answer cases are not answered as expected`,
+    );
   }
 } finally {
   await Deno.remove(`${crate}/examples`, { recursive: true });
