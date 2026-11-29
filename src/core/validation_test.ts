@@ -1,4 +1,4 @@
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import { z } from "zod";
 import { parseSearchParams, validateRequest } from "./validation.ts";
 
@@ -91,6 +91,52 @@ Deno.test("validateRequest returns error for invalid JSON", async () => {
     assertEquals(result.type, "json");
     assertEquals(result.error, "Invalid JSON body");
   }
+});
+
+interface Tree {
+  name: string;
+  children: Tree[];
+}
+const Tree: z.ZodType<Tree> = z.object({
+  name: z.string(),
+  get children() {
+    return z.array(Tree);
+  },
+});
+
+Deno.test("validateRequest refuses JSON nested deeper than it can check as unreadable", async () => {
+  let deep: Tree = { name: "leaf", children: [] };
+  for (let level = 1; level < 100_000; level++) {
+    deep = { name: "n", children: [deep] };
+  }
+  const result = await validateRequest(
+    { json: () => Promise.resolve(deep), url: "http://x/", params: {} },
+    { body: Tree },
+    "POST",
+  );
+  assertEquals(result, {
+    success: false,
+    error: "Invalid JSON body",
+    type: "json",
+    issues: [],
+  });
+});
+
+Deno.test("validateRequest lets a RangeError of the schema's own through", async () => {
+  // Thrown by a refinement: a bug of the schema, not a request too deep.
+  const body = z.object({ n: z.number() }).refine(() => {
+    throw new RangeError("not a valid count");
+  });
+  await assertRejects(
+    () =>
+      validateRequest(
+        { json: () => Promise.resolve({ n: 1 }), url: "http://x/", params: {} },
+        { body },
+        "POST",
+      ),
+    RangeError,
+    "not a valid count",
+  );
 });
 
 Deno.test("validateRequest validates query params", async () => {

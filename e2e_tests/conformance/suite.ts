@@ -657,6 +657,23 @@ export function conformance(
     ]);
   });
 
+  test("a body nested deeper than the server reads is refused as one it cannot read", async () => {
+    // Each server reads JSON to a depth of its own (the JavaScript stack,
+    // Python's recursion limit, serde_json's 128 levels), far below this
+    // one. Past it, the body is one the server cannot read: a 400, as a
+    // parser with a nesting limit refuses it (RFC 8259, 9), not a 500.
+    let tree = '{"name":"leaf","children":[]}';
+    for (let level = 1; level < 10_000; level++) {
+      tree = `{"name":"n","children":[${tree}]}`;
+    }
+    const response = await send("POST", "/api/trees", tree);
+    assertEquals([response.status, await response.json()], [400, {
+      error: "Invalid JSON body",
+      in: "json",
+      issues: [],
+    }]);
+  });
+
   test("shapes another language has to find a way to say", async () => {
     const api = client();
     const odd = {
