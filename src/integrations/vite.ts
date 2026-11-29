@@ -20,9 +20,12 @@ export interface OpenApiPluginOptions extends GeneratorOptions {
   /** Output path for the spec file. Default: static/openapi.json */
   readonly outputPath?: string | undefined;
   /**
-   * Fail the build when the spec cannot be generated. Default: false, which
-   * logs the error and lets the build finish without (or with a stale) spec.
-   * Enabling it also enables `strict`.
+   * Fail the build when the spec cannot be generated: a route file that
+   * cannot be imported, two operations with one `operationId`, an output
+   * that cannot be written. Default: true. `false` logs the error and lets
+   * the build finish without the spec, or with the one of an earlier build;
+   * it also makes `strict` default to false, so that a route that cannot be
+   * imported is left out of the spec.
    */
   readonly failOnError?: boolean | undefined;
 }
@@ -36,8 +39,9 @@ export interface ProtocolTypesPluginOptions {
   /** Path to deno.json config (for import map resolution) */
   readonly config?: string | undefined;
   /**
-   * Fail the build when the types cannot be generated. Default: false, which
-   * logs the error and lets the build finish without (or with stale) types.
+   * Fail the build when the types cannot be generated. Default: true.
+   * `false` logs the error and lets the build finish without the types, or
+   * with the ones of an earlier build.
    */
   readonly failOnError?: boolean | undefined;
 }
@@ -52,7 +56,7 @@ export function protocolTypesPlugin(
     protocolModule,
     outputPath = "src/protocol-types.ts",
     config,
-    failOnError = false,
+    failOnError = true,
   } = options;
 
   return {
@@ -72,11 +76,14 @@ export function protocolTypesPlugin(
         await writeFile(outputPath, output);
         console.log(`\x1b[32m✓\x1b[0m Generated ${outputPath}`);
       } catch (error) {
-        if (failOnError) throw error;
-        console.error(
-          `\x1b[31m✗\x1b[0m Failed to generate protocol types:`,
-          error,
+        const failure = new Error(
+          `typed-endpoints: cannot generate ${outputPath} from ${protocolModule}: ${
+            messageOf(error)
+          }`,
+          { cause: error },
         );
+        if (failOnError) throw failure;
+        console.error(`\x1b[31m✗\x1b[0m ${failure.message}`);
       }
     },
   };
@@ -89,10 +96,10 @@ export function protocolTypesPlugin(
 export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
   const {
     outputPath = "static/openapi.json",
-    failOnError = false,
+    failOnError = true,
     ...generatorOptions
   } = options;
-  if (failOnError) generatorOptions.strict ??= true;
+  const strict = generatorOptions.strict ?? failOnError;
 
   return {
     name: "typed-endpoints-openapi",
@@ -100,7 +107,7 @@ export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
 
     async closeBundle() {
       try {
-        const spec = await generateOpenApiSpec(generatorOptions);
+        const spec = await generateOpenApiSpec({ ...generatorOptions, strict });
 
         // Ensure output directory exists
         await mkdir(dirname(outputPath), { recursive: true });
@@ -111,12 +118,18 @@ export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
         );
         console.log(`\x1b[32m✓\x1b[0m Generated ${outputPath}`);
       } catch (error) {
-        if (failOnError) throw error;
-        console.error(
-          `\x1b[31m✗\x1b[0m Failed to generate OpenAPI spec:`,
-          error,
+        const failure = new Error(
+          `typed-endpoints: cannot generate ${outputPath}: ${messageOf(error)}`,
+          { cause: error },
         );
+        if (failOnError) throw failure;
+        console.error(`\x1b[31m✗\x1b[0m ${failure.message}`);
       }
     },
   };
+}
+
+/** The message of a thrown value, whatever was thrown. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

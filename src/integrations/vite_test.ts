@@ -58,16 +58,17 @@ Deno.test("openApiPlugin closeBundle creates nested directories", async () => {
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("openApiPlugin closeBundle does not throw on spec generation failure", async () => {
+Deno.test("openApiPlugin closeBundle does not throw with failOnError: false", async () => {
   const plugin = openApiPlugin({
     routesDir: "nonexistent/directory",
     outputPath: "/tmp/typed-endpoints-test-never-written.json",
+    failOnError: false,
   });
 
   // deno-lint-ignore no-explicit-any
   const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
 
-  // Should not throw — errors are caught and logged
+  // Lenient: the error is logged, and the build goes on.
   await closeBundle();
 });
 
@@ -153,16 +154,17 @@ Deno.test("protocolTypesPlugin closeBundle creates nested directories", async ()
   await Deno.remove(tmpDir, { recursive: true });
 });
 
-Deno.test("protocolTypesPlugin closeBundle does not throw on bad module", async () => {
+Deno.test("protocolTypesPlugin closeBundle does not throw with failOnError: false", async () => {
   const plugin = protocolTypesPlugin({
     protocolModule: "nonexistent/protocol.ts",
     outputPath: "/tmp/typed-endpoints-test-never-written.ts",
+    failOnError: false,
   });
 
   // deno-lint-ignore no-explicit-any
   const closeBundle = (plugin as any).closeBundle as () => Promise<void>;
 
-  // Should not throw — errors are caught and logged
+  // Lenient: the error is logged, and the build goes on.
   await closeBundle();
 });
 
@@ -170,11 +172,10 @@ Deno.test("protocolTypesPlugin closeBundle does not throw on bad module", async 
 // failOnError
 // =============================================================================
 
-Deno.test("openApiPlugin closeBundle rejects on failure when failOnError is set", async () => {
+Deno.test("openApiPlugin closeBundle rejects on failure by default", async () => {
   const plugin = openApiPlugin({
     routesDir: "nonexistent/directory",
     outputPath: "/tmp/typed-endpoints-test-never-written.json",
-    failOnError: true,
   });
 
   // deno-lint-ignore no-explicit-any
@@ -182,11 +183,10 @@ Deno.test("openApiPlugin closeBundle rejects on failure when failOnError is set"
   await assertRejects(() => closeBundle());
 });
 
-Deno.test("protocolTypesPlugin closeBundle rejects on failure when failOnError is set", async () => {
+Deno.test("protocolTypesPlugin closeBundle rejects on failure by default", async () => {
   const plugin = protocolTypesPlugin({
     protocolModule: "nonexistent/protocol.ts",
     outputPath: "/tmp/typed-endpoints-test-never-written.ts",
-    failOnError: true,
   });
 
   // deno-lint-ignore no-explicit-any
