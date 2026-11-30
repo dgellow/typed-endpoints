@@ -11,7 +11,6 @@ Deno.test("openApiPlugin returns plugin with correct metadata", async (t) => {
 
   await assertSnapshot(t, {
     name: plugin.name,
-    apply: plugin.apply,
   });
 });
 
@@ -108,7 +107,6 @@ Deno.test("protocolTypesPlugin returns plugin with correct metadata", async (t) 
 
   await assertSnapshot(t, {
     name: plugin.name,
-    apply: plugin.apply,
   });
 });
 

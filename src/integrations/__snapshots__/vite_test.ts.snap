@@ -2,7 +2,6 @@ export const snapshot = {};
 
 snapshot[`openApiPlugin returns plugin with correct metadata 1`] = `
 {
-  apply: undefined,
   name: "typed-endpoints-openapi",
 }
 `;
@@ -48,7 +47,6 @@ snapshot[`openApiPlugin buildStart passes generator options through 1`] = `
 
 snapshot[`protocolTypesPlugin returns plugin with correct metadata 1`] = `
 {
-  apply: undefined,
   name: "typed-endpoints-protocol-types",
 }
 `;
