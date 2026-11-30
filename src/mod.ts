@@ -162,6 +162,8 @@ export {
   type ProtocolTypesPluginOptions,
   typesPlugin,
   type TypesPluginOptions,
+  type ViteDevServerLike,
+  type VitePlugin,
 } from "./integrations/vite.ts";
 
 // Route handlers for any framework

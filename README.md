@@ -1864,6 +1864,11 @@ A file that cannot be generated fails `vite build` (`failOnError`, default
 true). In `vite dev` the error is logged, naming the file, and the server goes
 on; the file is written again at the change that fixes it.
 
+The plugins are plugins of Vite 7 and of Vite 8: they are declared by the hooks
+they have (`VitePlugin`), not with the `Plugin` type of one Vite, so they go in
+the `plugins` of a Fresh application, whose Vite plugin asks for Vite 7. They
+are exported by the package and by `@dgellow/typed-endpoints/vite`.
+
 In `vite dev` on Deno, each regeneration imports the route files in a new
 subprocess with the `config` given, or else the `deno.json` of the Vite root, so
 that a change to a module a route imports is seen. Without one (or on Node and

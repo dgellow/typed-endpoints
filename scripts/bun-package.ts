@@ -25,7 +25,9 @@ const lock = JSON.parse(
 const dependencies: Record<string, string> = {};
 for (const [name, specifier] of Object.entries(config.imports)) {
   const match = /^npm:(.+)@([^@]+)$/.exec(specifier);
-  if (!match || name === "vite") continue;
+  // Vite (8, and 7 as `vite7`) is a test dependency: the plugins name no
+  // type of it.
+  if (!match || name === "vite" || name === "vite7") continue;
   const resolved = lock.specifiers[specifier];
   if (!resolved) {
     throw new Error(`deno.lock has no version for ${specifier}`);

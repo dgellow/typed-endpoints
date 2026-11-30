@@ -14,17 +14,54 @@
  * when its content changes, and is replaced whole: a reader sees the old
  * file or the new one.
  *
+ * A plugin is declared by the members it has (`VitePlugin`), not with
+ * Vite's own `Plugin` type: an application's Vite is the version its
+ * framework asks for (Fresh's plugin asks for Vite 7), and a `Plugin` of
+ * another version is not one of its plugins.
+ *
  * @module
  */
 
 import { stat } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
-import type { Plugin, ViteDevServer } from "vite";
 import { isDraftOf, writeGenerated } from "../core/generated_file.ts";
 import { generateOpenApiSpec, type GeneratorOptions } from "../core/openapi.ts";
 import { isDeno } from "../core/runtime.ts";
 import { generateProtocolTypesFromModule } from "../protocol/typegen.ts";
 import { generateTypes, type TypeGenOptions } from "../tsgen/generate.ts";
+
+/**
+ * The dev server, by what the plugins read of it: its root and logger,
+ * and the watcher of its files.
+ */
+export interface ViteDevServerLike {
+  readonly config: {
+    readonly root: string;
+    readonly logger: {
+      info(message: string, options?: { timestamp?: boolean }): void;
+      error(message: string, options?: { timestamp?: boolean }): void;
+    };
+  };
+  readonly watcher: {
+    add(paths: string | readonly string[]): unknown;
+    on(
+      event: "all",
+      listener: (event: string, path: string) => void,
+    ): unknown;
+  };
+}
+
+/**
+ * A Vite plugin, by the hooks these plugins have. Any Vite from 7 on
+ * takes it as one of its plugins: the type names no type of Vite's, so it
+ * is the same whatever version the application has.
+ */
+export interface VitePlugin {
+  readonly name: string;
+  configResolved(config: { readonly command: "build" | "serve" }): void;
+  buildStart(): Promise<void>;
+  configureServer(server: ViteDevServerLike): Promise<void>;
+}
 
 /** What every plugin takes besides what it generates. */
 export interface GeneratingPluginOptions {
@@ -81,7 +118,7 @@ export interface ProtocolTypesPluginOptions extends GeneratingPluginOptions {
  * Vite plugin that writes the OpenAPI spec of the routes marked `public`,
  * and of the protocols of the modules `protocols` names (`x-protocols`).
  */
-export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
+export function openApiPlugin(options: OpenApiPluginOptions = {}): VitePlugin {
   const {
     outputPath = "static/openapi.json",
     failOnError = true,
@@ -116,7 +153,7 @@ export function openApiPlugin(options: OpenApiPluginOptions = {}): Plugin {
  * client's `Api` and route table, or the route table of the HTTP executor
  * (`format`), as the CLI does.
  */
-export function typesPlugin(options: TypesPluginOptions): Plugin {
+export function typesPlugin(options: TypesPluginOptions): VitePlugin {
   const { output, failOnError = true, watch = [], ...typeOptions } = options;
   return generatingPlugin({
     name: "typed-endpoints-types",
@@ -133,7 +170,7 @@ export function typesPlugin(options: TypesPluginOptions): Plugin {
  */
 export function protocolTypesPlugin(
   options: ProtocolTypesPluginOptions,
-): Plugin {
+): VitePlugin {
   const {
     protocolModule,
     outputPath = "src/protocol-types.ts",
@@ -175,7 +212,7 @@ interface Generating {
  * is generated from. Runs never overlap; changes during a run make one
  * more run after it.
  */
-function generatingPlugin(generating: Generating): Plugin {
+function generatingPlugin(generating: Generating): VitePlugin {
   const { name, output, source, failOnError } = generating;
   const outputPath = resolve(output);
   let command: "build" | "serve" = "build";
@@ -215,7 +252,7 @@ function generatingPlugin(generating: Generating): Plugin {
       }
     },
 
-    async configureServer(server: ViteDevServer) {
+    async configureServer(server: ViteDevServerLike) {
       devConfig = generating.config ??
         (isDeno() ? await denoConfigIn(server.config.root) : undefined);
       const watched = generating.watched.map((path) => resolve(path));
