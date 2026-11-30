@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.3.0
+
+### Features
+
+- **protocol:** a mapped value can go through a transform: prefix() (#101)
+- **protocol:** a step made from an endpoint takes its headers, and sends them\
+  (#100)
+- **openapi:** the spec lists the protocols of the modules it is given (#99)
+- request headers in the generated FastAPI and axum servers and clients (#95)
+- **vite:** the plugins write their files in vite dev too, and typesPlugin()\
+  (#94)
+- **cli:** an openapi format, and --check for a generated file in CI (#93)
+- request headers are declared, validated and typed (#91)
+- **openapi:** an event stream is described by its events, in 3.1 or 3.2 (#88)
+
+### Bug Fixes
+
+- **python:** the open points of the review of the generated modules (#97)
+- **vite:** a generated file is replaced whole, never seen half-written (#96)
+- a body is read as JSON only when its Content-Type says it is (#92)
+- **openapi:** a recursive schema no longer crashes generation; a query list is\
+  not required (#89)
+- **core:** a body nested too deep to check is a 400, not a 500 (#87)
+- the package publishes without slow types (#86)
+- **vite:** a build whose generation fails fails (#85)
+- **tsgen:** the client format writes every status; the types format, headers\
+  (#83)
+- **core:** a declared content-type replaces application/json (#82)
+- **client:** an answer without a body resolves with nothing (#81)
+- **core:** a wrapped or piped header schema is the object it parses to (#79)
+- **client:** a create, update or replace without a body takes none (#78)
+
+### Other Changes
+
+- Vite: the plugins are plugins of Vite 7 and of Vite 8 (#108)
+- Rust: a default function that is always Some says why it returns an Option\
+  (#107)
+- Rust: which references are boxed follows from the graph, not from the walk\
+  (#106)
+- Names: taken in one order, whatever the order of the operations (#105)
+- Corpus: answer cases, the servers asked what the TypeScript handlers are\
+  asked (#104)
+- Corpus: small APIs that each break one assumption, through every target's\
+  tools (#103)
+- Codegen: a benchmark, one module graph for the routes, indexed lookups, no\
+  stack overflow in axum (#102)
+
+### Code Refactoring
+
+- one route loader for every generator (#98)
+
+### Documentation
+
+- the README's examples are compiled by ./scripts/lint (#90)
+- write the changelog's non-ASCII characters as HTML entities (#84)
+
 ## 0.2.2
 
 ### Chores
