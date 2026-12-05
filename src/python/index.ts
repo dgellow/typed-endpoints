@@ -17,6 +17,7 @@
 import { writeFile } from "node:fs/promises";
 
 import { generateContract } from "../contract/index.ts";
+import type { UnportableChecks } from "../contract/checks.ts";
 import type { RouteOptions } from "../tsgen/generate.ts";
 import { renderPythonClient } from "./client.ts";
 import { renderFastApi } from "./fastapi.ts";
@@ -36,6 +37,12 @@ export {
 export interface GenerateFastApiOptions extends RouteOptions {
   /** File to write the Python module to. */
   readonly output?: string | undefined;
+  /**
+   * What to do with a check no generated server can run (`refine()`,
+   * `z.url()`, `trim()`): refuse the contract (the default), or leave the
+   * check out and accept what it would refuse.
+   */
+  readonly unportableChecks?: UnportableChecks | undefined;
 }
 
 /**
@@ -54,6 +61,7 @@ export async function generateFastApi(
   });
   const source = renderFastApi(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),
+    unportableChecks: options.unportableChecks,
   });
   if (options.output) await writeFile(options.output, source);
   return source;

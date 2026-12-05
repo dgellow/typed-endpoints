@@ -1365,7 +1365,7 @@ async fn whoami_list<H: Handlers>(
 /// checks their requests and responses against.
 #[rustfmt::skip]
 mod contract {
-    use super::runtime::{Additional, Literal, Operation, Pattern, Schema, Type};
+    use super::runtime::{Additional, Check, IntegerWords, LengthWords, Literal, Operation, Pattern, Rule, Schema, Type};
 
     pub(super) static ECHO_RETRIEVE: Operation = Operation {
         name: "GET /api/echo/{+path}",
@@ -1520,12 +1520,7 @@ mod contract {
     pub(super) static ECHO_RETRIEVE_HEADERS200: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("x-segments", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("x-segments", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
             ("x-share", Schema { types: &[Type::Number], ..Schema::ANY }),
             ("x-nested", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("x-said", Schema { types: &[Type::String], ..Schema::ANY }),
@@ -1566,42 +1561,18 @@ mod contract {
     pub(super) static EDGES_CREATE_BODY: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("short", Schema { types: &[Type::String], max_length: Some(4), ..Schema::ANY }),
-            ("digits", Schema { types: &[Type::String], pattern: Some(&PATTERN_1), ..Schema::ANY }),
-            ("plain", Schema { types: &[Type::String], pattern: Some(&PATTERN_2), ..Schema::ANY }),
-            ("word", Schema { types: &[Type::String], pattern: Some(&PATTERN_3), ..Schema::ANY }),
-            ("count", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
-            ("step", Schema { types: &[Type::Number], multiple_of: Some(0.1), ..Schema::ANY }),
-            ("huge", Schema {
-                types: &[Type::Number],
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("short", Schema { types: &[Type::String], checks: CHECKS_2, ..Schema::ANY }),
+            ("digits", Schema { types: &[Type::String], checks: CHECKS_3, ..Schema::ANY }),
+            ("plain", Schema { types: &[Type::String], checks: CHECKS_4, ..Schema::ANY }),
+            ("word", Schema { types: &[Type::String], checks: CHECKS_5, ..Schema::ANY }),
+            ("count", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
+            ("step", Schema { types: &[Type::Number], checks: CHECKS_6, ..Schema::ANY }),
+            ("huge", Schema { types: &[Type::Number], checks: CHECKS_7, ..Schema::ANY }),
             ("flag", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("maybe", Schema { types: &[Type::String, Type::Null], ..Schema::ANY }),
-            ("when", Schema {
-                types: &[Type::String],
-                pattern: Some(&PATTERN_4),
-                format: Some("date-time"),
-                ..Schema::ANY
-            }),
-            ("id", Schema {
-                types: &[Type::String],
-                pattern: Some(&PATTERN_5),
-                format: Some("uuid"),
-                ..Schema::ANY
-            }),
-            ("email", Schema {
-                types: &[Type::String],
-                pattern: Some(&PATTERN_6),
-                format: Some("email"),
-                ..Schema::ANY
-            }),
+            ("when", Schema { types: &[Type::String], checks: CHECKS_8, ..Schema::ANY }),
+            ("id", Schema { types: &[Type::String], checks: CHECKS_9, ..Schema::ANY }),
+            ("email", Schema { types: &[Type::String], checks: CHECKS_10, ..Schema::ANY }),
         ]),
         ..Schema::ANY
     };
@@ -1615,12 +1586,7 @@ mod contract {
                 ..Schema::ANY
             }),
             ("maybe", Schema { types: &[Type::String, Type::Null], ..Schema::ANY }),
-            ("count", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("count", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         required: &["received"],
         additional: Additional::Refused,
@@ -1631,12 +1597,7 @@ mod contract {
         types: &[Type::Object],
         properties: Some(&[
             ("cursor", Schema { types: &[Type::String], ..Schema::ANY }),
-            ("limit", Schema {
-                types: &[Type::Integer],
-                minimum: Some(1.0),
-                maximum: Some(100.0),
-                ..Schema::ANY
-            }),
+            ("limit", Schema { types: &[Type::Integer], checks: CHECKS_11, ..Schema::ANY }),
             ("tag", Schema {
                 types: &[Type::Array],
                 items: Some(&Schema { types: &[Type::String], ..Schema::ANY }),
@@ -1664,26 +1625,16 @@ mod contract {
     pub(super) static NOTES_LIST_RESPONSE_NOTE: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("title", Schema {
-                types: &[Type::String],
-                min_length: Some(1),
-                max_length: Some(40),
-                ..Schema::ANY
-            }),
+            ("title", Schema { types: &[Type::String], checks: CHECKS_12, ..Schema::ANY }),
             ("tags", Schema {
                 types: &[Type::Array],
-                max_items: Some(4),
-                items: Some(&Schema { types: &[Type::String], min_length: Some(1), ..Schema::ANY }),
+                checks: CHECKS_2,
+                items: Some(&Schema { types: &[Type::String], checks: CHECKS_13, ..Schema::ANY }),
                 ..Schema::ANY
             }),
             ("pinned", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("id", Schema { types: &[Type::String], ..Schema::ANY }),
-            ("likes", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("likes", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         required: &["title", "tags", "id", "likes"],
         additional: Additional::Refused,
@@ -1693,16 +1644,11 @@ mod contract {
     pub(super) static NOTES_CREATE_BODY: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("title", Schema {
-                types: &[Type::String],
-                min_length: Some(1),
-                max_length: Some(40),
-                ..Schema::ANY
-            }),
+            ("title", Schema { types: &[Type::String], checks: CHECKS_12, ..Schema::ANY }),
             ("tags", Schema {
                 types: &[Type::Array],
-                max_items: Some(4),
-                items: Some(&Schema { types: &[Type::String], min_length: Some(1), ..Schema::ANY }),
+                checks: CHECKS_2,
+                items: Some(&Schema { types: &[Type::String], checks: CHECKS_13, ..Schema::ANY }),
                 ..Schema::ANY
             }),
             ("pinned", Schema { types: &[Type::Boolean], ..Schema::ANY }),
@@ -1719,26 +1665,16 @@ mod contract {
     pub(super) static NOTES_CREATE_RESPONSE_NOTE: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("title", Schema {
-                types: &[Type::String],
-                min_length: Some(1),
-                max_length: Some(40),
-                ..Schema::ANY
-            }),
+            ("title", Schema { types: &[Type::String], checks: CHECKS_12, ..Schema::ANY }),
             ("tags", Schema {
                 types: &[Type::Array],
-                max_items: Some(4),
-                items: Some(&Schema { types: &[Type::String], min_length: Some(1), ..Schema::ANY }),
+                checks: CHECKS_2,
+                items: Some(&Schema { types: &[Type::String], checks: CHECKS_13, ..Schema::ANY }),
                 ..Schema::ANY
             }),
             ("pinned", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("id", Schema { types: &[Type::String], ..Schema::ANY }),
-            ("likes", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("likes", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         required: &["title", "tags", "id", "likes"],
         additional: Additional::Refused,
@@ -1748,12 +1684,7 @@ mod contract {
     pub(super) static NOTES_CREATE_HEADERS201: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("location", Schema {
-                types: &[Type::String],
-                pattern: Some(&PATTERN_7),
-                format: Some("starts_with"),
-                ..Schema::ANY
-            }),
+            ("location", Schema { types: &[Type::String], checks: CHECKS_14, ..Schema::ANY }),
         ]),
         required: &["location"],
         additional: Additional::Refused,
@@ -1787,7 +1718,7 @@ mod contract {
     pub(super) static NOTES_DELETE_BODY: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("reason", Schema { types: &[Type::String], min_length: Some(3), ..Schema::ANY }),
+            ("reason", Schema { types: &[Type::String], checks: CHECKS_15, ..Schema::ANY }),
         ]),
         required: &["reason"],
         ..Schema::ANY
@@ -1827,7 +1758,7 @@ mod contract {
     pub(super) static NOTES_RETRIEVE_HEADERS200: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("etag", Schema { types: &[Type::String], pattern: Some(&PATTERN_8), ..Schema::ANY }),
+            ("etag", Schema { types: &[Type::String], checks: CHECKS_16, ..Schema::ANY }),
         ]),
         required: &["etag"],
         additional: Additional::Refused,
@@ -1843,8 +1774,7 @@ mod contract {
             ("2fa", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("pair", Schema {
                 types: &[Type::Array],
-                min_items: Some(2),
-                max_items: Some(2),
+                checks: CHECKS_17,
                 prefix_items: Some(&[
                     Schema { types: &[Type::String], ..Schema::ANY },
                     Schema { types: &[Type::Number], ..Schema::ANY },
@@ -1853,12 +1783,7 @@ mod contract {
             }),
             ("scores", Schema {
                 types: &[Type::Object],
-                additional: Additional::Each(&Schema {
-                    types: &[Type::Integer],
-                    minimum: Some(-9_007_199_254_740_991.0),
-                    maximum: Some(9_007_199_254_740_991.0),
-                    ..Schema::ANY
-                }),
+                additional: Additional::Each(&Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
                 ..Schema::ANY
             }),
             ("loose", Schema {
@@ -1887,12 +1812,7 @@ mod contract {
             ("expr", Schema { reference: Some(&ODD_CREATE_BODY_SCHEMA2), ..Schema::ANY }),
             ("limit", Schema {
                 any_of: Some(&[
-                    Schema {
-                        types: &[Type::Integer],
-                        minimum: Some(-9_007_199_254_740_991.0),
-                        maximum: Some(9_007_199_254_740_991.0),
-                        ..Schema::ANY
-                    },
+                    Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY },
                     Schema { types: &[Type::Null], ..Schema::ANY },
                 ]),
                 ..Schema::ANY
@@ -1981,8 +1901,7 @@ mod contract {
             ("2fa", Schema { types: &[Type::Boolean], ..Schema::ANY }),
             ("pair", Schema {
                 types: &[Type::Array],
-                min_items: Some(2),
-                max_items: Some(2),
+                checks: CHECKS_17,
                 prefix_items: Some(&[
                     Schema { types: &[Type::String], ..Schema::ANY },
                     Schema { types: &[Type::Number], ..Schema::ANY },
@@ -1991,12 +1910,7 @@ mod contract {
             }),
             ("scores", Schema {
                 types: &[Type::Object],
-                additional: Additional::Each(&Schema {
-                    types: &[Type::Integer],
-                    minimum: Some(-9_007_199_254_740_991.0),
-                    maximum: Some(9_007_199_254_740_991.0),
-                    ..Schema::ANY
-                }),
+                additional: Additional::Each(&Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
                 ..Schema::ANY
             }),
             ("loose", Schema {
@@ -2025,12 +1939,7 @@ mod contract {
             ("expr", Schema { reference: Some(&ODD_CREATE_RESPONSE_SCHEMA2), ..Schema::ANY }),
             ("limit", Schema {
                 any_of: Some(&[
-                    Schema {
-                        types: &[Type::Integer],
-                        minimum: Some(-9_007_199_254_740_991.0),
-                        maximum: Some(9_007_199_254_740_991.0),
-                        ..Schema::ANY
-                    },
+                    Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY },
                     Schema { types: &[Type::Null], ..Schema::ANY },
                 ]),
                 ..Schema::ANY
@@ -2131,11 +2040,7 @@ mod contract {
                                 constant: Some(Literal::Text("circle")),
                                 ..Schema::ANY
                             }),
-                            ("radius", Schema {
-                                types: &[Type::Number],
-                                exclusive_minimum: Some(0.0),
-                                ..Schema::ANY
-                            }),
+                            ("radius", Schema { types: &[Type::Number], checks: CHECKS_18, ..Schema::ANY }),
                         ]),
                         required: &["kind", "radius"],
                         ..Schema::ANY
@@ -2148,16 +2053,8 @@ mod contract {
                                 constant: Some(Literal::Text("rect")),
                                 ..Schema::ANY
                             }),
-                            ("width", Schema {
-                                types: &[Type::Number],
-                                exclusive_minimum: Some(0.0),
-                                ..Schema::ANY
-                            }),
-                            ("height", Schema {
-                                types: &[Type::Number],
-                                exclusive_minimum: Some(0.0),
-                                ..Schema::ANY
-                            }),
+                            ("width", Schema { types: &[Type::Number], checks: CHECKS_18, ..Schema::ANY }),
+                            ("height", Schema { types: &[Type::Number], checks: CHECKS_18, ..Schema::ANY }),
                         ]),
                         required: &["kind", "width", "height"],
                         ..Schema::ANY
@@ -2222,30 +2119,10 @@ mod contract {
     pub(super) static TICKS_LIST_QUERY: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("count", Schema {
-                types: &[Type::Integer],
-                minimum: Some(0.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
-            ("failAt", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
-            ("badAt", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
-            ("pause", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("count", Schema { types: &[Type::Integer], checks: CHECKS_19, ..Schema::ANY }),
+            ("failAt", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
+            ("badAt", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
+            ("pause", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         ..Schema::ANY
     };
@@ -2253,12 +2130,7 @@ mod contract {
     pub(super) static TICKS_LIST_TICK_DATA: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("n", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("n", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         required: &["n"],
         additional: Additional::Refused,
@@ -2268,12 +2140,7 @@ mod contract {
     pub(super) static TICKS_LIST_DONE_DATA: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("total", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("total", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
         ]),
         required: &["total"],
         additional: Additional::Refused,
@@ -2293,12 +2160,7 @@ mod contract {
     pub(super) static TREES_CREATE_RESPONSE: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("depth", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("depth", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
             ("root", Schema { reference: Some(&TREES_CREATE_RESPONSE_SCHEMA0), ..Schema::ANY }),
         ]),
         required: &["depth", "root"],
@@ -2324,19 +2186,9 @@ mod contract {
     pub(super) static WHOAMI_LIST_REQUEST_HEADERS: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("authorization", Schema { types: &[Type::String], pattern: Some(&PATTERN_9), ..Schema::ANY }),
-            ("x-attempt", Schema {
-                types: &[Type::Integer],
-                minimum: Some(1.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
-            ("x-trace-id", Schema {
-                types: &[Type::String],
-                pattern: Some(&PATTERN_5),
-                format: Some("uuid"),
-                ..Schema::ANY
-            }),
+            ("authorization", Schema { types: &[Type::String], checks: CHECKS_20, ..Schema::ANY }),
+            ("x-attempt", Schema { types: &[Type::Integer], checks: CHECKS_21, ..Schema::ANY }),
+            ("x-trace-id", Schema { types: &[Type::String], checks: CHECKS_9, ..Schema::ANY }),
         ]),
         required: &["authorization"],
         ..Schema::ANY
@@ -2346,12 +2198,7 @@ mod contract {
         types: &[Type::Object],
         properties: Some(&[
             ("token", Schema { types: &[Type::String], ..Schema::ANY }),
-            ("attempt", Schema {
-                types: &[Type::Integer],
-                minimum: Some(-9_007_199_254_740_991.0),
-                maximum: Some(9_007_199_254_740_991.0),
-                ..Schema::ANY
-            }),
+            ("attempt", Schema { types: &[Type::Integer], checks: CHECKS_1, ..Schema::ANY }),
             ("traceId", Schema { types: &[Type::String], ..Schema::ANY }),
         ]),
         required: &["token", "attempt"],
@@ -2359,8 +2206,225 @@ mod contract {
         ..Schema::ANY
     };
 
+    static CHECKS_1: &[Check] = &[
+        Check::new(Rule::NumberFormat {
+            minimum: -9_007_199_254_740_991.0,
+            maximum: 9_007_199_254_740_991.0,
+            integer: Some(IntegerWords {
+                not_integer: "Invalid input: expected int, received number",
+                unsafe_small: "Too small: expected int to be >=-9007199254740991",
+                unsafe_big: "Too big: expected int to be <=9007199254740991",
+            }),
+            too_small: "Too small: expected number to be >=-9007199254740991",
+            too_big: "Too big: expected number to be <=9007199254740991",
+        }),
+    ];
+
+    static CHECKS_2: &[Check] = &[
+        Check::new(Rule::MaxLength {
+            maximum: 4,
+            message: LengthWords {
+                string: "Too big: expected string to have <=4 characters",
+                array: "Too big: expected array to have <=4 items",
+            },
+        }),
+    ];
+
+    static CHECKS_3: &[Check] = &[
+        Check::new(Rule::Pattern {
+            pattern: &PATTERN_1,
+            message: r"Invalid string: must match pattern /^\d+$/",
+        }),
+    ];
+
+    static CHECKS_4: &[Check] = &[
+        Check::new(Rule::Pattern {
+            pattern: &PATTERN_2,
+            message: r"Invalid string: must match pattern /^[\D]+$/",
+        }),
+    ];
+
+    static CHECKS_5: &[Check] = &[
+        Check::new(Rule::Pattern {
+            pattern: &PATTERN_3,
+            message: r"Invalid string: must match pattern /^(?!admin)\w+$/",
+        }),
+    ];
+
+    static CHECKS_6: &[Check] = &[
+        Check::new(Rule::MultipleOf {
+            value: 0.1,
+            message: "Invalid number: must be a multiple of 0.1",
+        }),
+    ];
+
+    static CHECKS_7: &[Check] = &[
+        Check::new(Rule::LessThan {
+            value: 9_007_199_254_740_991.0,
+            inclusive: true,
+            message: "Too big: expected number to be <=9007199254740991",
+        }),
+    ];
+
+    static CHECKS_8: &[Check] = &[
+        Check::new(Rule::Pattern { pattern: &PATTERN_4, message: "Invalid ISO datetime" }),
+    ];
+
+    static CHECKS_9: &[Check] = &[
+        Check::new(Rule::Pattern { pattern: &PATTERN_5, message: "Invalid UUID" }),
+    ];
+
+    static CHECKS_10: &[Check] = &[
+        Check::new(Rule::Pattern { pattern: &PATTERN_6, message: "Invalid email address" }),
+    ];
+
+    static CHECKS_11: &[Check] = &[
+        Check::new(Rule::NumberFormat {
+            minimum: -9_007_199_254_740_991.0,
+            maximum: 9_007_199_254_740_991.0,
+            integer: Some(IntegerWords {
+                not_integer: "Invalid input: expected int, received number",
+                unsafe_small: "Too small: expected int to be >=-9007199254740991",
+                unsafe_big: "Too big: expected int to be <=9007199254740991",
+            }),
+            too_small: "Too small: expected number to be >=-9007199254740991",
+            too_big: "Too big: expected number to be <=9007199254740991",
+        }),
+        Check::new(Rule::GreaterThan {
+            value: 1.0,
+            inclusive: true,
+            message: "Too small: expected number to be >=1",
+        }),
+        Check::new(Rule::LessThan {
+            value: 100.0,
+            inclusive: true,
+            message: "Too big: expected number to be <=100",
+        }),
+    ];
+
+    static CHECKS_12: &[Check] = &[
+        Check::new(Rule::MinLength {
+            minimum: 1,
+            message: LengthWords {
+                string: "Too small: expected string to have >=1 characters",
+                array: "Too small: expected array to have >=1 items",
+            },
+        }),
+        Check::new(Rule::MaxLength {
+            maximum: 40,
+            message: LengthWords {
+                string: "Too big: expected string to have <=40 characters",
+                array: "Too big: expected array to have <=40 items",
+            },
+        }),
+    ];
+
+    static CHECKS_13: &[Check] = &[
+        Check::new(Rule::MinLength {
+            minimum: 1,
+            message: LengthWords {
+                string: "Too small: expected string to have >=1 characters",
+                array: "Too small: expected array to have >=1 items",
+            },
+        }),
+    ];
+
+    static CHECKS_14: &[Check] = &[
+        Check::new(Rule::StartsWith {
+            prefix: "/api/notes/",
+            message: r#"Invalid string: must start with "/api/notes/""#,
+        }),
+    ];
+
+    static CHECKS_15: &[Check] = &[
+        Check::new(Rule::MinLength {
+            minimum: 3,
+            message: LengthWords {
+                string: "Too small: expected string to have >=3 characters",
+                array: "Too small: expected array to have >=3 items",
+            },
+        }),
+    ];
+
+    static CHECKS_16: &[Check] = &[
+        Check::new(Rule::Pattern {
+            pattern: &PATTERN_7,
+            message: r#"Invalid string: must match pattern /^"[!#-~]*"$/"#,
+        }),
+    ];
+
+    static CHECKS_17: &[Check] = &[
+        Check::new(Rule::MinLength {
+            minimum: 2,
+            message: LengthWords {
+                string: "Too small: expected string to have >=2 characters",
+                array: "Too small: expected array to have >=2 items",
+            },
+        }),
+        Check::new(Rule::MaxLength {
+            maximum: 2,
+            message: LengthWords {
+                string: "Too big: expected string to have <=2 characters",
+                array: "Too big: expected array to have <=2 items",
+            },
+        }),
+    ];
+
+    static CHECKS_18: &[Check] = &[
+        Check::new(Rule::GreaterThan {
+            value: 0.0,
+            inclusive: false,
+            message: "Too small: expected number to be >0",
+        }),
+    ];
+
+    static CHECKS_19: &[Check] = &[
+        Check::new(Rule::NumberFormat {
+            minimum: -9_007_199_254_740_991.0,
+            maximum: 9_007_199_254_740_991.0,
+            integer: Some(IntegerWords {
+                not_integer: "Invalid input: expected int, received number",
+                unsafe_small: "Too small: expected int to be >=-9007199254740991",
+                unsafe_big: "Too big: expected int to be <=9007199254740991",
+            }),
+            too_small: "Too small: expected number to be >=-9007199254740991",
+            too_big: "Too big: expected number to be <=9007199254740991",
+        }),
+        Check::new(Rule::GreaterThan {
+            value: 0.0,
+            inclusive: true,
+            message: "Too small: expected number to be >=0",
+        }),
+    ];
+
+    static CHECKS_20: &[Check] = &[
+        Check::new(Rule::Pattern {
+            pattern: &PATTERN_8,
+            message: r"Invalid string: must match pattern /^Bearer \S+$/",
+        }),
+    ];
+
+    static CHECKS_21: &[Check] = &[
+        Check::new(Rule::NumberFormat {
+            minimum: -9_007_199_254_740_991.0,
+            maximum: 9_007_199_254_740_991.0,
+            integer: Some(IntegerWords {
+                not_integer: "Invalid input: expected int, received number",
+                unsafe_small: "Too small: expected int to be >=-9007199254740991",
+                unsafe_big: "Too big: expected int to be <=9007199254740991",
+            }),
+            too_small: "Too small: expected number to be >=-9007199254740991",
+            too_big: "Too big: expected number to be <=9007199254740991",
+        }),
+        Check::new(Rule::GreaterThan {
+            value: 1.0,
+            inclusive: true,
+            message: "Too small: expected number to be >=1",
+        }),
+    ];
+
     /// Every pattern of the contract: compiled when the router is built.
-    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6, &PATTERN_7, &PATTERN_8, &PATTERN_9];
+    pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4, &PATTERN_5, &PATTERN_6, &PATTERN_7, &PATTERN_8];
 
     static PATTERN_1: Pattern = Pattern::new(r"^\d+$");
 
@@ -2374,11 +2438,9 @@ mod contract {
 
     static PATTERN_6: Pattern = Pattern::new(r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$");
 
-    static PATTERN_7: Pattern = Pattern::new(r"^\/api\/notes\/.*");
+    static PATTERN_7: Pattern = Pattern::new(r#"^"[!#-~]*"$"#);
 
-    static PATTERN_8: Pattern = Pattern::new(r#"^"[!#-~]*"$"#);
-
-    static PATTERN_9: Pattern = Pattern::new(r"^Bearer \S+$");
+    static PATTERN_8: Pattern = Pattern::new(r"^Bearer \S+$");
 }
 
 /// Checks requests and responses against the contract. The module's API is
@@ -2488,18 +2550,9 @@ mod runtime {
         /// constant of its own.
         pub(super) tag: Option<&'static str>,
         pub(super) all_of: Option<&'static [Schema]>,
-        pub(super) min_length: Option<usize>,
-        pub(super) max_length: Option<usize>,
-        /// A regular expression, as JavaScript reads it.
-        pub(super) pattern: Option<&'static Pattern>,
-        pub(super) format: Option<&'static str>,
-        pub(super) minimum: Option<f64>,
-        pub(super) maximum: Option<f64>,
-        pub(super) exclusive_minimum: Option<f64>,
-        pub(super) exclusive_maximum: Option<f64>,
-        pub(super) multiple_of: Option<f64>,
-        pub(super) min_items: Option<usize>,
-        pub(super) max_items: Option<usize>,
+        /// What the value has to satisfy besides its type, in the order
+        /// Zod checks it.
+        pub(super) checks: &'static [Check],
         /// The schema of every item of a list.
         pub(super) items: Option<&'static Schema>,
         /// The schemas of a tuple's items, by position.
@@ -2520,23 +2573,18 @@ mod runtime {
             any_of: None,
             tag: None,
             all_of: None,
-            min_length: None,
-            max_length: None,
-            pattern: None,
-            format: None,
-            minimum: None,
-            maximum: None,
-            exclusive_minimum: None,
-            exclusive_maximum: None,
-            multiple_of: None,
-            min_items: None,
-            max_items: None,
+            checks: &[],
             items: None,
             prefix_items: None,
             properties: None,
             required: &[],
             additional: Additional::Ignored,
         };
+
+        /// Whether it is of a list, which Zod caps (not of a tuple).
+        fn is_list(&self) -> bool {
+            matches!(self.types, [Type::Array]) && self.prefix_items.is_none()
+        }
 
         /// The schema itself, or the one it stands for.
         fn resolved(&'static self) -> &'static Schema {
@@ -2567,6 +2615,188 @@ mod runtime {
                 None => "nonoptional",
             }
         }
+    }
+
+    /// The words of an issue about a length, by what the value is: Zod
+    /// counts the characters of a string and the items of a list.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct LengthWords {
+        pub(super) string: &'static str,
+        pub(super) array: &'static str,
+    }
+
+    /// The words of the issues only an integer format raises.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct IntegerWords {
+        /// A number with a fraction: an issue that stops the checks after it.
+        pub(super) not_integer: &'static str,
+        /// A number below the least integer a JavaScript number holds
+        /// exactly.
+        pub(super) unsafe_small: &'static str,
+        /// A number above the greatest one.
+        pub(super) unsafe_big: &'static str,
+    }
+
+    /// What a check asks of a value, with the words of each issue it
+    /// raises, as the contract has them.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) enum Rule {
+        MinLength {
+            minimum: usize,
+            message: LengthWords,
+        },
+        MaxLength {
+            maximum: usize,
+            message: LengthWords,
+        },
+        LengthEquals {
+            length: usize,
+            too_small: LengthWords,
+            too_big: LengthWords,
+        },
+        GreaterThan {
+            value: f64,
+            inclusive: bool,
+            message: &'static str,
+        },
+        LessThan {
+            value: f64,
+            inclusive: bool,
+            message: &'static str,
+        },
+        MultipleOf {
+            value: f64,
+            message: &'static str,
+        },
+        /// A number of a format: an integer one or not, within
+        /// the format's bounds.
+        NumberFormat {
+            minimum: f64,
+            maximum: f64,
+            integer: Option<IntegerWords>,
+            too_small: &'static str,
+            too_big: &'static str,
+        },
+        Pattern {
+            pattern: &'static Pattern,
+            message: &'static str,
+        },
+        StartsWith {
+            prefix: &'static str,
+            message: &'static str,
+        },
+        EndsWith {
+            suffix: &'static str,
+            message: &'static str,
+        },
+        Includes {
+            infix: &'static str,
+            message: &'static str,
+        },
+    }
+
+    /// A check of the contract, in the order Zod runs the checks of a
+    /// schema.
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct Check {
+        rule: Rule,
+        /// Whether its issue stops the checks after it.
+        abort: bool,
+    }
+
+    impl Check {
+        pub(super) const fn new(rule: Rule) -> Self {
+            Self { rule, abort: false }
+        }
+
+        /// A check whose issue stops the checks after it.
+        pub(super) const fn aborting(rule: Rule) -> Self {
+            Self { rule, abort: true }
+        }
+
+        /// Whether it checks a length: of a string or a list, whatever
+        /// type the schema asks for.
+        fn is_length(&self) -> bool {
+            matches!(
+                self.rule,
+                Rule::MinLength { .. } | Rule::MaxLength { .. } | Rule::LengthEquals { .. }
+            )
+        }
+    }
+
+    /// Whether a number is a multiple of a step, as Zod decides: the
+    /// quotient is within four units in the last place of the nearest
+    /// integer. (Which of two is nearest to a half changes nothing: both
+    /// are a half away.)
+    fn is_multiple(amount: f64, step: f64) -> bool {
+        let ratio = amount / step;
+        if !ratio.is_finite() {
+            return false;
+        }
+        (ratio - ratio.round()).abs() < 4.0 * f64::EPSILON * ratio.abs().max(1.0)
+    }
+
+    /// The issue a check of one value raises for it, if it raises one:
+    /// none for a value of another type.
+    fn failure(rule: Rule, value: &Value) -> Option<(Code, &'static str)> {
+        let (fails, code, message) = match (rule, value) {
+            (
+                Rule::GreaterThan {
+                    value: bound,
+                    inclusive,
+                    message,
+                },
+                Value::Number(number),
+            ) => {
+                let amount = number.as_f64().unwrap_or(f64::NAN);
+                let above = if inclusive {
+                    amount >= bound
+                } else {
+                    amount > bound
+                };
+                (!above, Code::TooSmall, message)
+            }
+            (
+                Rule::LessThan {
+                    value: bound,
+                    inclusive,
+                    message,
+                },
+                Value::Number(number),
+            ) => {
+                let amount = number.as_f64().unwrap_or(f64::NAN);
+                let below = if inclusive {
+                    amount <= bound
+                } else {
+                    amount < bound
+                };
+                (!below, Code::TooBig, message)
+            }
+            (
+                Rule::MultipleOf {
+                    value: step,
+                    message,
+                },
+                Value::Number(number),
+            ) => {
+                let amount = number.as_f64().unwrap_or(f64::NAN);
+                (!is_multiple(amount, step), Code::NotMultipleOf, message)
+            }
+            (Rule::Pattern { pattern, message }, Value::String(text)) => {
+                (!pattern.matches(text), Code::InvalidFormat, message)
+            }
+            (Rule::StartsWith { prefix, message }, Value::String(text)) => {
+                (!text.starts_with(prefix), Code::InvalidFormat, message)
+            }
+            (Rule::EndsWith { suffix, message }, Value::String(text)) => {
+                (!text.ends_with(suffix), Code::InvalidFormat, message)
+            }
+            (Rule::Includes { infix, message }, Value::String(text)) => {
+                (!text.contains(infix), Code::InvalidFormat, message)
+            }
+            _ => return None,
+        };
+        fails.then_some((code, message))
     }
 
     // -------------------------------------------------------------------------
@@ -2695,13 +2925,21 @@ mod runtime {
         number.to_string()
     }
 
-    /// A JavaScript pattern as one this engine reads the same way.
+    /// A JavaScript pattern as one this engine reads the same way, with
+    /// the flags JavaScript read it with: m and s. (Under i, the generator
+    /// spells the pattern out without it.)
     ///
     /// In JavaScript, without the u flag, the classes for digits and word
     /// characters and the word boundary are ASCII; here they are Unicode
-    /// unless written out.
-    fn from_javascript(pattern: &str) -> String {
-        let mut out = String::with_capacity(pattern.len() + 8);
+    /// unless written out. With the m flag, ^ and $ are also either side
+    /// of a line terminator, which is one of four characters there and a
+    /// line feed here.
+    fn from_javascript(pattern: &str, flags: &str) -> String {
+        let mut out = String::with_capacity(pattern.len() + 16);
+        if flags.contains('s') {
+            out.push_str("(?s)");
+        }
+        let lines = flags.contains('m');
         let mut in_class = false;
         let mut chars = pattern.chars();
         while let Some(c) = chars.next() {
@@ -2732,6 +2970,8 @@ mod runtime {
                     in_class = false;
                     out.push(c);
                 }
+                '^' if lines && !in_class => out.push_str("(?:(?<=[\n\r\u{2028}\u{2029}])|\\A)"),
+                '$' if lines && !in_class => out.push_str("(?=[\n\r\u{2028}\u{2029}]|\\z)"),
                 _ => out.push(c),
             }
         }
@@ -2743,13 +2983,20 @@ mod runtime {
     #[derive(Debug)]
     pub(super) struct Pattern {
         source: &'static str,
+        flags: &'static str,
         compiled: OnceLock<Result<fancy_regex::Regex, String>>,
     }
 
     impl Pattern {
         pub(super) const fn new(source: &'static str) -> Self {
+            Self::with_flags(source, "")
+        }
+
+        /// A pattern JavaScript reads with flags: m, s.
+        pub(super) const fn with_flags(source: &'static str, flags: &'static str) -> Self {
             Self {
                 source,
+                flags,
                 compiled: OnceLock::new(),
             }
         }
@@ -2757,7 +3004,7 @@ mod runtime {
         /// The compiled pattern, or why it does not compile here.
         fn regex(&self) -> Result<&fancy_regex::Regex, &str> {
             let compiled = self.compiled.get_or_init(|| {
-                fancy_regex::Regex::new(&from_javascript(self.source))
+                fancy_regex::Regex::new(&from_javascript(self.source, self.flags))
                     .map_err(|error| error.to_string())
             });
             compiled.as_ref().map_err(String::as_str)
@@ -2791,22 +3038,6 @@ mod runtime {
         }
     }
 
-    /// A string format, as Zod names it in a message.
-    fn format_noun(format: &str) -> &str {
-        match format {
-            "date-time" => "ISO datetime",
-            "date" => "ISO date",
-            "time" => "ISO time",
-            "duration" => "ISO duration",
-            "email" => "email address",
-            "uuid" => "UUID",
-            "uri" => "URL",
-            "ipv4" => "IPv4 address",
-            "ipv6" => "IPv6 address",
-            other => other,
-        }
-    }
-
     /// A step from a value to one of its parts.
     #[derive(Debug, Clone, Copy)]
     enum Step<'a> {
@@ -2821,6 +3052,7 @@ mod runtime {
             issues: Vec::new(),
             path: Vec::new(),
             text,
+            stops: 0,
         };
         checker.check(schema, value);
         checker.issues
@@ -2841,10 +3073,19 @@ mod runtime {
         path: Vec<Step<'a>>,
         /// Whether the values arrived as text (a query, a path, headers).
         text: bool,
+        /// How many issues stop the checks after them: what Zod raises
+        /// with continue false.
+        stops: usize,
     }
 
     impl<'a> Checker<'a> {
         fn issue(&mut self, code: Code, message: impl Into<String>) {
+            self.raise(code, message, false);
+        }
+
+        /// Records an issue, which stops the checks after it if it says so.
+        fn raise(&mut self, code: Code, message: impl Into<String>, stops: bool) {
+            self.stops += usize::from(stops);
             let path = self
                 .path
                 .iter()
@@ -2919,25 +3160,142 @@ mod runtime {
                 }
                 return;
             };
-            if !self.has_type(schema, value, several) {
+            // Issues that stop the checks after them, raised before this
+            // value.
+            let before = self.stops;
+            if schema.is_list() && self.over_length(schema.checks, value) {
                 return;
             }
-
-            match value {
-                Value::String(text) => self.check_string(schema, text),
-                Value::Number(number) => {
-                    self.check_number(schema, number.as_f64().unwrap_or(f64::NAN));
+            let typed = self.has_type(schema, value, several);
+            if typed {
+                match value {
+                    Value::Array(items) => self.check_items(schema, items),
+                    Value::Object(members) => self.check_object(schema, members),
+                    _ => {}
                 }
-                Value::Array(items) => self.check_array(schema, items),
-                Value::Object(members) => self.check_object(schema, members),
-                Value::Null | Value::Bool(_) => {}
+                if let Some(parts) = schema.all_of {
+                    for part in parts {
+                        self.check(part, Some(value));
+                    }
+                }
             }
-            // What every part asks too, after the schema's own type and
-            // checks: a string with two patterns is a string first.
-            if let Some(parts) = schema.all_of {
-                for part in parts {
-                    self.check(part, Some(value));
+            for check in schema.checks {
+                let stopped = self.stops > before;
+                // A length is checked on a string or a list of any schema.
+                if check.is_length() {
+                    if !stopped {
+                        self.check_length(check, value);
+                    }
+                } else if typed && !stopped {
+                    self.run(check, value);
                 }
+            }
+        }
+
+        /// Whether a list is longer than its leading bounds allow. Such a
+        /// list gets the issue of the first bound it is over, and its items
+        /// are not looked at.
+        fn over_length(&mut self, checks: &[Check], value: &Value) -> bool {
+            let Value::Array(items) = value else {
+                return false;
+            };
+            let count = items.len();
+            let bounds = checks
+                .iter()
+                .map_while(|check| match check.rule {
+                    Rule::MinLength { .. } => Some(None),
+                    Rule::MaxLength { maximum, message } => Some(Some((maximum, message))),
+                    Rule::LengthEquals {
+                        length, too_big, ..
+                    } => Some(Some((length, too_big))),
+                    _ => None,
+                })
+                .flatten();
+            let over = bounds.clone().map(|(bound, _)| bound).min();
+            if over.is_none_or(|least| count <= least) {
+                return false;
+            }
+            if let Some((_, words)) = bounds.into_iter().find(|(bound, _)| count > *bound) {
+                self.raise(Code::TooBig, words.array, true);
+            }
+            true
+        }
+
+        fn check_length(&mut self, check: &Check, value: &Value) {
+            // A string in code points, as Zod counts it.
+            let (length, string) = match value {
+                Value::String(text) => (text.chars().count(), true),
+                Value::Array(items) => (items.len(), false),
+                _ => return,
+            };
+            let words = |words: LengthWords| if string { words.string } else { words.array };
+            match check.rule {
+                Rule::MinLength { minimum, message } if length < minimum => {
+                    self.raise(Code::TooSmall, words(message), check.abort);
+                }
+                Rule::MaxLength { maximum, message } if length > maximum => {
+                    self.raise(Code::TooBig, words(message), check.abort);
+                }
+                Rule::LengthEquals {
+                    length: wanted,
+                    too_small,
+                    ..
+                } if length < wanted => {
+                    self.raise(Code::TooSmall, words(too_small), check.abort);
+                }
+                Rule::LengthEquals {
+                    length: wanted,
+                    too_big,
+                    ..
+                } if length > wanted => {
+                    self.raise(Code::TooBig, words(too_big), check.abort);
+                }
+                _ => {}
+            }
+        }
+
+        /// Runs a check that is not of a length, on a value of the
+        /// schema's type.
+        fn run(&mut self, check: &Check, value: &Value) {
+            let stops = check.abort;
+            let (
+                Rule::NumberFormat {
+                    minimum,
+                    maximum,
+                    integer,
+                    too_small,
+                    too_big,
+                },
+                Value::Number(number),
+            ) = (check.rule, value)
+            else {
+                if let Some((code, message)) = failure(check.rule, value) {
+                    self.raise(code, message, stops);
+                }
+                return;
+            };
+            let amount = number.as_f64().unwrap_or(f64::NAN);
+            // An integer format refuses a fraction, then a number a
+            // JavaScript number does not hold exactly.
+            if let Some(words) = integer {
+                if amount.fract() != 0.0 {
+                    self.raise(Code::InvalidType, words.not_integer, true);
+                    return;
+                }
+                if amount > MAX_SAFE_INTEGER {
+                    self.raise(Code::TooBig, words.unsafe_big, stops);
+                    return;
+                }
+                if amount < -MAX_SAFE_INTEGER {
+                    self.raise(Code::TooSmall, words.unsafe_small, stops);
+                    return;
+                }
+            }
+            if amount < minimum {
+                self.raise(Code::TooSmall, too_small, stops);
+            }
+            if amount > maximum {
+                self.raise(Code::TooBig, too_big, stops);
             }
         }
 
@@ -2962,14 +3320,12 @@ mod runtime {
             }
             let expected = schema.expected();
             let numeric = schema.allows(Type::Integer) || schema.allows(Type::Number);
-            let received = if schema.allows(Type::Integer) && actual == Type::Number {
-                // The right kind and the wrong value.
-                self.issue(
-                    Code::InvalidType,
-                    "Invalid input: expected int, received number",
-                );
-                return false;
-            } else if let (true, true, Some(text)) = (self.text, numeric, value.as_str()) {
+            if schema.allows(Type::Integer) && actual == Type::Number {
+                // The right kind and the wrong value: the number's format
+                // says what is wrong with it.
+                return true;
+            }
+            let received = if let (true, true, Some(text)) = (self.text, numeric, value.as_str()) {
                 // Text that is not a number, read as a number: none at
                 // all, or one too large to be one.
                 infinity(text).unwrap_or("NaN")
@@ -3067,131 +3423,7 @@ mod runtime {
             }
         }
 
-        fn check_string(&mut self, schema: &Schema, text: &str) {
-            // In code points, as Zod and JSON Schema count: neither bytes
-            // nor what JavaScript's length gives outside the BMP.
-            let length = text.chars().count();
-            if let Some(minimum) = schema.min_length.filter(|minimum| length < *minimum) {
-                self.issue(
-                    Code::TooSmall,
-                    format!("Too small: expected string to have >={minimum} characters"),
-                );
-            }
-            if let Some(maximum) = schema.max_length.filter(|maximum| length > *maximum) {
-                self.issue(
-                    Code::TooBig,
-                    format!("Too big: expected string to have <={maximum} characters"),
-                );
-            }
-            if let Some(pattern) = schema.pattern.filter(|pattern| !pattern.matches(text)) {
-                // A format is written as a pattern; its name says what is
-                // wrong.
-                let message = if let Some(format) = schema.format {
-                    format!("Invalid {}", format_noun(format))
-                } else {
-                    let source = pattern.source;
-                    format!("Invalid string: must match pattern /{source}/")
-                };
-                self.issue(Code::InvalidFormat, message);
-            }
-        }
-
-        fn check_number(&mut self, schema: &Schema, amount: f64) {
-            // An integer is bounded by the range a JavaScript number holds
-            // exactly. Zod says "int" for that bound, before any bound the
-            // schema states. The contract cannot say whether the author
-            // of an integer wrote the same bound again; Zod then reports
-            // it twice, this once.
-            let integer = schema.allows(Type::Integer);
-            if integer && amount > MAX_SAFE_INTEGER {
-                let maximum = js_number(MAX_SAFE_INTEGER);
-                self.issue(
-                    Code::TooBig,
-                    format!("Too big: expected int to be <={maximum}"),
-                );
-            }
-            if integer && amount < -MAX_SAFE_INTEGER {
-                let minimum = js_number(-MAX_SAFE_INTEGER);
-                self.issue(
-                    Code::TooSmall,
-                    format!("Too small: expected int to be >={minimum}"),
-                );
-            }
-            // A bound of the schema's own: not the one said above, which
-            // the contract states again for every integer.
-            #[allow(
-                clippy::float_cmp,
-                reason = "the bound is that number or another, not a result of arithmetic"
-            )]
-            let own = |bound: &f64| !(integer && bound.abs() == MAX_SAFE_INTEGER);
-            if let Some(minimum) = schema
-                .minimum
-                .filter(own)
-                .filter(|minimum| amount < *minimum)
-            {
-                let minimum = js_number(minimum);
-                self.issue(
-                    Code::TooSmall,
-                    format!("Too small: expected number to be >={minimum}"),
-                );
-            }
-            if let Some(minimum) = schema
-                .exclusive_minimum
-                .filter(|minimum| amount <= *minimum)
-            {
-                let minimum = js_number(minimum);
-                self.issue(
-                    Code::TooSmall,
-                    format!("Too small: expected number to be >{minimum}"),
-                );
-            }
-            if let Some(maximum) = schema
-                .maximum
-                .filter(own)
-                .filter(|maximum| amount > *maximum)
-            {
-                let maximum = js_number(maximum);
-                self.issue(
-                    Code::TooBig,
-                    format!("Too big: expected number to be <={maximum}"),
-                );
-            }
-            if let Some(maximum) = schema
-                .exclusive_maximum
-                .filter(|maximum| amount >= *maximum)
-            {
-                let maximum = js_number(maximum);
-                self.issue(
-                    Code::TooBig,
-                    format!("Too big: expected number to be <{maximum}"),
-                );
-            }
-            let off_step = |step: &f64| {
-                *step != 0.0 && ((amount / step) - (amount / step).round()).abs() > 1e-9
-            };
-            if let Some(step) = schema.multiple_of.filter(off_step) {
-                let step = js_number(step);
-                self.issue(
-                    Code::NotMultipleOf,
-                    format!("Invalid number: must be a multiple of {step}"),
-                );
-            }
-        }
-
-        fn check_array(&mut self, schema: &Schema, items: &'a [Value]) {
-            let count = items.len();
-            if let Some(minimum) = schema.min_items.filter(|minimum| count < *minimum) {
-                self.issue(
-                    Code::TooSmall,
-                    format!("Too small: expected array to have >={minimum} items"),
-                );
-            }
-            if let Some(maximum) = schema.max_items.filter(|maximum| count > *maximum) {
-                self.issue(
-                    Code::TooBig,
-                    format!("Too big: expected array to have <={maximum} items"),
-                );
-            }
+        fn check_items(&mut self, schema: &Schema, items: &'a [Value]) {
             // A tuple gives a schema per position; a list one for every item.
             for (index, item) in items.iter().enumerate() {
                 let positioned = schema.prefix_items.and_then(|schemas| schemas.get(index));

@@ -11,7 +11,6 @@ import functools
 import json
 import logging
 import math
-import operator
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
@@ -163,21 +162,27 @@ class Reply[BodyT, HeadersT]:
 
 
 @functools.cache
-def _pattern(source: str) -> re.Pattern[str]:
-    r"""Compile a pattern of the API as JavaScript reads it.
+def _pattern(source: str, flags: str = "") -> re.Pattern[str]:
+    r"""Compile a pattern of the API as JavaScript reads it with flags m and s.
 
     There the classes for digits and for word characters are ASCII, and $ is
-    the end of the text. Here $ is also before a line break that ends the
-    text, and \Z is the end.
+    the end of the text; with the m flag, ^ and $ are also either side of a
+    line terminator, which is one of four characters. Here $ is also before
+    a line break that ends the text, \Z is the end, and a line ends at a line
+    feed only.
     """
+    lines = "m" in flags
+
+    def anchor(found: re.Match[str]) -> str:
+        if found[0] == "$":
+            return r"(?=[\n\r\u2028\u2029]|\Z)" if lines else r"\Z"
+        if found[0] == "^" and lines:
+            return r"(?:(?<=[\n\r\u2028\u2029])|\A)"
+        return found[0]
+
     # An escape and a class are kept as they are: a $ in one is no end.
-    ends = re.sub(
-        r"\\.|\[(?:\\.|[^\]])*\]|\$",
-        lambda found: r"\Z" if found[0] == "$" else found[0],
-        source,
-        flags=re.DOTALL,
-    )
-    return re.compile(ends, re.ASCII)
+    ends = re.sub(r"\\.|\[(?:\\.|[^\]])*\]|[$^]", anchor, source, flags=re.DOTALL)
+    return re.compile(ends, re.ASCII | (re.DOTALL if "s" in flags else 0))
 
 
 _DATE_TIME_PATTERN = (
@@ -758,6 +763,10 @@ class Handlers(Protocol):
 
 type _Schema = dict[str, Any]
 
+# A check of a schema, as the contract has it: what is checked, and the
+# words of each issue it raises.
+type _Check = dict[str, Any]
+
 
 @dataclass(frozen=True)
 class _Part[T]:
@@ -765,6 +774,255 @@ class _Part[T]:
 
     schema: _Schema
     adapter: TypeAdapter[T]
+
+
+# The checks of the schemas below: a list that many have is written once.
+_CHECKS_1: list[_Check] = [
+    {
+        "check": "max_length",
+        "maximum": 4,
+        "message": {
+            "string": "Too big: expected string to have <=4 characters",
+            "array": "Too big: expected array to have <=4 items",
+        },
+    }
+]
+
+_CHECKS_2: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "regex",
+        "pattern": r"^\d+$",
+        "flags": "",
+        "message": "Invalid string: must match pattern /^\\d+$/",
+    }
+]
+
+_CHECKS_3: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "regex",
+        "pattern": r"^[\D]+$",
+        "flags": "",
+        "message": "Invalid string: must match pattern /^[\\D]+$/",
+    }
+]
+
+_CHECKS_4: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "regex",
+        "pattern": r"^(?!admin)\w+$",
+        "flags": "",
+        "message": "Invalid string: must match pattern /^(?!admin)\\w+$/",
+    }
+]
+
+_CHECKS_5: list[_Check] = [
+    {
+        "check": "number_format",
+        "format": "safeint",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991,
+        "notInteger": "Invalid input: expected int, received number",
+        "unsafeSmall": "Too small: expected int to be >=-9007199254740991",
+        "unsafeBig": "Too big: expected int to be <=9007199254740991",
+        "tooSmall": "Too small: expected number to be >=-9007199254740991",
+        "tooBig": "Too big: expected number to be <=9007199254740991",
+    }
+]
+
+_CHECKS_6: list[_Check] = [
+    {
+        "check": "multiple_of",
+        "value": 0.1,
+        "message": "Invalid number: must be a multiple of 0.1",
+    }
+]
+
+_CHECKS_7: list[_Check] = [
+    {
+        "check": "less_than",
+        "value": 9007199254740991,
+        "inclusive": True,
+        "message": "Too big: expected number to be <=9007199254740991",
+    }
+]
+
+_CHECKS_8: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "datetime",
+        "pattern": _DATE_TIME_PATTERN,
+        "flags": "",
+        "message": "Invalid ISO datetime",
+    }
+]
+
+_CHECKS_9: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "uuid",
+        "pattern": _UUID_PATTERN,
+        "flags": "",
+        "message": "Invalid UUID",
+    }
+]
+
+_CHECKS_10: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "email",
+        "pattern": _EMAIL_PATTERN,
+        "flags": "",
+        "message": "Invalid email address",
+    }
+]
+
+_CHECKS_11: list[_Check] = [
+    {
+        "check": "number_format",
+        "format": "safeint",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991,
+        "notInteger": "Invalid input: expected int, received number",
+        "unsafeSmall": "Too small: expected int to be >=-9007199254740991",
+        "unsafeBig": "Too big: expected int to be <=9007199254740991",
+        "tooSmall": "Too small: expected number to be >=-9007199254740991",
+        "tooBig": "Too big: expected number to be <=9007199254740991",
+    },
+    {
+        "check": "greater_than",
+        "value": 1,
+        "inclusive": True,
+        "message": "Too small: expected number to be >=1",
+    },
+    {
+        "check": "less_than",
+        "value": 100,
+        "inclusive": True,
+        "message": "Too big: expected number to be <=100",
+    },
+]
+
+_CHECKS_12: list[_Check] = [
+    {
+        "check": "min_length",
+        "minimum": 1,
+        "message": {
+            "string": "Too small: expected string to have >=1 characters",
+            "array": "Too small: expected array to have >=1 items",
+        },
+    },
+    {
+        "check": "max_length",
+        "maximum": 40,
+        "message": {
+            "string": "Too big: expected string to have <=40 characters",
+            "array": "Too big: expected array to have <=40 items",
+        },
+    },
+]
+
+_CHECKS_13: list[_Check] = [
+    {
+        "check": "min_length",
+        "minimum": 1,
+        "message": {
+            "string": "Too small: expected string to have >=1 characters",
+            "array": "Too small: expected array to have >=1 items",
+        },
+    }
+]
+
+_CHECKS_14: list[_Check] = [
+    {
+        "check": "min_length",
+        "minimum": 3,
+        "message": {
+            "string": "Too small: expected string to have >=3 characters",
+            "array": "Too small: expected array to have >=3 items",
+        },
+    }
+]
+
+_CHECKS_15: list[_Check] = [
+    {
+        "check": "min_length",
+        "minimum": 2,
+        "message": {
+            "string": "Too small: expected string to have >=2 characters",
+            "array": "Too small: expected array to have >=2 items",
+        },
+    },
+    {
+        "check": "max_length",
+        "maximum": 2,
+        "message": {
+            "string": "Too big: expected string to have <=2 characters",
+            "array": "Too big: expected array to have <=2 items",
+        },
+    },
+]
+
+_CHECKS_16: list[_Check] = [
+    {
+        "check": "greater_than",
+        "value": 0,
+        "inclusive": False,
+        "message": "Too small: expected number to be >0",
+    }
+]
+
+_CHECKS_17: list[_Check] = [
+    {
+        "check": "number_format",
+        "format": "safeint",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991,
+        "notInteger": "Invalid input: expected int, received number",
+        "unsafeSmall": "Too small: expected int to be >=-9007199254740991",
+        "unsafeBig": "Too big: expected int to be <=9007199254740991",
+        "tooSmall": "Too small: expected number to be >=-9007199254740991",
+        "tooBig": "Too big: expected number to be <=9007199254740991",
+    },
+    {
+        "check": "greater_than",
+        "value": 0,
+        "inclusive": True,
+        "message": "Too small: expected number to be >=0",
+    },
+]
+
+_CHECKS_18: list[_Check] = [
+    {
+        "check": "pattern",
+        "format": "regex",
+        "pattern": r"^Bearer \S+$",
+        "flags": "",
+        "message": "Invalid string: must match pattern /^Bearer \\S+$/",
+    }
+]
+
+_CHECKS_19: list[_Check] = [
+    {
+        "check": "number_format",
+        "format": "safeint",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991,
+        "notInteger": "Invalid input: expected int, received number",
+        "unsafeSmall": "Too small: expected int to be >=-9007199254740991",
+        "unsafeBig": "Too big: expected int to be <=9007199254740991",
+        "tooSmall": "Too small: expected number to be >=-9007199254740991",
+        "tooBig": "Too big: expected number to be <=9007199254740991",
+    },
+    {
+        "check": "greater_than",
+        "value": 1,
+        "inclusive": True,
+        "message": "Too small: expected number to be >=1",
+    },
+]
 
 
 # What the contract says each part of a request is, and the type the part
@@ -789,26 +1047,46 @@ _EDGES_CREATE_BODY: _Part[EdgesCreateBody] = _Part(
     {
         "type": "object",
         "properties": {
-            "short": {"type": "string", "maxLength": 4},
-            "digits": {"type": "string", "pattern": r"^\d+$"},
-            "plain": {"type": "string", "pattern": r"^[\D]+$"},
-            "word": {"type": "string", "pattern": r"^(?!admin)\w+$"},
+            "short": {"type": "string", "maxLength": 4, "x-checks": _CHECKS_1},
+            "digits": {"type": "string", "pattern": r"^\d+$", "x-checks": _CHECKS_2},
+            "plain": {"type": "string", "pattern": r"^[\D]+$", "x-checks": _CHECKS_3},
+            "word": {
+                "type": "string",
+                "pattern": r"^(?!admin)\w+$",
+                "x-checks": _CHECKS_4,
+            },
             "count": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_5,
             },
-            "step": {"type": "number", "multipleOf": 0.1},
-            "huge": {"type": "number", "maximum": 9007199254740991},
+            "step": {"type": "number", "multipleOf": 0.1, "x-checks": _CHECKS_6},
+            "huge": {
+                "type": "number",
+                "maximum": 9007199254740991,
+                "x-checks": _CHECKS_7,
+            },
             "flag": {"type": "boolean"},
             "maybe": {"type": ["string", "null"]},
             "when": {
                 "type": "string",
                 "format": "date-time",
                 "pattern": _DATE_TIME_PATTERN,
+                "x-checks": _CHECKS_8,
             },
-            "id": {"type": "string", "format": "uuid", "pattern": _UUID_PATTERN},
-            "email": {"type": "string", "format": "email", "pattern": _EMAIL_PATTERN},
+            "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": _UUID_PATTERN,
+                "x-checks": _CHECKS_9,
+            },
+            "email": {
+                "type": "string",
+                "format": "email",
+                "pattern": _EMAIL_PATTERN,
+                "x-checks": _CHECKS_10,
+            },
         },
     },
     TypeAdapter(EdgesCreateBody),
@@ -818,7 +1096,13 @@ _NOTES_LIST_QUERY: _Part[NotesListQuery] = _Part(
         "type": "object",
         "properties": {
             "cursor": {"type": "string"},
-            "limit": {"default": 2, "type": "integer", "minimum": 1, "maximum": 100},
+            "limit": {
+                "default": 2,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "x-checks": _CHECKS_11,
+            },
             "tag": {"type": "array", "items": {"type": "string"}},
         },
     },
@@ -828,11 +1112,17 @@ _NOTES_CREATE_BODY: _Part[NotesCreateBody] = _Part(
     {
         "type": "object",
         "properties": {
-            "title": {"type": "string", "minLength": 1, "maxLength": 40},
+            "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40,
+                "x-checks": _CHECKS_12,
+            },
             "tags": {
                 "maxItems": 4,
                 "type": "array",
-                "items": {"type": "string", "minLength": 1},
+                "items": {"type": "string", "minLength": 1, "x-checks": _CHECKS_13},
+                "x-checks": _CHECKS_1,
             },
             "pinned": {"type": "boolean"},
         },
@@ -847,7 +1137,9 @@ _NOTES_DELETE_PARAMS: _Part[NotesDeleteParams] = _Part(
 _NOTES_DELETE_BODY: _Part[NotesDeleteBody] = _Part(
     {
         "type": "object",
-        "properties": {"reason": {"type": "string", "minLength": 3}},
+        "properties": {
+            "reason": {"type": "string", "minLength": 3, "x-checks": _CHECKS_14}
+        },
         "required": ["reason"],
     },
     TypeAdapter(NotesDeleteBody),
@@ -870,6 +1162,7 @@ _ODD_CREATE_BODY: _Part[OddCreateBody] = _Part(
                 "items": False,
                 "minItems": 2,
                 "maxItems": 2,
+                "x-checks": _CHECKS_15,
             },
             "scores": {
                 "type": "object",
@@ -878,6 +1171,7 @@ _ODD_CREATE_BODY: _Part[OddCreateBody] = _Part(
                     "type": "integer",
                     "minimum": -9007199254740991,
                     "maximum": 9007199254740991,
+                    "x-checks": _CHECKS_5,
                 },
             },
             "loose": {
@@ -902,6 +1196,7 @@ _ODD_CREATE_BODY: _Part[OddCreateBody] = _Part(
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991,
+                        "x-checks": _CHECKS_5,
                     },
                     {"type": "null"},
                 ],
@@ -987,7 +1282,11 @@ _SHAPES_CREATE_BODY: _Part[ShapesCreateBody] = _Part(
                         "type": "object",
                         "properties": {
                             "kind": {"type": "string", "const": "circle"},
-                            "radius": {"type": "number", "exclusiveMinimum": 0},
+                            "radius": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "x-checks": _CHECKS_16,
+                            },
                         },
                         "required": ["kind", "radius"],
                     },
@@ -995,8 +1294,16 @@ _SHAPES_CREATE_BODY: _Part[ShapesCreateBody] = _Part(
                         "type": "object",
                         "properties": {
                             "kind": {"type": "string", "const": "rect"},
-                            "width": {"type": "number", "exclusiveMinimum": 0},
-                            "height": {"type": "number", "exclusiveMinimum": 0},
+                            "width": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "x-checks": _CHECKS_16,
+                            },
+                            "height": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "x-checks": _CHECKS_16,
+                            },
                         },
                         "required": ["kind", "width", "height"],
                     },
@@ -1028,21 +1335,25 @@ _TICKS_LIST_QUERY: _Part[TicksListQuery] = _Part(
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_17,
             },
             "failAt": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_5,
             },
             "badAt": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_5,
             },
             "pause": {
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_5,
             },
         },
     },
@@ -1063,17 +1374,23 @@ _WHOAMI_LIST_REQUEST_HEADERS: _Part[WhoamiListRequestHeaders] = _Part(
     {
         "type": "object",
         "properties": {
-            "authorization": {"type": "string", "pattern": r"^Bearer \S+$"},
+            "authorization": {
+                "type": "string",
+                "pattern": r"^Bearer \S+$",
+                "x-checks": _CHECKS_18,
+            },
             "x-attempt": {
                 "default": 1,
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991,
+                "x-checks": _CHECKS_19,
             },
             "x-trace-id": {
                 "type": "string",
                 "format": "uuid",
                 "pattern": _UUID_PATTERN,
+                "x-checks": _CHECKS_9,
             },
         },
         "required": ["authorization"],
@@ -1509,31 +1826,19 @@ _MISSING: Final = object()
 # The largest integer a JavaScript number holds exactly.
 _MAX_SAFE_INTEGER = 9007199254740991
 
-# How far a number may be from a multiple of a step and still be one: what
-# binary floating point makes of 0.3 / 0.1.
-_STEP_TOLERANCE = 1e-9
+# The checks that run on a string or an array whatever the node's type.
+_LENGTH_CHECKS = frozenset({"min_length", "max_length", "length_equals"})
 
-# A string format, as Zod names it in a message.
-_FORMATS = {
-    "date-time": "ISO datetime",
-    "date": "ISO date",
-    "time": "ISO time",
-    "duration": "ISO duration",
-    "email": "email address",
-    "uuid": "UUID",
-    "uri": "URL",
-    "ipv4": "IPv4 address",
-    "ipv6": "IPv6 address",
+# The code of the issue each check of one value raises.
+_CODES = {
+    "greater_than": "too_small",
+    "less_than": "too_big",
+    "multiple_of": "not_multiple_of",
+    "pattern": "invalid_format",
+    "starts_with": "invalid_format",
+    "ends_with": "invalid_format",
+    "includes": "invalid_format",
 }
-
-# The bounds of a number: the keyword, whether a number is outside the
-# bound, and the code and the words of the issue.
-_BOUNDS = (
-    ("minimum", operator.lt, "too_small", "Too small", ">="),
-    ("exclusiveMinimum", operator.le, "too_small", "Too small", ">"),
-    ("maximum", operator.gt, "too_big", "Too big", "<="),
-    ("exclusiveMaximum", operator.ge, "too_big", "Too big", "<"),
-)
 
 
 def _resolved(root: _Schema, schema: _Schema) -> _Schema:
@@ -1622,6 +1927,57 @@ def _written(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _above(check: _Check, amount: float) -> bool:
+    """Whether a number is above a lower bound, or at it if that is allowed."""
+    bound: float = check["value"]
+    return amount >= bound if check["inclusive"] else amount > bound
+
+
+def _below(check: _Check, amount: float) -> bool:
+    """Whether a number is below an upper bound, or at it if that is allowed."""
+    bound: float = check["value"]
+    return amount <= bound if check["inclusive"] else amount < bound
+
+
+def _is_multiple(amount: float, step: float) -> bool:
+    """Whether a number is a multiple of a step, as Zod decides.
+
+    The quotient has to be within four units in the last place of the
+    nearest integer.
+    """
+    ratio = amount / step if step else math.nan
+    if not math.isfinite(ratio):
+        return False
+    return abs(ratio - round(ratio)) < 4 * math.ulp(1.0) * max(abs(ratio), 1)
+
+
+def _is_list(schema: _Schema) -> bool:
+    """Whether a schema is of a list, which Zod caps (not of a tuple)."""
+    return schema.get("type") == "array" and "prefixItems" not in schema
+
+
+def _holds(check: _Check, value: object) -> bool:
+    """Whether a value passes a check of one value; one of another type does."""
+    match check["check"], value:
+        case "greater_than", int() | float():
+            holds = _above(check, value)
+        case "less_than", int() | float():
+            holds = _below(check, value)
+        case "multiple_of", int() | float():
+            holds = _is_multiple(value, check["value"])
+        case "pattern", str():
+            holds = _pattern(check["pattern"], check["flags"]).search(value) is not None
+        case "starts_with", str():
+            holds = value.startswith(check["prefix"])
+        case "ends_with", str():
+            holds = value.endswith(check["suffix"])
+        case "includes", str():
+            holds = check["includes"] in value
+        case _:
+            holds = True
+    return holds
+
+
 class _Checker:
     """Checks JSON values against a schema and collects what is wrong.
 
@@ -1637,10 +1993,14 @@ class _Checker:
         # Where the value being checked is: keys and indexes from the root.
         self.path: list[str | int] = []
         self.issues: list[InvalidRequestIssue] = []
+        # How many issues stop the checks after them: what Zod raises with
+        # `continue` false.
+        self.stops = 0
 
-    def issue(self, code: str, message: str) -> None:
+    def issue(self, code: str, message: str, *, stops: bool = False) -> None:
         found = InvalidRequestIssue(path=list(self.path), message=message, code=code)
         self.issues.append(found)
+        self.stops += stops
 
     def fits(self, schema: _Schema, value: object) -> bool:
         trial = _Checker(self.root, text=self.text)
@@ -1669,12 +2029,28 @@ class _Checker:
             self.check_alternatives(schema, alternatives, value)
         elif value is _MISSING:
             self.check_missing(schema)
-        elif self.has_type(schema, value):
+        else:
+            self.check_present(schema, value)
+
+    def check_present(self, schema: _Schema, value: object) -> None:
+        # Issues that stop the checks after them, raised before this value.
+        before = self.stops
+        checks: list[_Check] = schema.get("x-checks", [])
+        if self.over_length(schema, value):
+            return
+        typed = self.has_type(schema, value)
+        if typed:
             self.check_value(schema, value)
-            # What every part asks too, after the schema's own type and
-            # checks: a string with two patterns is a string first.
             for part in schema.get("allOf", []):
                 self.check(part, value)
+        for check in checks:
+            stopped = self.stops > before
+            # A length is checked on a string or a list of any schema.
+            if check["check"] in _LENGTH_CHECKS:
+                if not stopped:
+                    self.check_length(check, value)
+            elif typed and not stopped:
+                self.run(check, value)
 
     def check_missing(self, schema: _Schema) -> None:
         if _is_union(schema):
@@ -1692,8 +2068,9 @@ class _Checker:
         if _is_union(schema):
             self.issue("invalid_union", "Invalid input")
         elif "integer" in allowed and received == "number":
-            # The right kind and the wrong value.
-            self.issue("invalid_type", "Invalid input: expected int, received number")
+            # The right kind and the wrong value: the number's format says
+            # what is wrong with it.
+            return True
         else:
             expected = _expected(schema)
             message = f"Invalid input: expected {expected}, received {received}"
@@ -1760,67 +2137,83 @@ class _Checker:
         self.path.pop()
 
     def check_value(self, schema: _Schema, value: object) -> None:
-        if isinstance(value, str):
-            self.check_string(schema, value)
-        elif isinstance(value, list):
-            self.check_array(schema, cast("list[object]", value))
+        if isinstance(value, list):
+            self.check_items(schema, cast("list[object]", value))
         elif isinstance(value, dict):
             self.check_object(schema, cast("dict[str, object]", value))
-        elif isinstance(value, int | float) and not isinstance(value, bool):
-            self.check_number(schema, value)
 
-    def check_string(self, schema: _Schema, text: str) -> None:
-        # In code points, as JSON Schema counts.
-        minimum: int | None = schema.get("minLength")
-        if minimum is not None and len(text) < minimum:
-            message = f"Too small: expected string to have >={minimum} characters"
-            self.issue("too_small", message)
-        maximum: int | None = schema.get("maxLength")
-        if maximum is not None and len(text) > maximum:
-            message = f"Too big: expected string to have <={maximum} characters"
-            self.issue("too_big", message)
-        pattern: str | None = schema.get("pattern")
-        if pattern is not None and not _pattern(pattern).search(text):
-            # A format is written as a pattern; its name says what is wrong.
-            form: str | None = schema.get("format")
-            if form is None:
-                message = f"Invalid string: must match pattern /{pattern}/"
-            else:
-                message = f"Invalid {_FORMATS.get(form, form)}"
-            self.issue("invalid_format", message)
+    def over_length(self, schema: _Schema, value: object) -> bool:
+        """Whether a list is longer than its leading bounds allow.
 
-    def check_number(self, schema: _Schema, amount: float) -> None:
-        # An integer is one a JavaScript number holds exactly. Zod says
-        # "int" for that bound, before any bound the schema states.
-        integer = "integer" in _types(schema)
-        if integer and amount > _MAX_SAFE_INTEGER:
-            message = f"Too big: expected int to be <={_MAX_SAFE_INTEGER}"
-            self.issue("too_big", message)
-        if integer and amount < -_MAX_SAFE_INTEGER:
-            message = f"Too small: expected int to be >=-{_MAX_SAFE_INTEGER}"
-            self.issue("too_small", message)
-        for keyword, outside, code, words, sign in _BOUNDS:
-            bound: float | None = schema.get(keyword)
-            # The contract states that bound again for every integer.
-            stated = integer and bound in {_MAX_SAFE_INTEGER, -_MAX_SAFE_INTEGER}
-            if bound is not None and not stated and outside(amount, bound):
-                self.issue(code, f"{words}: expected number to be {sign}{bound}")
-        step: float | None = schema.get("multipleOf")
-        if step:
-            steps = amount / step
-            if abs(steps - round(steps)) > _STEP_TOLERANCE:
-                message = f"Invalid number: must be a multiple of {step}"
-                self.issue("not_multiple_of", message)
+        Such a list gets the issue of the first bound it is over, and its
+        items are not looked at.
+        """
+        if not (_is_list(schema) and isinstance(value, list)):
+            return False
+        count = len(cast("list[object]", value))
+        checks: list[_Check] = schema.get("x-checks", [])
+        bounds: list[tuple[int, _Check]] = []
+        for check in checks:
+            if check["check"] not in _LENGTH_CHECKS:
+                break
+            bound: int | None = check.get("maximum", check.get("length"))
+            if bound is not None:
+                bounds.append((bound, check))
+        if not bounds or count <= min(bound for bound, _ in bounds):
+            return False
+        check = next(check for bound, check in bounds if count > bound)
+        words = check["message"] if "message" in check else check["tooBig"]
+        self.issue("too_big", words["array"], stops=True)
+        return True
 
-    def check_array(self, schema: _Schema, items: list[object]) -> None:
-        minimum: int | None = schema.get("minItems")
-        if minimum is not None and len(items) < minimum:
-            message = f"Too small: expected array to have >={minimum} items"
-            self.issue("too_small", message)
-        maximum: int | None = schema.get("maxItems")
-        if maximum is not None and len(items) > maximum:
-            message = f"Too big: expected array to have <={maximum} items"
-            self.issue("too_big", message)
+    def check_length(self, check: _Check, value: object) -> None:
+        # A string in code points, as Zod counts it.
+        if isinstance(value, str):
+            length, origin = len(value), "string"
+        elif isinstance(value, list):
+            length, origin = len(cast("list[object]", value)), "array"
+        else:
+            return
+        stops = check.get("abort", False)
+        match check["check"]:
+            case "min_length" if length < check["minimum"]:
+                self.issue("too_small", check["message"][origin], stops=stops)
+            case "max_length" if length > check["maximum"]:
+                self.issue("too_big", check["message"][origin], stops=stops)
+            case "length_equals" if length < check["length"]:
+                self.issue("too_small", check["tooSmall"][origin], stops=stops)
+            case "length_equals" if length > check["length"]:
+                self.issue("too_big", check["tooBig"][origin], stops=stops)
+            case _:
+                pass
+
+    def run(self, check: _Check, value: object) -> None:
+        if check["check"] == "number_format" and isinstance(value, int | float):
+            self.check_format(check, value)
+        elif not _holds(check, value):
+            code = _CODES[check["check"]]
+            self.issue(code, check["message"], stops=check.get("abort", False))
+
+    def check_format(self, check: _Check, amount: float) -> None:
+        # An integer format refuses a fraction, then a number a JavaScript
+        # number does not hold exactly; any format, a number outside it.
+        stops = check.get("abort", False)
+        if "notInteger" in check:
+            if not float(amount).is_integer():
+                self.issue("invalid_type", check["notInteger"], stops=True)
+                return
+            if amount > _MAX_SAFE_INTEGER:
+                self.issue("too_big", check["unsafeBig"], stops=stops)
+                return
+            if amount < -_MAX_SAFE_INTEGER:
+                self.issue("too_small", check["unsafeSmall"], stops=stops)
+                return
+        if amount < check["minimum"]:
+            self.issue("too_small", check["tooSmall"], stops=stops)
+        if amount > check["maximum"]:
+            self.issue("too_big", check["tooBig"], stops=stops)
+
+    def check_items(self, schema: _Schema, items: list[object]) -> None:
         # A tuple gives a schema per position; a list one for every item.
         positioned: list[_Schema] = schema.get("prefixItems", [])
         each: object = schema.get("items")
@@ -2138,6 +2531,10 @@ def _request_headers[T](request: Request, part: _Part[T]) -> T:
 # What is not a schema in a schema: the values it names.
 _VALUES = frozenset({"const", "default", "enum", "required"})
 
+# Keywords that are for the checker: the definitions references reach, and
+# the checks with their words.
+_UNDESCRIBED = frozenset({"$defs", "x-checks"})
+
 
 def _inlined(root: _Schema, schema: object, inside: tuple[str, ...] = ()) -> object:
     """Give a schema without references, for where they would not resolve.
@@ -2161,7 +2558,7 @@ def _inlined(root: _Schema, schema: object, inside: tuple[str, ...] = ()) -> obj
                 name: _inlined(root, member, inside)
                 for name, member in cast("dict[str, object]", value).items()
             }
-        elif keyword != "$defs":
+        elif keyword not in _UNDESCRIBED:
             keep = keyword in _VALUES
             described[keyword] = value if keep else _inlined(root, value, inside)
     return described

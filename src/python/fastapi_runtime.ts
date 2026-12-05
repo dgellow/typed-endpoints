@@ -21,6 +21,10 @@
 export const CONTRACT = `
 type _Schema = dict[str, Any]
 
+# A check of a schema, as the contract has it: what is checked, and the
+# words of each issue it raises.
+type _Check = dict[str, Any]
+
 
 @dataclass(frozen=True)
 class _Part[T]:
@@ -38,31 +42,19 @@ _MISSING: Final = object()
 # The largest integer a JavaScript number holds exactly.
 _MAX_SAFE_INTEGER = 9007199254740991
 
-# How far a number may be from a multiple of a step and still be one: what
-# binary floating point makes of 0.3 / 0.1.
-_STEP_TOLERANCE = 1e-9
+# The checks that run on a string or an array whatever the node's type.
+_LENGTH_CHECKS = frozenset({"min_length", "max_length", "length_equals"})
 
-# A string format, as Zod names it in a message.
-_FORMATS = {
-    "date-time": "ISO datetime",
-    "date": "ISO date",
-    "time": "ISO time",
-    "duration": "ISO duration",
-    "email": "email address",
-    "uuid": "UUID",
-    "uri": "URL",
-    "ipv4": "IPv4 address",
-    "ipv6": "IPv6 address",
+# The code of the issue each check of one value raises.
+_CODES = {
+    "greater_than": "too_small",
+    "less_than": "too_big",
+    "multiple_of": "not_multiple_of",
+    "pattern": "invalid_format",
+    "starts_with": "invalid_format",
+    "ends_with": "invalid_format",
+    "includes": "invalid_format",
 }
-
-# The bounds of a number: the keyword, whether a number is outside the
-# bound, and the code and the words of the issue.
-_BOUNDS = (
-    ("minimum", operator.lt, "too_small", "Too small", ">="),
-    ("exclusiveMinimum", operator.le, "too_small", "Too small", ">"),
-    ("maximum", operator.gt, "too_big", "Too big", "<="),
-    ("exclusiveMaximum", operator.ge, "too_big", "Too big", "<"),
-)
 
 
 def _resolved(root: _Schema, schema: _Schema) -> _Schema:
@@ -151,6 +143,57 @@ def _written(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _above(check: _Check, amount: float) -> bool:
+    """Whether a number is above a lower bound, or at it if that is allowed."""
+    bound: float = check["value"]
+    return amount >= bound if check["inclusive"] else amount > bound
+
+
+def _below(check: _Check, amount: float) -> bool:
+    """Whether a number is below an upper bound, or at it if that is allowed."""
+    bound: float = check["value"]
+    return amount <= bound if check["inclusive"] else amount < bound
+
+
+def _is_multiple(amount: float, step: float) -> bool:
+    """Whether a number is a multiple of a step, as Zod decides.
+
+    The quotient has to be within four units in the last place of the
+    nearest integer.
+    """
+    ratio = amount / step if step else math.nan
+    if not math.isfinite(ratio):
+        return False
+    return abs(ratio - round(ratio)) < 4 * math.ulp(1.0) * max(abs(ratio), 1)
+
+
+def _is_list(schema: _Schema) -> bool:
+    """Whether a schema is of a list, which Zod caps (not of a tuple)."""
+    return schema.get("type") == "array" and "prefixItems" not in schema
+
+
+def _holds(check: _Check, value: object) -> bool:
+    """Whether a value passes a check of one value; one of another type does."""
+    match check["check"], value:
+        case "greater_than", int() | float():
+            holds = _above(check, value)
+        case "less_than", int() | float():
+            holds = _below(check, value)
+        case "multiple_of", int() | float():
+            holds = _is_multiple(value, check["value"])
+        case "pattern", str():
+            holds = _pattern(check["pattern"], check["flags"]).search(value) is not None
+        case "starts_with", str():
+            holds = value.startswith(check["prefix"])
+        case "ends_with", str():
+            holds = value.endswith(check["suffix"])
+        case "includes", str():
+            holds = check["includes"] in value
+        case _:
+            holds = True
+    return holds
+
+
 class _Checker:
     """Checks JSON values against a schema and collects what is wrong.
 
@@ -166,10 +209,14 @@ class _Checker:
         # Where the value being checked is: keys and indexes from the root.
         self.path: list[str | int] = []
         self.issues: list[InvalidRequestIssue] = []
+        # How many issues stop the checks after them: what Zod raises with
+        # \`continue\` false.
+        self.stops = 0
 
-    def issue(self, code: str, message: str) -> None:
+    def issue(self, code: str, message: str, *, stops: bool = False) -> None:
         found = InvalidRequestIssue(path=list(self.path), message=message, code=code)
         self.issues.append(found)
+        self.stops += stops
 
     def fits(self, schema: _Schema, value: object) -> bool:
         trial = _Checker(self.root, text=self.text)
@@ -198,12 +245,28 @@ class _Checker:
             self.check_alternatives(schema, alternatives, value)
         elif value is _MISSING:
             self.check_missing(schema)
-        elif self.has_type(schema, value):
+        else:
+            self.check_present(schema, value)
+
+    def check_present(self, schema: _Schema, value: object) -> None:
+        # Issues that stop the checks after them, raised before this value.
+        before = self.stops
+        checks: list[_Check] = schema.get("x-checks", [])
+        if self.over_length(schema, value):
+            return
+        typed = self.has_type(schema, value)
+        if typed:
             self.check_value(schema, value)
-            # What every part asks too, after the schema's own type and
-            # checks: a string with two patterns is a string first.
             for part in schema.get("allOf", []):
                 self.check(part, value)
+        for check in checks:
+            stopped = self.stops > before
+            # A length is checked on a string or a list of any schema.
+            if check["check"] in _LENGTH_CHECKS:
+                if not stopped:
+                    self.check_length(check, value)
+            elif typed and not stopped:
+                self.run(check, value)
 
     def check_missing(self, schema: _Schema) -> None:
         if _is_union(schema):
@@ -221,8 +284,9 @@ class _Checker:
         if _is_union(schema):
             self.issue("invalid_union", "Invalid input")
         elif "integer" in allowed and received == "number":
-            # The right kind and the wrong value.
-            self.issue("invalid_type", "Invalid input: expected int, received number")
+            # The right kind and the wrong value: the number's format says
+            # what is wrong with it.
+            return True
         else:
             expected = _expected(schema)
             message = f"Invalid input: expected {expected}, received {received}"
@@ -289,67 +353,83 @@ class _Checker:
         self.path.pop()
 
     def check_value(self, schema: _Schema, value: object) -> None:
-        if isinstance(value, str):
-            self.check_string(schema, value)
-        elif isinstance(value, list):
-            self.check_array(schema, cast("list[object]", value))
+        if isinstance(value, list):
+            self.check_items(schema, cast("list[object]", value))
         elif isinstance(value, dict):
             self.check_object(schema, cast("dict[str, object]", value))
-        elif isinstance(value, int | float) and not isinstance(value, bool):
-            self.check_number(schema, value)
 
-    def check_string(self, schema: _Schema, text: str) -> None:
-        # In code points, as JSON Schema counts.
-        minimum: int | None = schema.get("minLength")
-        if minimum is not None and len(text) < minimum:
-            message = f"Too small: expected string to have >={minimum} characters"
-            self.issue("too_small", message)
-        maximum: int | None = schema.get("maxLength")
-        if maximum is not None and len(text) > maximum:
-            message = f"Too big: expected string to have <={maximum} characters"
-            self.issue("too_big", message)
-        pattern: str | None = schema.get("pattern")
-        if pattern is not None and not _pattern(pattern).search(text):
-            # A format is written as a pattern; its name says what is wrong.
-            form: str | None = schema.get("format")
-            if form is None:
-                message = f"Invalid string: must match pattern /{pattern}/"
-            else:
-                message = f"Invalid {_FORMATS.get(form, form)}"
-            self.issue("invalid_format", message)
+    def over_length(self, schema: _Schema, value: object) -> bool:
+        """Whether a list is longer than its leading bounds allow.
 
-    def check_number(self, schema: _Schema, amount: float) -> None:
-        # An integer is one a JavaScript number holds exactly. Zod says
-        # "int" for that bound, before any bound the schema states.
-        integer = "integer" in _types(schema)
-        if integer and amount > _MAX_SAFE_INTEGER:
-            message = f"Too big: expected int to be <={_MAX_SAFE_INTEGER}"
-            self.issue("too_big", message)
-        if integer and amount < -_MAX_SAFE_INTEGER:
-            message = f"Too small: expected int to be >=-{_MAX_SAFE_INTEGER}"
-            self.issue("too_small", message)
-        for keyword, outside, code, words, sign in _BOUNDS:
-            bound: float | None = schema.get(keyword)
-            # The contract states that bound again for every integer.
-            stated = integer and bound in {_MAX_SAFE_INTEGER, -_MAX_SAFE_INTEGER}
-            if bound is not None and not stated and outside(amount, bound):
-                self.issue(code, f"{words}: expected number to be {sign}{bound}")
-        step: float | None = schema.get("multipleOf")
-        if step:
-            steps = amount / step
-            if abs(steps - round(steps)) > _STEP_TOLERANCE:
-                message = f"Invalid number: must be a multiple of {step}"
-                self.issue("not_multiple_of", message)
+        Such a list gets the issue of the first bound it is over, and its
+        items are not looked at.
+        """
+        if not (_is_list(schema) and isinstance(value, list)):
+            return False
+        count = len(cast("list[object]", value))
+        checks: list[_Check] = schema.get("x-checks", [])
+        bounds: list[tuple[int, _Check]] = []
+        for check in checks:
+            if check["check"] not in _LENGTH_CHECKS:
+                break
+            bound: int | None = check.get("maximum", check.get("length"))
+            if bound is not None:
+                bounds.append((bound, check))
+        if not bounds or count <= min(bound for bound, _ in bounds):
+            return False
+        check = next(check for bound, check in bounds if count > bound)
+        words = check["message"] if "message" in check else check["tooBig"]
+        self.issue("too_big", words["array"], stops=True)
+        return True
 
-    def check_array(self, schema: _Schema, items: list[object]) -> None:
-        minimum: int | None = schema.get("minItems")
-        if minimum is not None and len(items) < minimum:
-            message = f"Too small: expected array to have >={minimum} items"
-            self.issue("too_small", message)
-        maximum: int | None = schema.get("maxItems")
-        if maximum is not None and len(items) > maximum:
-            message = f"Too big: expected array to have <={maximum} items"
-            self.issue("too_big", message)
+    def check_length(self, check: _Check, value: object) -> None:
+        # A string in code points, as Zod counts it.
+        if isinstance(value, str):
+            length, origin = len(value), "string"
+        elif isinstance(value, list):
+            length, origin = len(cast("list[object]", value)), "array"
+        else:
+            return
+        stops = check.get("abort", False)
+        match check["check"]:
+            case "min_length" if length < check["minimum"]:
+                self.issue("too_small", check["message"][origin], stops=stops)
+            case "max_length" if length > check["maximum"]:
+                self.issue("too_big", check["message"][origin], stops=stops)
+            case "length_equals" if length < check["length"]:
+                self.issue("too_small", check["tooSmall"][origin], stops=stops)
+            case "length_equals" if length > check["length"]:
+                self.issue("too_big", check["tooBig"][origin], stops=stops)
+            case _:
+                pass
+
+    def run(self, check: _Check, value: object) -> None:
+        if check["check"] == "number_format" and isinstance(value, int | float):
+            self.check_format(check, value)
+        elif not _holds(check, value):
+            code = _CODES[check["check"]]
+            self.issue(code, check["message"], stops=check.get("abort", False))
+
+    def check_format(self, check: _Check, amount: float) -> None:
+        # An integer format refuses a fraction, then a number a JavaScript
+        # number does not hold exactly; any format, a number outside it.
+        stops = check.get("abort", False)
+        if "notInteger" in check:
+            if not float(amount).is_integer():
+                self.issue("invalid_type", check["notInteger"], stops=True)
+                return
+            if amount > _MAX_SAFE_INTEGER:
+                self.issue("too_big", check["unsafeBig"], stops=stops)
+                return
+            if amount < -_MAX_SAFE_INTEGER:
+                self.issue("too_small", check["unsafeSmall"], stops=stops)
+                return
+        if amount < check["minimum"]:
+            self.issue("too_small", check["tooSmall"], stops=stops)
+        if amount > check["maximum"]:
+            self.issue("too_big", check["tooBig"], stops=stops)
+
+    def check_items(self, schema: _Schema, items: list[object]) -> None:
         # A tuple gives a schema per position; a list one for every item.
         positioned: list[_Schema] = schema.get("prefixItems", [])
         each: object = schema.get("items")
@@ -673,6 +753,10 @@ export const DESCRIBED = `
 # What is not a schema in a schema: the values it names.
 _VALUES = frozenset({"const", "default", "enum", "required"})
 
+# Keywords that are for the checker: the definitions references reach, and
+# the checks with their words.
+_UNDESCRIBED = frozenset({"$defs", "x-checks"})
+
 
 def _inlined(root: _Schema, schema: object, inside: tuple[str, ...] = ()) -> object:
     """Give a schema without references, for where they would not resolve.
@@ -696,7 +780,7 @@ def _inlined(root: _Schema, schema: object, inside: tuple[str, ...] = ()) -> obj
                 name: _inlined(root, member, inside)
                 for name, member in cast("dict[str, object]", value).items()
             }
-        elif keyword != "$defs":
+        elif keyword not in _UNDESCRIBED:
             keep = keyword in _VALUES
             described[keyword] = value if keep else _inlined(root, value, inside)
     return described

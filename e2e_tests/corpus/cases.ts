@@ -361,6 +361,12 @@ export interface AnswerCase {
   readonly why: string;
   readonly body: z.ZodObject;
   readonly requests: readonly unknown[];
+  /**
+   * The servers are generated with this (`unportableChecks`): a case of
+   * checks no server runs says `"ignore"`, and which requests it lets
+   * through.
+   */
+  readonly unportableChecks?: "ignore" | undefined;
   readonly known?:
     | Partial<Readonly<Record<"fastapi" | "axum", KnownAnswers>>>
     | undefined;
@@ -370,15 +376,17 @@ export const ANSWER_CASES: readonly AnswerCase[] = [
   {
     name: "checks_json_schema_loses",
     why:
-      "what JSON Schema does not carry: which check it was, their order, regex flags, formats without a pattern",
+      "what JSON Schema does not carry: which check it was, their order, regex flags",
     body: z.object({
       prefix: z.string().startsWith("/api/").optional(),
       code: z.string().length(2).optional(),
       name: z.string().max(2).min(5).optional(),
       ratio: z.number().min(0.00001).optional(),
       at: z.iso.time().optional(),
-      site: z.url().optional(),
       word: z.string().regex(/^abc$/i).optional(),
+      // Under i, JavaScript folds case as no other engine does.
+      kelvin: z.string().regex(/^[k-s]$/i).optional(),
+      accent: z.string().regex(/^é$/i).optional(),
     }),
     requests: [
       /* 0 */ { prefix: "/api/x" },
@@ -390,20 +398,14 @@ export const ANSWER_CASES: readonly AnswerCase[] = [
       /* 6 */ { ratio: 0 },
       /* 7 */ { at: "12:30" },
       /* 8 */ { at: "25h" },
-      /* 9 */ { site: "https://example.com/a" },
-      /* 10 */ { site: "not a url" },
-      /* 11 */ { word: "abc" },
-      /* 12 */ { word: "ABC" },
-      /* 13 */ { word: "abd" },
+      /* 9 */ { word: "abc" },
+      /* 10 */ { word: "ABC" },
+      /* 11 */ { word: "abd" },
+      /* 12 */ { kelvin: "K" },
+      /* 13 */ { kelvin: "\u212a" },
+      /* 14 */ { kelvin: "\u017f" },
+      /* 15 */ { accent: "É" },
     ],
-    // 1, 3: the check words its issue as JSON Schema's, not Zod's; 4: the
-    // two checks in another order; 6: 0.00001 as Python writes it; 8: the
-    // pattern of a format, not its name; 10: a format without a pattern
-    // is not checked; 12, 13: the `i` flag is lost.
-    known: {
-      fastapi: { issue: "SAM-1010", differ: [1, 3, 4, 6, 8, 10, 12, 13] },
-      axum: { issue: "SAM-1010", differ: [1, 3, 4, 8, 10, 12, 13] },
-    },
   },
   {
     name: "strings_with_two_patterns",
@@ -421,11 +423,86 @@ export const ANSWER_CASES: readonly AnswerCase[] = [
       /* 4 */ { ends: "x" },
       /* 5 */ { ends: 5 },
     ],
-    // 4: both patterns are checked, and worded as patterns, not as
-    // `startsWith()` and `endsWith()`.
+  },
+  {
+    name: "checks_as_zod_runs_them",
+    why:
+      "which checks run after an issue: one that stops, a value of another type, a list over its bound, an item that stops",
+    body: z.object({
+      // An issue that stops: the check after it does not run.
+      stop: z.string().min(5, { abort: true }).startsWith("x").optional(),
+      // A length is checked on a string or a list, whatever the type.
+      short: z.string().max(1).optional(),
+      tags: z.array(z.string()).min(3).optional(),
+      // A list over its leading bound: that issue, and no item is looked at.
+      capped: z.array(z.int()).max(2).min(5).optional(),
+      // An item whose issue stops: the list's lengths are not checked.
+      ids: z.array(z.int()).min(3).optional(),
+      // One whose issue does not: they are.
+      names: z.array(z.string()).min(3).optional(),
+      count: z.int().min(5).optional(),
+      small: z.int32().optional(),
+      unsigned: z.uint32().optional(),
+      single: z.float32().optional(),
+      step: z.number().multipleOf(0.1).optional(),
+      upper: z.string().uppercase().optional(),
+      middle: z.string().includes("needle").endsWith("!").optional(),
+      own: z.string().min(3, "too short").optional(),
+      mapped: z.string({ error: "Bad" }).min(3).optional(),
+      line: z.string().regex(/^b$/m).optional(),
+      dot: z.string().regex(/^a.b$/s).optional(),
+    }),
+    requests: [
+      /* 0 */ { stop: "ab" },
+      /* 1 */ { stop: "abcdef" },
+      /* 2 */ { short: ["a", "b"] },
+      /* 3 */ { tags: "ab" },
+      /* 4 */ { capped: [1.5, 2.5, 3.5] },
+      /* 5 */ { capped: [1.5] },
+      /* 6 */ { ids: [1.5] },
+      /* 7 */ { names: [1] },
+      /* 8 */ { count: 2.5 },
+      /* 9 */ { count: 3 },
+      /* 10 */ { small: 2 ** 40 },
+      /* 11 */ { small: 2 ** 60 },
+      /* 12 */ { unsigned: -1 },
+      /* 13 */ { single: 1e39 },
+      /* 14 */ { step: 0.3 },
+      /* 15 */ { step: 0.35 },
+      /* 16 */ { upper: "aB" },
+      /* 17 */ { middle: "hay" },
+      /* 18 */ { middle: "needle!" },
+      /* 19 */ { own: "a" },
+      /* 20 */ { mapped: "a" },
+      /* 21 */ { line: "a\nb" },
+      /* 22 */ { line: "a\rb" },
+      /* 23 */ { line: "ab" },
+      /* 24 */ { dot: "a\nb" },
+      /* 25 */ { names: ["a", "b", "c"], count: 5, small: 1, step: 0.2 },
+    ],
+  },
+  {
+    name: "checks_no_runtime_runs",
+    why:
+      'checks the contract marks unportable, generated with `unportableChecks: "ignore"`: the servers let through what they refuse',
+    body: z.object({
+      site: z.url().optional(),
+      even: z.string().refine((text) => text.length % 2 === 0).optional(),
+      plain: z.string().max(3).optional(),
+    }),
+    unportableChecks: "ignore",
+    requests: [
+      /* 0 */ { site: "https://example.com/a" },
+      /* 1 */ { site: "not a url" },
+      /* 2 */ { even: "ab" },
+      /* 3 */ { even: "abc" },
+      /* 4 */ { plain: "abcd" },
+    ],
+    // 1, 3: refused by Zod, accepted by the servers, which leave the
+    // checks out. 4: the checks they can run, they run.
     known: {
-      fastapi: { issue: "SAM-1010", differ: [4] },
-      axum: { issue: "SAM-1010", differ: [4] },
+      fastapi: { issue: "SAM-1082", differ: [1, 3] },
+      axum: { issue: "SAM-1082", differ: [1, 3] },
     },
   },
 ];

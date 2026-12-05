@@ -17,6 +17,10 @@
 
 import type { JsonSchema } from "../tsgen/extract.ts";
 import type { Contract } from "./index.ts";
+import { withoutCase } from "./caseless.ts";
+import { type Check, CHECKS, withoutConstraintParts } from "./checks.ts";
+
+export { withoutConstraintParts };
 
 /** A value a literal type can be. */
 export type Scalar = string | number | boolean | null;
@@ -42,6 +46,8 @@ export type TypeNode =
     readonly maxLength?: number | undefined;
     /** A regular expression in JavaScript syntax. */
     readonly pattern?: string | undefined;
+    /** The flags of `pattern` (`i`, `m`, `s`), from the check program. */
+    readonly flags?: string | undefined;
     readonly format?: string | undefined;
   }
   | ({ readonly kind: "integer" | "number" } & NumberBounds)
@@ -654,8 +660,7 @@ export class TypeGraph {
           kind: "string",
           ...number("minLength"),
           ...number("maxLength"),
-          ...(typeof schema.pattern === "string" &&
-            { pattern: schema.pattern }),
+          ...patternOf(schema),
           ...(typeof schema.format === "string" && { format: schema.format }),
         };
       case "integer":
@@ -1043,45 +1048,24 @@ function tagOf(
   return { decides: false };
 }
 
-/** The keywords a part of an `allOf` may have that only constrain a value. */
-const CONSTRAINTS: ReadonlySet<string> = new Set([
-  "pattern",
-  "format",
-  "minLength",
-  "maxLength",
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-  "multipleOf",
-  "minItems",
-  "maxItems",
-  "description",
-]);
-
 /**
- * A schema with a type of its own and an `allOf` of constraints only, as
- * the schema without them: the type is its own. Zod writes a string with
- * two patterns so (`{ type: "string", allOf: [{ pattern }, { pattern }] }`),
- * and `startsWith()` with `endsWith()`. Which values the constraints let
- * through is the checker's to say, which reads them from the contract;
- * the type of the value is a string either way. `undefined` for any other
- * schema.
+ * A schema's pattern with its flags, which JSON Schema does not carry: the
+ * row of the check program that has the same pattern says them. Under `i`,
+ * the pattern is spelled out without it (`withoutCase()`).
  */
-export function withoutConstraintParts<
-  T extends Readonly<Record<string, unknown>>,
->(
-  schema: T,
-): Omit<T, "allOf"> | undefined {
-  const { allOf, ...rest } = schema;
-  if (!Array.isArray(allOf) || typeof rest.type !== "string") {
-    return undefined;
+function patternOf(schema: Schema): { pattern?: string; flags?: string } {
+  if (typeof schema.pattern !== "string") return {};
+  const rows = schema[CHECKS];
+  const row = Array.isArray(rows)
+    ? (rows as Check[]).find((each) =>
+      each.check === "pattern" && each.pattern === schema.pattern
+    )
+    : undefined;
+  if (row?.check !== "pattern" || row.flags === "") {
+    return { pattern: schema.pattern };
   }
-  const constraintsOnly = allOf.every((part) =>
-    typeof part === "object" && part !== null &&
-    Object.keys(part).every((key) => CONSTRAINTS.has(key))
-  );
-  return constraintsOnly ? rest : undefined;
+  const { source, flags } = withoutCase(row.pattern, row.flags);
+  return flags === "" ? { pattern: source } : { pattern: source, flags };
 }
 
 /** An intersection of object schemas as one object schema. */

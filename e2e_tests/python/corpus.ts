@@ -147,7 +147,9 @@ for (const item of ANSWER_CASES) {
   try {
     await Deno.writeTextFile(
       `${project}/${module}.py`,
-      renderFastApi(answerContract(item)),
+      renderFastApi(answerContract(item), {
+        unportableChecks: item.unportableChecks,
+      }),
     );
     await Deno.writeTextFile(`${project}/corpus_run.py`, RUNNER);
     await Deno.writeTextFile(

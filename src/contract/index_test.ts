@@ -114,6 +114,7 @@ Deno.test("contract: request parts are the input side, responses the output side
   const response = document.$defs.Note;
   assertEquals("additionalProperties" in body, false);
   assertEquals(response.additionalProperties, false);
+  // Checks the keywords state are not stated again.
   assertEquals(
     (body.properties as Record<string, unknown>).title,
     { type: "string", minLength: 1, maxLength: 40 },

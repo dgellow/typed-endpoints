@@ -344,21 +344,27 @@ function listed(items: readonly string[]): string {
  */
 const PATTERN = String.raw`
 @functools.cache
-def _pattern(source: str) -> re.Pattern[str]:
-    r"""Compile a pattern of the API as JavaScript reads it.
+def _pattern(source: str, flags: str = "") -> re.Pattern[str]:
+    r"""Compile a pattern of the API as JavaScript reads it with flags m and s.
 
     There the classes for digits and for word characters are ASCII, and $ is
-    the end of the text. Here $ is also before a line break that ends the
-    text, and \Z is the end.
+    the end of the text; with the m flag, ^ and $ are also either side of a
+    line terminator, which is one of four characters. Here $ is also before
+    a line break that ends the text, \Z is the end, and a line ends at a line
+    feed only.
     """
+    lines = "m" in flags
+
+    def anchor(found: re.Match[str]) -> str:
+        if found[0] == "$":
+            return r"(?=[\n\r\u2028\u2029]|\Z)" if lines else r"\Z"
+        if found[0] == "^" and lines:
+            return r"(?:(?<=[\n\r\u2028\u2029])|\A)"
+        return found[0]
+
     # An escape and a class are kept as they are: a $ in one is no end.
-    ends = re.sub(
-        r"\\.|\[(?:\\.|[^\]])*\]|\$",
-        lambda found: r"\Z" if found[0] == "$" else found[0],
-        source,
-        flags=re.DOTALL,
-    )
-    return re.compile(ends, re.ASCII)
+    ends = re.sub(r"\\.|\[(?:\\.|[^\]])*\]|[$^]", anchor, source, flags=re.DOTALL)
+    return re.compile(ends, re.ASCII | (re.DOTALL if "s" in flags else 0))
 `.trim();
 
 /**
@@ -797,8 +803,11 @@ export class PythonModels {
    * A pattern as `Field(pattern=...)` takes it: compiled as JavaScript
    * reads it.
    */
-  private pattern(source: string, format: unknown): string {
-    return `_pattern(${this.patternText(source, format)})`;
+  private pattern(source: string, format: unknown, flags = ""): string {
+    const text = this.patternText(source, format);
+    return flags === ""
+      ? `_pattern(${text})`
+      : `_pattern(${text}, ${stringLiteral(flags)})`;
   }
 
   /**
@@ -861,7 +870,7 @@ export class PythonModels {
           "str",
           { min_length: type.minLength, max_length: type.maxLength },
           type.pattern !== undefined
-            ? [`pattern=${this.pattern(type.pattern, type.format)}`]
+            ? [`pattern=${this.pattern(type.pattern, type.format, type.flags)}`]
             : [],
         );
       case "integer":

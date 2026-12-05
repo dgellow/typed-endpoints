@@ -107,6 +107,39 @@ Deno.test("CLI --format protocol without --protocol fails", async () => {
   assertEquals(code, 1, "CLI should fail when --protocol is missing");
 });
 
+Deno.test("CLI --unportable-checks is refused without a server format, or with another value", async () => {
+  for (
+    const [extra, message] of [
+      [
+        ["--unportable-checks", "ignore"],
+        "--unportable-checks needs --format fastapi or --format axum",
+      ],
+      [
+        ["--format", "axum", "--unportable-checks", "maybe"],
+        'Invalid --unportable-checks "maybe". Must be: refuse, ignore',
+      ],
+    ] as const
+  ) {
+    const { code, stderr } = await new Deno.Command("deno", {
+      args: [
+        "run",
+        "--allow-read",
+        "--allow-write",
+        "--allow-run",
+        "--allow-env",
+        "src/cli.ts",
+        "-o",
+        "/tmp/typed-endpoints-test-never-written.rs",
+        ...extra,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(code, 1);
+    assertEquals(new TextDecoder().decode(stderr).includes(message), true);
+  }
+});
+
 // =============================================================================
 // Route formats and argument handling
 // =============================================================================

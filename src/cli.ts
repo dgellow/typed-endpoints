@@ -5,6 +5,7 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import { ROUTE_CONVENTIONS, type RouteConvention } from "./core/routes.ts";
 import { generateContract } from "./contract/index.ts";
+import type { UnportableChecks } from "./contract/checks.ts";
 import { generateOpenApiSpec } from "./core/openapi.ts";
 import { generateFastApi, generatePythonClient } from "./python/index.ts";
 import { generateAxum, generateRustClient } from "./rust/index.ts";
@@ -49,6 +50,11 @@ Options:
                         x-protocols (repeatable)
   --client-import <mod> Module the client format imports its helper types from
                         (default: @dgellow/typed-endpoints/client)
+  --unportable-checks <what>
+                        With --format fastapi or axum: refuse (the default)
+                        or ignore a check the server cannot run (refine(),
+                        z.url(), trim()); ignored, it accepts what the check
+                        would refuse
   -h, --help            Show this help message
 
 Formats:
@@ -118,6 +124,7 @@ async function main() {
         convention: { type: "string" },
         openapi: { type: "string" },
         check: { type: "boolean" },
+        "unportable-checks": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -184,6 +191,18 @@ async function main() {
     fail("--protocol needs --format protocol or --format openapi");
   }
 
+  const unportable = args["unportable-checks"];
+  if (unportable !== undefined) {
+    if (format !== "fastapi" && format !== "axum") {
+      fail("--unportable-checks needs --format fastapi or --format axum");
+    }
+    if (unportable !== "refuse" && unportable !== "ignore") {
+      fail(
+        `Invalid --unportable-checks "${unportable}". Must be: refuse, ignore`,
+      );
+    }
+  }
+
   const output = args.output;
   let text: string;
   try {
@@ -196,6 +215,7 @@ async function main() {
       protocols,
       clientImport: args["client-import"],
       openapi: openapi as "3.1.0" | "3.2.0" | undefined,
+      unportableChecks: unportable as UnportableChecks | undefined,
     });
   } catch (error) {
     console.error(
@@ -239,6 +259,7 @@ async function generate(
     readonly protocols: readonly string[];
     readonly clientImport: string | undefined;
     readonly openapi: "3.1.0" | "3.2.0" | undefined;
+    readonly unportableChecks: UnportableChecks | undefined;
   },
 ): Promise<string> {
   const { routesDirs, config, convention } = options;
@@ -268,13 +289,19 @@ async function generate(
       ) + "\n";
     case "fastapi":
       // A Python module: Pydantic models and a FastAPI router.
-      return await generateFastApi(routes);
+      return await generateFastApi({
+        ...routes,
+        unportableChecks: options.unportableChecks,
+      });
     case "python-client":
       // A Python module: Pydantic models and an httpx client.
       return await generatePythonClient(routes);
     case "axum":
       // A Rust module: serde types and an axum router.
-      return await generateAxum(routes);
+      return await generateAxum({
+        ...routes,
+        unportableChecks: options.unportableChecks,
+      });
     case "rust-client":
       // A Rust module: serde types and a reqwest client.
       return await generateRustClient(routes);
