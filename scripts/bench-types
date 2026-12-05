@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# Measure what the protocol types cost the type checker: protocols of 10,
+# 50 and 200 steps in several shapes, each run through a session or a
+# plan, checked by TypeScript 6.0.3 (the version Deno 2.9.6 bundles) and
+# TypeScript 7.0.2. Prints instantiations and check time per file; asserts
+# nothing. See scripts/bench_types.ts for the shapes.
+#
+#   scripts/bench-types
+#   scripts/bench-types --sizes 100,400 --shapes chain,plan
+#
+# The compilers and the library's dependencies are installed in a
+# throwaway project, as scripts/bun-package.ts and
+# scripts/bench-types.bun.lock name them. To change a version, change it
+# below and write the lockfile again: UPDATE_LOCK=1 ./scripts/bench-types.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+source "$root/scripts/pinned"
+require_pinned deno
+require_pinned bun
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+pkg="$work/node_modules/@dgellow/typed-endpoints"
+mkdir -p "$pkg"
+cp -R "$root/src" "$pkg/src"
+find "$pkg/src" \( -name '*_test.ts' -o -name '*.test.ts' \) -type f -delete
+find "$pkg/src" \( -name fixtures -o -name __snapshots__ \) -type d -prune -exec rm -rf {} +
+bun "$root/scripts/bun-package.ts" "$root/deno.json" "$pkg/package.json" "$work/base.json"
+
+cd "$work"
+cat > package.json <<'JSON'
+{
+  "name": "bench-types",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "typescript6": "npm:typescript@6.0.3",
+    "typescript7": "npm:typescript@7.0.2",
+    "@types/node": "22.20.5"
+  }
+}
+JSON
+bun -e '
+  const base = JSON.parse(await Bun.file("base.json").text());
+  const pkg = JSON.parse(await Bun.file("package.json").text());
+  Object.assign(pkg.dependencies, base.dependencies);
+  await Bun.write("package.json", JSON.stringify(pkg, null, 2));
+'
+rm base.json
+
+lock="$root/scripts/bench-types.bun.lock"
+if [ "${UPDATE_LOCK:-}" = 1 ]; then
+  bun install --silent --ignore-scripts
+  cp bun.lock "$lock"
+else
+  cp "$lock" bun.lock
+  if ! output="$(bun install --ignore-scripts --frozen-lockfile 2>&1)"; then
+    printf '%s\n' "$output" >&2
+    echo "to write the lockfile again: UPDATE_LOCK=1 ./scripts/bench-types" >&2
+    exit 1
+  fi
+fi
+
+cd "$root"
+deno run --allow-read --allow-write --allow-run=bun \
+  scripts/bench_types.ts --project "$work" \
+  --compilers "typescript 6.0.3=$work/node_modules/typescript6/bin/tsc,typescript 7.0.2=$work/node_modules/typescript7/bin/tsc" \
+  "$@"

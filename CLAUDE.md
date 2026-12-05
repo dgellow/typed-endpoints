@@ -40,6 +40,12 @@ permissions):
   and 3,500 operations): extraction, then each target rendered from one
   contract. Prints times, heap growth and the SHA-256 of every output, so that
   two runs show whether a change kept the output identical; asserts nothing
+- `./scripts/bench-types` — what the protocol types cost the type checker:
+  protocols of 10, 50 and 200 steps in five shapes (`scripts/bench_types.ts`),
+  run through a session or a plan, checked by TypeScript 6.0.3 and 7.0.2 with
+  `--extendedDiagnostics`. Prints instantiations, check time and the errors per
+  file; `--limit N` prints the most steps each shape checks with. Asserts
+  nothing
 - `./scripts/test-rust` — run `e2e_tests/rust` (needs `cargo` and `rustup`):
   `cargo fmt --check` (the generated module under the 2021 and 2024 style
   editions) and `cargo clippy -- -D warnings -W clippy::pedantic` over the
@@ -60,19 +66,20 @@ version stops on another one. CI installs what the files name. A check says
 something about the tools it ran with, so a result from an unnamed version is
 not a result.
 
-| Tool                   | Pinned in                                                                                                                         | Enforced by                                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Deno, Bun              | `.tool-versions` (read by mise and asdf)                                                                                          | `scripts/pinned`, sourced by every script                                                                           |
-| Deno dependencies      | `deno.lock`                                                                                                                       | `deno install --frozen`                                                                                             |
-| uv                     | `required-version` in `e2e_tests/python/pyproject.toml`                                                                           | uv                                                                                                                  |
-| Python                 | `e2e_tests/python/.python-version`                                                                                                | uv, which installs its own build of it (`python-preference = "only-managed"`); a version the pinned uv can download |
-| Python packages, ruff  | `e2e_tests/python/uv.lock` (ruff also as `ruff==0.17.5` in `pyproject.toml`: a newer one has more rules)                          | `uv run --frozen`                                                                                                   |
-| Rust, clippy, rustfmt  | `e2e_tests/rust/rust-toolchain.toml`                                                                                              | rustup; `scripts/test-rust` checks                                                                                  |
-| Rust crates            | `e2e_tests/rust/Cargo.lock`                                                                                                       | `cargo --locked`                                                                                                    |
-| Frameworks             | exact versions in `scripts/check-framework-types` (Next.js, SvelteKit, Astro, TypeScript) and `scripts/bun-package.ts` (Hono, h3) | the scripts install them                                                                                            |
-| npm packages under Bun | `e2e_tests/bun/bun.lock`, `e2e_tests/framework-types/bun.lock`; the library's own dependencies at the versions `deno.lock` has    | `bun install --frozen-lockfile`; `UPDATE_LOCK=1` writes the lockfile again                                          |
-| GitHub Actions         | a commit after `uses:` in `.github/workflows`, the tag as a comment                                                               | GitHub                                                                                                              |
-| CI runner              | `runs-on: ubuntu-24.04`                                                                                                           | GitHub                                                                                                              |
+| Tool                   | Pinned in                                                                                                                                                      | Enforced by                                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Deno, Bun              | `.tool-versions` (read by mise and asdf)                                                                                                                       | `scripts/pinned`, sourced by every script                                                                           |
+| Deno dependencies      | `deno.lock`                                                                                                                                                    | `deno install --frozen`                                                                                             |
+| uv                     | `required-version` in `e2e_tests/python/pyproject.toml`                                                                                                        | uv                                                                                                                  |
+| Python                 | `e2e_tests/python/.python-version`                                                                                                                             | uv, which installs its own build of it (`python-preference = "only-managed"`); a version the pinned uv can download |
+| Python packages, ruff  | `e2e_tests/python/uv.lock` (ruff also as `ruff==0.17.5` in `pyproject.toml`: a newer one has more rules)                                                       | `uv run --frozen`                                                                                                   |
+| Rust, clippy, rustfmt  | `e2e_tests/rust/rust-toolchain.toml`                                                                                                                           | rustup; `scripts/test-rust` checks                                                                                  |
+| Rust crates            | `e2e_tests/rust/Cargo.lock`                                                                                                                                    | `cargo --locked`                                                                                                    |
+| Frameworks             | exact versions in `scripts/check-framework-types` (Next.js, SvelteKit, Astro, TypeScript) and `scripts/bun-package.ts` (Hono, h3)                              | the scripts install them                                                                                            |
+| TypeScript (benchmark) | exact versions in `scripts/bench-types` (6.0.3, 7.0.2)                                                                                                         | the script installs them                                                                                            |
+| npm packages under Bun | `e2e_tests/bun/bun.lock`, `e2e_tests/framework-types/bun.lock`, `scripts/bench-types.bun.lock`; the library's own dependencies at the versions `deno.lock` has | `bun install --frozen-lockfile`; `UPDATE_LOCK=1` writes the lockfile again                                          |
+| GitHub Actions         | a commit after `uses:` in `.github/workflows`, the tag as a comment                                                                                            | GitHub                                                                                                              |
+| CI runner              | `runs-on: ubuntu-24.04`                                                                                                                                        | GitHub                                                                                                              |
 
 Raising a version is a change of its own: change the file, run the checks, fix
 what the new version finds. A new tool gets a row here before it gets a check.
