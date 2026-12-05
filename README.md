@@ -572,6 +572,35 @@ errors otherwise. The body is parsed with that schema and sent as JSON with that
 status. A body the schema rejects is a 500 and is logged, like a returned value
 the response schema rejects.
 
+The handler is also given `fail()` and `ok()` typed for its endpoint, next to
+`params` and `body`. They are the same functions; the compiler checks the call
+itself, where it checks the exported ones only by what the handler returns. A
+status the endpoint does not declare, or a body that does not fit, is then
+reported at the call
+(`Argument of type '500' is not assignable to parameter of
+type '404 | 409'`)
+rather than on `handler`, and a `@ts-expect-error` can cover one answer of a
+handler that has several:
+
+```typescript
+import { z } from "zod";
+import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/fresh";
+import { Conflict, Item, items, NotFound } from "./examples/readme.ts";
+
+export const handler = createApiHandlers({
+  PUT: endpoint({
+    params: z.object({ id: z.string() }),
+    response: Item,
+    responses: { 404: NotFound, 409: Conflict },
+    handler: (_ctx, { params, fail }) => {
+      const item = items.get(params.id);
+      if (!item) return fail(404, { error: "not_found", id: params.id });
+      return item;
+    },
+  }),
+});
+```
+
 Every client method then has `result()`. It takes the same arguments and
 resolves with the response or a declared error, as a value typed by its status:
 

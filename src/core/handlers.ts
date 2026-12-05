@@ -118,12 +118,14 @@ export interface HandlerMethodDef<
    */
   readonly handler: (
     context: TContext,
-    validated: ValidatedRequest<
-      TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
-      TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
-      THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
-    >,
+    validated:
+      & ValidatedRequest<
+        TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
+        TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
+        TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+        THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
+      >
+      & DeclaredAnswers<TResponses>,
   ) =>
     | HandlerResult<TResponseSchema, TResponses, TResponseHeaders>
     | Promise<HandlerResult<TResponseSchema, TResponses, TResponseHeaders>>;
@@ -303,6 +305,91 @@ export type DeclaredSuccess<TResponses> = TResponses extends ResponsesDef ? {
     >;
   }[DeclaredSuccessStatus<TResponses>]
   : never;
+
+/**
+ * What a handler is given to answer with a response its endpoint declares
+ * in `responses`: `fail()` and `ok()`, which take only a status the
+ * endpoint declares, with a body and headers of the schemas declared for
+ * it. They are the exported `fail()` and `ok()`, typed for the endpoint:
+ * the compiler checks the call, where it checks the exported ones only by
+ * what the handler returns, and reports a mistake on the handler.
+ *
+ * @example
+ * ```ts ignore
+ * handler: (_ctx, { params, fail }) => {
+ *   const note = notes.get(params.id);
+ *   // An error here names the status or the member that is wrong.
+ *   if (!note) return fail(404, { missing: params.id });
+ *   return note;
+ * }
+ * ```
+ */
+export interface DeclaredAnswers<TResponses> {
+  /** `fail()` with a status from 400 the endpoint declares. */
+  readonly fail: DeclaredFail<TResponses>;
+  /** `ok()` with a success from 200 to 203 the endpoint declares. */
+  readonly ok: DeclaredOk<TResponses>;
+}
+
+/**
+ * The headers argument of an answer, for the header schema it declares:
+ * optional when no header in it is required, and left out without one.
+ */
+type HeadersArgument<THeaders> = undefined extends HeadersOf<THeaders>
+  ? [headers?: ReadonlyDeep<HeadersOf<THeaders>>]
+  : [headers: ReadonlyDeep<HeadersOf<THeaders>>];
+
+/** The body of the answer of status `S`, as a handler gives it. */
+type BodyOf<TResponses, S> = ReadonlyDeep<
+  z.input<DeclaredResponse<TResponses, S>>
+>;
+
+/** The headers of the answer of status `S`, as a handler gives them. */
+type HeadersOfStatus<TResponses, S> = ReadonlyDeep<
+  HeadersOf<DeclaredHeaders<TResponses, S>>
+>;
+
+/**
+ * `fail()` for the error statuses of `TResponses`. The answer is one
+ * `Failure` per status, so that a call the compiler refuses (and reports)
+ * still gives an answer the handler may return: the mistake is reported
+ * once, at the call.
+ */
+export type DeclaredFail<TResponses> = <
+  // As `Extract`: the compiler then names the statuses in its message
+  // ("not assignable to parameter of type '404 | 409'"), not the alias.
+  const TStatus extends Extract<keyof TResponses, ErrorStatus<TResponses>>,
+>(
+  status: TStatus,
+  body: BodyOf<TResponses, TStatus>,
+  ...headers: HeadersArgument<DeclaredHeaders<TResponses, TStatus>>
+) => Answer<
+  TStatus extends unknown ? Failure<
+      TStatus,
+      BodyOf<TResponses, TStatus>,
+      HeadersOfStatus<TResponses, TStatus>
+    >
+    : never
+>;
+
+/** `ok()` for the declared successes of `TResponses`. */
+export type DeclaredOk<TResponses> = <
+  const TStatus extends Extract<
+    keyof TResponses,
+    DeclaredSuccessStatus<TResponses>
+  >,
+>(
+  status: TStatus,
+  body: BodyOf<TResponses, TStatus>,
+  ...headers: HeadersArgument<DeclaredHeaders<TResponses, TStatus>>
+) => Answer<
+  TStatus extends unknown ? Success<
+      TStatus,
+      BodyOf<TResponses, TStatus>,
+      HeadersOfStatus<TResponses, TStatus>
+    >
+    : never
+>;
 
 /** A declared error response, as a handler returns it. Made by `fail()`. */
 export class Failure<
@@ -1138,7 +1225,14 @@ export function buildHandlers<
 
         if (!result.success) return invalidRequest(result);
 
-        const returned = await methodDef.handler(context, result.data);
+        const returned = await methodDef.handler(
+          context,
+          {
+            ...result.data,
+            fail,
+            ok,
+          } as Parameters<MethodDef["handler"]>[1],
+        );
         if (returned instanceof Response) return returned;
         if (isFailure(returned) || isSuccess(returned)) {
           return respondWithDeclared(method, request, methodDef, returned);

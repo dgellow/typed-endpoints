@@ -357,6 +357,98 @@ Deno.test("fail(): the status and the body are checked at compile time", () => {
   }
 });
 
+Deno.test("the fail() and ok() a handler is given answer as the exported ones", async () => {
+  const { PUT } = createApiHandlers({
+    PUT: endpoint({
+      response: User,
+      responses: { 201: User, 404: NotFound },
+      handler: (request, { fail, ok }) => {
+        const id = new URL(request.url).searchParams.get("id") ?? "";
+        if (id === "new") return ok(201, ada);
+        if (id === "1") return ada;
+        return fail(404, { error: "not_found", id });
+      },
+    }),
+  });
+  const put = (id: string) =>
+    PUT(new Request(`http://x/users?id=${id}`, { method: "PUT" }));
+  const created = await put("new");
+  assertEquals(created.status, 201);
+  // Parsed with the schema declared for 201, which has a default.
+  assertEquals(await created.json(), { ...ada, role: "member" });
+  assertEquals((await put("1")).status, 200);
+  const missing = await put("nope");
+  assertEquals(missing.status, 404);
+  assertEquals(await missing.json(), { error: "not_found", id: "nope" });
+});
+
+Deno.test("the fail() and ok() a handler is given are checked where they are called", () => {
+  const never = false as boolean;
+  if (never) {
+    // Each mistake is reported on its own line, not on `handler`: a
+    // handler with several answers says which one is wrong.
+    createApiHandlers({
+      GET: endpoint({
+        response: User,
+        responses: { 201: User, 404: NotFound, 409: Conflict },
+        handler: (request, { fail, ok }) => {
+          const id = new URL(request.url).searchParams.get("id");
+          if (id === "a") {
+            // @ts-expect-error 500 is not a status the endpoint declares
+            return fail(500, { error: "boom" });
+          }
+          if (id === "b") {
+            // @ts-expect-error the body declared for 404 has `error: "not_found"`
+            return fail(404, { error: "gone", id: "1" });
+          }
+          if (id === "c") {
+            // @ts-expect-error 404 is not a success
+            return ok(404, { error: "not_found", id: "1" });
+          }
+          if (id === "d") {
+            // @ts-expect-error 201 is not an error
+            return fail(201, ada);
+          }
+          if (id === "e") return ok(201, ada);
+          if (id === "f") return fail(409, { error: "conflict", current: 1 });
+          return fail(404, { error: "not_found", id: id ?? "" });
+        },
+      }),
+    });
+    createApiHandlers({
+      GET: endpoint({
+        response: User,
+        handler: (_request, { fail }) => {
+          // @ts-expect-error the endpoint declares no error response
+          return fail(404, { error: "not_found", id: "1" });
+        },
+      }),
+    });
+    // The headers an answer declares are an argument, required when one
+    // of them is.
+    createApiHandlers({
+      GET: endpoint({
+        response: User,
+        responses: {
+          503: {
+            schema: NotFound,
+            headers: z.object({ "retry-after": z.string() }),
+          },
+        },
+        handler: (request, { fail }) => {
+          if (request.url.endsWith("/a")) {
+            // @ts-expect-error `retry-after` is required
+            return fail(503, { error: "not_found", id: "1" });
+          }
+          return fail(503, { error: "not_found", id: "1" }, {
+            "retry-after": "5",
+          });
+        },
+      }),
+    });
+  }
+});
+
 Deno.test("fail(): a body the declared schema rejects is a 500, logged, not sent", async () => {
   const { GET } = createApiHandlers({
     GET: endpoint({
