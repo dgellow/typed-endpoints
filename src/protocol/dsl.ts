@@ -884,7 +884,8 @@ export interface ProtocolConfig<
   /**
    * The step that releases what a session holds. A session that is ended
    * before a terminal step (`await using`, `session.abandon()`) runs it
-   * once, if it can run in the state the session is in.
+   * once for each branch that did not terminate, if it can run in the
+   * state of that branch; the same request is sent once.
    *
    * The session supplies the request, so the step has to be one it can
    * fill in (`AbandonStep`): a mapped step whose required fields are all
@@ -961,8 +962,11 @@ export interface ProtocolLike {
   readonly onAbandon?: string | undefined;
 }
 
-/** Why a session could not run this step by itself, if it could not. */
-function abandonProblem(
+/**
+ * Why a session could not run this step by itself, if it could not. Used
+ * by `validateProtocol()` and `runPlan()`.
+ */
+export function abandonProblem(
   step: AnyStep | AnyComposition | undefined,
 ): string | undefined {
   if (!step) return "not found in steps";

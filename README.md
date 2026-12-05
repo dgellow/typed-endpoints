@@ -2679,27 +2679,29 @@ const locking = protocol({
   error on `onAbandon`, and an error of `validateProtocol()`
 - Every value `execute()` returns belongs to the session `createSession()`
   started. Ending any of them (`await using`, `session.abandon()`) ends the
-  session, on the state its most recent step reached
-- Nothing runs when no step was executed, when the last step is a terminal one,
-  or when the `onAbandon` step cannot run in the state reached (its dependency
-  did not run)
+  session, on the state each of its branches reached: one branch, or one per
+  value a step was executed on twice (a fork; `singleUse` refuses forks)
+- Nothing runs for a branch on which no step was executed, whose last step is a
+  terminal one, or in whose state the `onAbandon` step cannot run (its
+  dependency did not run). A request the session already sent to the `onAbandon`
+  step, on any branch, is not sent again
 - A session ends once. Afterwards `execute()` on any of its values throws
   `SessionEndedError`
 - `createSession(protocol, executor, { linear: true })`: the session has to
   reach a terminal step. Ending it earlier still runs the `onAbandon` step and
   then throws `SessionAbandonedError` (`history`, `released`). If the block was
   left by an exception, both are reported in a `SuppressedError`
-- `abandon()` returns the step that ran with its request and response, or
-  `undefined`
+- `abandon()` returns the steps that ran, each with its request and response
+- An `onAbandon` step that fails is not retried and does not stop the release of
+  the other branches; its error is the error of the block (an `AggregateError`
+  when several failed)
 
-Limits:
-
-- A fork (two steps executed on the same session value) is followed along the
-  value that ran last; what the other branch holds is not released. `singleUse`
-  refuses forks
-- An `onAbandon` step that fails is not retried; its error is the error of the
-  block
-- `runPlan()` has no session: a plan that fails half-way releases nothing
+A plan has no session to end, so it is given the step:
+`runPlan(node, plan, executor, { onAbandon: release })` runs `release` when the
+plan fails after a step ran, on the state the plan reached and on the state each
+arm of a `parallel` node reached, under the same rules, and then throws the
+plan's error. A release that fails too is reported with it in a
+`SuppressedError`. `onAbandon` accepts the same steps as on a protocol.
 
 Against a live server (a lock service; the block is left by a return and by an
 exception): `e2e_tests/protocol_abandon_test.ts`. The distinction is the one

@@ -63,6 +63,7 @@
  */
 
 import type {
+  AbandonStep,
   AnyStep,
   Branch,
   Choice,
@@ -79,12 +80,14 @@ import {
   type HasPath,
   type NeedsOf,
   type PrevOf,
+  releaseEach,
   requestSchemaOf,
   responsesAfter,
   type RevokedBy,
   type StepExecutor,
   type StepInput,
 } from "./client.ts";
+import { abandonProblem } from "./dsl.ts";
 import {
   InvalidRequestError,
   InvalidResponseError,
@@ -487,7 +490,7 @@ export function each<TItem, TPlan>(
 // =============================================================================
 
 /** Options of `runPlan()`. */
-export interface RunPlanOptions {
+export interface RunPlanOptions<TRelease extends AnyStep = AnyStep> {
   /** Name of the run, for error messages. Default: `"plan"`. */
   readonly name?: string | undefined;
   /**
@@ -495,12 +498,33 @@ export interface RunPlanOptions {
    * stops. Default: 10000.
    */
   readonly maxRepetitions?: number | undefined;
+  /**
+   * The step that releases what the plan acquired, run when the plan
+   * fails after a step ran: a step the runner can fill in by itself, as a
+   * protocol's `onAbandon` (`AbandonStep`). It runs on the state the plan
+   * reached, and on the state each arm of a `parallel` node reached, when
+   * the step can run there and the same request was not sent before. The
+   * plan's error is thrown afterwards; when a release fails too, the
+   * error is a `SuppressedError` of the release's error and the plan's.
+   */
+  readonly onAbandon?: (TRelease & Releasing<TRelease>) | undefined;
 }
+
+/** `unknown` for a step a runner can fill in by itself, else `never`. */
+export type Releasing<S> = [AbandonStep<{ readonly step: S }>] extends [never]
+  ? never
+  : unknown;
 
 interface Run {
   readonly name: string;
   readonly executor: StepExecutor;
   readonly maxRepetitions: number;
+  /** Name of the `onAbandon` step. */
+  readonly onAbandon: string | undefined;
+  /** The requests of the `onAbandon` step that were sent, as JSON. */
+  readonly sent: Set<string>;
+  /** What each arm of a `parallel` node that ran a step knew at its end. */
+  readonly forks: Record<string, unknown>[];
   /** Latest response of each step that ran, by step name. */
   responses: Record<string, unknown>;
   /** Names of the steps that ran, in completion order. */
@@ -576,6 +600,9 @@ async function runStep(
   }
 
   record(run, { step, response: parsedResponse.data });
+  if (step.name === run.onAbandon) {
+    run.sent.add(JSON.stringify(parsedRequest.data));
+  }
   return parsedResponse.data;
 }
 
@@ -752,6 +779,8 @@ async function runNode(
       );
       for (const arm of arms) {
         for (const event of arm.events) record(run, event);
+        // What the arm holds, for a release: later steps see the merge.
+        if (arm.events.length > 0) run.forks.push(arm.responses);
       }
       const results: unknown[] = [];
       for (const outcome of settled) {
@@ -787,26 +816,74 @@ async function runNode(
  *
  * Rejects with the errors a session raises (`InvalidRequestError`,
  * `StepRefusedError`, ...), with `PlanError` when the plan does not have
- * the shape of the node, and with whatever a continuation throws.
+ * the shape of the node, and with whatever a continuation throws. With
+ * `onAbandon`, what the plan acquired is released first.
  *
  * @param node A step or a composition of steps.
  * @param plan The request: see `PlanOf`.
  * @param executor Performs the steps.
  */
-export async function runPlan<const N extends ProtocolNode>(
+export async function runPlan<
+  const N extends ProtocolNode,
+  const TRelease extends AnyStep = AnyStep,
+>(
   node: N,
   plan: PlanOf<N>,
   executor: StepExecutor,
-  options: RunPlanOptions = {},
+  options: RunPlanOptions<TRelease> = {},
 ): Promise<ResultOf<N>> {
+  const release: AnyStep | undefined = options.onAbandon;
   const run: Run = {
     name: options.name ?? "plan",
     executor,
     maxRepetitions: options.maxRepetitions ?? 10000,
+    onAbandon: release?.name,
+    sent: new Set(),
+    forks: [],
     responses: {},
     history: [],
     events: [],
   };
   const at = isStep(node) ? node.name : node.__kind;
-  return await runNode(node, plan, run, at) as ResultOf<N>;
+  if (release !== undefined) {
+    const problem = abandonProblem(release);
+    if (problem !== undefined) {
+      throw new PlanError(
+        `onAbandon step "${release.name}" ${problem}`,
+        run.name,
+        at,
+      );
+    }
+  }
+  try {
+    return await runNode(node, plan, run, at) as ResultOf<N>;
+  } catch (error) {
+    if (release === undefined || run.history.length === 0) throw error;
+    try {
+      await releaseEach(
+        run.name,
+        release.name,
+        release,
+        [...run.forks, run.responses].map((responses) => ({
+          state: responses,
+          responses,
+        })),
+        run.sent,
+        (responses, request) =>
+          runStep(release, request, {
+            ...run,
+            responses,
+            history: [...run.history],
+            events: [],
+          }),
+      );
+    } catch (releaseError) {
+      throw new SuppressedError(
+        releaseError,
+        error,
+        `"${release.name}" failed after the plan failed`,
+      );
+    }
+    throw error;
+  }
 }
