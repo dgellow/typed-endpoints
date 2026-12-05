@@ -421,11 +421,11 @@ export const ANSWER_CASES: readonly AnswerCase[] = [
       /* 4 */ { ends: "x" },
       /* 5 */ { ends: 5 },
     ],
-    // 2, 5: the type is any value, so a number is accepted; 4: both
-    // patterns are checked, and worded as patterns (SAM-1010).
+    // 4: both patterns are checked, and worded as patterns, not as
+    // `startsWith()` and `endsWith()`.
     known: {
-      fastapi: { issue: "SAM-1009", differ: [2, 4, 5] },
-      axum: { issue: "SAM-1009", differ: [2, 4, 5] },
+      fastapi: { issue: "SAM-1010", differ: [4] },
+      axum: { issue: "SAM-1010", differ: [4] },
     },
   },
 ];

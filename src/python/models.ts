@@ -31,7 +31,7 @@
  */
 
 import type { Contract, JsonSchema } from "../contract/index.ts";
-import { canonical } from "../contract/types.ts";
+import { canonical, withoutConstraintParts } from "../contract/types.ts";
 import {
   assignment,
   docstring,
@@ -915,6 +915,8 @@ export class PythonModels {
       return this.unionOf(alternatives, name, document, strict);
     }
 
+    const own = withoutConstraintParts(schema);
+    if (own) return this.typeOf(own, name, document, strict);
     if (Array.isArray(schema.allOf)) {
       const members = schema.allOf as Schema[];
       if (members.length === 1) {

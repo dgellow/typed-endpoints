@@ -525,6 +525,8 @@ export class TypeGraph {
       return this.unionOf(alternatives, name, document, text);
     }
 
+    const own = withoutConstraintParts(schema);
+    if (own) return this.typeOf(own, name, document, text);
     if (Array.isArray(schema.allOf)) {
       const members = schema.allOf as Schema[];
       if (members.length === 1) {
@@ -939,6 +941,47 @@ function tagOf(
 }
 
 /** An intersection of object schemas as one object schema. */
+/** The keywords a part of an `allOf` may have that only constrain a value. */
+const CONSTRAINTS: ReadonlySet<string> = new Set([
+  "pattern",
+  "format",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "description",
+]);
+
+/**
+ * A schema with a type of its own and an `allOf` of constraints only, as
+ * the schema without them: the type is its own. Zod writes a string with
+ * two patterns so (`{ type: "string", allOf: [{ pattern }, { pattern }] }`),
+ * and `startsWith()` with `endsWith()`. Which values the constraints let
+ * through is the checker's to say, which reads them from the contract;
+ * the type of the value is a string either way. `undefined` for any other
+ * schema.
+ */
+export function withoutConstraintParts<
+  T extends Readonly<Record<string, unknown>>,
+>(
+  schema: T,
+): Omit<T, "allOf"> | undefined {
+  const { allOf, ...rest } = schema;
+  if (!Array.isArray(allOf) || typeof rest.type !== "string") {
+    return undefined;
+  }
+  const constraintsOnly = allOf.every((part) =>
+    typeof part === "object" && part !== null &&
+    Object.keys(part).every((key) => CONSTRAINTS.has(key))
+  );
+  return constraintsOnly ? rest : undefined;
+}
+
 function mergeObjects(members: readonly Schema[]): Schema | undefined {
   if (!members.every((member) => member.type === "object")) return undefined;
   return {

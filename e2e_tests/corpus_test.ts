@@ -115,12 +115,13 @@ Deno.test("corpus: a string with two patterns is a string", () => {
     const types = members(target, result.text);
     const owner = Object.keys(types).find((key) => key.endsWith(".twice"))!
       .split(".")[0];
-    // Known (SAM-1009): JSON Schema writes the patterns as an `allOf`,
-    // which the generators read as any value. Once this fails, SAM-1009
-    // is fixed: assert `str` and `String` here.
-    const any = target === "axum" || target === "rust-client" ? "Value" : "Any";
-    assertEquals(types[`${owner}.twice`], any, target);
-    assertEquals(types[`${owner}.ends`], any, target);
+    // JSON Schema writes the patterns as an `allOf` of the string: the
+    // type is the string's; the checker checks each pattern.
+    const string = target === "axum" || target === "rust-client"
+      ? "String"
+      : "str";
+    assertEquals(types[`${owner}.twice`], string, target);
+    assertEquals(types[`${owner}.ends`], string, target);
   }
 });
 
