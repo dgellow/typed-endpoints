@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1
+
+### Other Changes
+
+- Checks as Zod runs them: the check program in the contract (#117)
+- Python models read the TypeGraph, with no schema walk of their own (#116)
+- A benchmark of what the protocol types cost the type checker (#115)
+- Abandonment releases every branch of a session, and plans (#114)
+- README: the exploration sections say what exists, and their examples hold\
+  (#113)
+- Python: the member that decides a union's alternative, by the one rule (#112)
+- Handlers are given fail() and ok() typed for their endpoint (#111)
+- A string with two patterns is a string, and is checked as one (#109)
+
 ## 0.3.0
 
 ### Features
