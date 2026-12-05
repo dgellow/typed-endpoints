@@ -2919,12 +2919,6 @@ mod runtime {
                 }
                 return;
             };
-            if let Some(parts) = schema.all_of {
-                for part in parts {
-                    self.check(part, Some(value));
-                }
-                return;
-            }
             if !self.has_type(schema, value, several) {
                 return;
             }
@@ -2937,6 +2931,13 @@ mod runtime {
                 Value::Array(items) => self.check_array(schema, items),
                 Value::Object(members) => self.check_object(schema, members),
                 Value::Null | Value::Bool(_) => {}
+            }
+            // What every part asks too, after the schema's own type and
+            // checks: a string with two patterns is a string first.
+            if let Some(parts) = schema.all_of {
+                for part in parts {
+                    self.check(part, Some(value));
+                }
             }
         }
 

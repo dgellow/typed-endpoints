@@ -13,6 +13,7 @@ import {
   pascalCase,
   TypeGraph,
   type TypeNode,
+  withoutConstraintParts,
   withoutNull,
 } from "./types.ts";
 
@@ -636,4 +637,31 @@ Deno.test("type graph: pascalCase()", () => {
   assertEquals(pascalCase("user-posts_list"), "UserPostsList");
   assertEquals(pascalCase("2fa"), "_2fa");
   assertEquals(pascalCase("--"), "_");
+});
+
+Deno.test("type graph: a string with two patterns is a string; the checker has the patterns", () => {
+  const twice = jsonSchema(z.string().regex(/a/).regex(/b/));
+  const ends = jsonSchema(z.string().startsWith("a").endsWith("b"));
+  for (const schema of [twice, ends]) {
+    const graph = new TypeGraph({ mergeSides: true });
+    assertEquals(graph.define("T", schema, false).kind, "string");
+  }
+  // An `allOf` that is more than constraints is not the schema's own
+  // type: objects to merge, a reference, a part with a type.
+  assertEquals(
+    withoutConstraintParts({ type: "string", allOf: [{ pattern: "a" }] }),
+    { type: "string" },
+  );
+  assertEquals(
+    withoutConstraintParts({ allOf: [{ pattern: "a" }, { pattern: "b" }] }),
+    undefined,
+  );
+  assertEquals(
+    withoutConstraintParts({ type: "object", allOf: [{ $ref: "#/$defs/A" }] }),
+    undefined,
+  );
+  assertEquals(
+    withoutConstraintParts({ type: "string", allOf: [{ type: "number" }] }),
+    undefined,
+  );
 });

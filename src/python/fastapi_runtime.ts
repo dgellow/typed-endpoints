@@ -198,11 +198,12 @@ class _Checker:
             self.check_alternatives(schema, alternatives, value)
         elif value is _MISSING:
             self.check_missing(schema)
-        elif "allOf" in schema:
-            for part in schema["allOf"]:
-                self.check(part, value)
         elif self.has_type(schema, value):
             self.check_value(schema, value)
+            # What every part asks too, after the schema's own type and
+            # checks: a string with two patterns is a string first.
+            for part in schema.get("allOf", []):
+                self.check(part, value)
 
     def check_missing(self, schema: _Schema) -> None:
         if _is_union(schema):
