@@ -2220,6 +2220,35 @@ This asymmetry is inherent to TypeScript's type system - we get the practical
 benefits of dependent protocols through runtime validation, with compile-time
 enforcement of step ordering.
 
+#### Cost to the type checker
+
+`./scripts/bench-types` writes protocols of n steps and code that runs every
+step, and checks each file with TypeScript 6.0.3 (the version Deno 2.9.6
+bundles) and 7.0.2. Instantiations reported by `--extendedDiagnostics`, less
+those of a file that only imports the module, with TypeScript 6.0.3 (7.0.2
+differs by at most 1% at these sizes):
+
+| Shape                                             | 50 steps | 200 steps | 400 steps | Most steps that check |
+| ------------------------------------------------- | -------- | --------- | --------- | --------------------- |
+| chain: a session, each step forwards the previous | 0.20 M   | 2.83 M    | 11.05 M   | 400 checks            |
+| fan: a session, each step forwards the first      | 0.19 M   | 2.74 M    | 10.72 M   | 400 checks            |
+| revoking: a chain, step i revokes step i - 2      | 0.08 M   | 0.64 M    | 2.15 M    | 400 checks            |
+| variants: `ready()` before each dependent step    | TS2589   |           |           | 46                    |
+| plan: the chain as `runPlan(sequence(...))`       | TS2321   |           |           | 34                    |
+
+- A session costs about 70·n² instantiations: each `execute()` evaluates
+  `AvailableSteps` over every step against the steps done. A step that revokes
+  keeps `TDone` small, and the cost with it
+- Checking the 400-step chain takes 45 s with TypeScript 6.0.3 and 4.7 s with
+  7.0.2 (one machine; the instantiations are the same)
+- A session that narrows before every step fails with TS2589 ("Type
+  instantiation is excessively deep") at the 47th `execute()`: `TSeen` gains an
+  entry per step, defined through the previous session's `TSeen`
+- A plan fails with TS2321 ("Excessive stack depth comparing types") at 35
+  elements in one `sequence`: `SequencePlan` nests one level per element.
+  TypeScript 6.0.3 crashes (`Debug Failure`) on a sequence of 200
+- The limits are the same under both versions
+
 ### Example: OAuth 2.0 Authorization Code Flow
 
 ```typescript
