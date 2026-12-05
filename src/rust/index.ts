@@ -17,6 +17,7 @@
 import { writeFile } from "node:fs/promises";
 
 import { generateContract } from "../contract/index.ts";
+import type { UnportableChecks } from "../contract/checks.ts";
 import type { RouteOptions } from "../tsgen/generate.ts";
 import { renderAxum } from "./axum.ts";
 import { renderRustClient } from "./client.ts";
@@ -32,6 +33,12 @@ export { RustContract, rustString } from "./contract.ts";
 export interface GenerateAxumOptions extends RouteOptions {
   /** File to write the Rust module to. */
   readonly output?: string | undefined;
+  /**
+   * What to do with a check no generated server can run (`refine()`,
+   * `z.url()`, `trim()`): refuse the contract (the default), or leave the
+   * check out and accept what it would refuse.
+   */
+  readonly unportableChecks?: UnportableChecks | undefined;
 }
 
 /**
@@ -53,6 +60,7 @@ export async function generateAxum(
   });
   const source = renderAxum(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),
+    unportableChecks: options.unportableChecks,
   });
   if (options.output) await writeFile(options.output, source);
   return source;

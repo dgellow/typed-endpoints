@@ -33,6 +33,10 @@ import type {
 } from "../contract/index.ts";
 import { checkOperationIds, schemaIds } from "../contract/index.ts";
 import {
+  refuseUnportableChecks,
+  type UnportableChecks,
+} from "../contract/checks.ts";
+import {
   assignment,
   docstring,
   dunderAll,
@@ -61,7 +65,7 @@ import {
   RESERVED_NAMES,
   snakeCase,
 } from "./models.ts";
-import { schemaLiteral } from "./schema.ts";
+import { CheckLists, schemaLiteral } from "./schema.ts";
 
 /** The names a route function reads, which it cannot be named. */
 const LOCAL_NAMES: ReadonlySet<string> = new Set([
@@ -74,6 +78,12 @@ const LOCAL_NAMES: ReadonlySet<string> = new Set([
 export interface FastApiOptions {
   /** Where the routes came from, for the module's docstring. */
   readonly source?: string | undefined;
+  /**
+   * What to do with a check no generated server can run (`refine()`,
+   * `z.url()`, `trim()`): refuse the contract (the default), or leave the
+   * check out and accept what it would refuse.
+   */
+  readonly unportableChecks?: UnportableChecks | undefined;
 }
 
 /** What the module may import: the names its source uses are imported. */
@@ -850,7 +860,7 @@ function describedHeaders(
   const entries = Object.entries(properties ?? {}).map(([name, member]) =>
     `${JSON.stringify(name)}: {${
       [
-        `"schema": ${schemaLiteral(member, models)}`,
+        `"schema": ${schemaLiteral(member, models, { checks: false })}`,
         ...(required?.includes(name) ? ['"required": True'] : []),
       ].join(", ")
     }}`
@@ -880,6 +890,7 @@ export function renderFastApi(
   options: FastApiOptions = {},
 ): string {
   checkOperationIds(contract);
+  refuseUnportableChecks(contract, options.unportableChecks);
   const models = new PythonModels();
   // Names the module has a use for, which no class may have; then the ids
   // of the schemas, kept for them: a name the module makes up yields to
@@ -894,6 +905,7 @@ export function renderFastApi(
   const results: string[] = [];
   /** The request parts as the contract has them: defined after the models. */
   const parts: string[] = [];
+  const lists = new CheckLists();
   /** The constant of each part already written, by its schema. */
   const written = new Map<string, string>();
 
@@ -1009,7 +1021,9 @@ export function renderFastApi(
           0,
           name,
           `_Part[${type}]`,
-          `_Part(${schemaLiteral(schema, models)}, TypeAdapter(${type}))`,
+          `_Part(${
+            schemaLiteral(schema, models, { checks: lists })
+          }, TypeAdapter(${type}))`,
         ),
       );
       return name;
@@ -1166,11 +1180,18 @@ export function renderFastApi(
       "",
       ...banner("Contract"),
       CONTRACT,
+      ...(lists.size === 0 ? [] : [
+        "",
+        "",
+        "# The checks of the schemas below: a list that many have is written once.",
+        lists.definitions().join("\n"),
+      ]),
       "",
       "",
       "# What the contract says each part of a request is, and the type the part",
       "# has once the contract accepts it.",
-      ...parts,
+      // One text: a spread of every line is an argument per line.
+      parts.join("\n"),
     );
   }
 

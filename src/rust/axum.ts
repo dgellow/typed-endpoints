@@ -33,6 +33,10 @@ import type {
   JsonSchema,
 } from "../contract/index.ts";
 import { checkOperationIds, schemaIds } from "../contract/index.ts";
+import {
+  refuseUnportableChecks,
+  type UnportableChecks,
+} from "../contract/checks.ts";
 import { pascalCase, TypeGraph } from "../contract/types.ts";
 import { RustContract } from "./contract.ts";
 import {
@@ -57,6 +61,12 @@ import {
 export interface AxumOptions {
   /** Where the routes came from, for the module's documentation. */
   readonly source?: string | undefined;
+  /**
+   * What to do with a check no generated server can run (`refine()`,
+   * `z.url()`, `trim()`): refuse the contract (the default), or leave the
+   * check out and accept what it would refuse.
+   */
+  readonly unportableChecks?: UnportableChecks | undefined;
 }
 
 /** The constants `http::StatusCode` has, by status. */
@@ -259,6 +269,7 @@ export function renderAxum(
   options: AxumOptions = {},
 ): string {
   checkOperationIds(contract);
+  refuseUnportableChecks(contract, options.unportableChecks);
   // One type for both sides of a schema: the runtime checks what differs.
   const graph = new TypeGraph({ mergeSides: true });
   // Names the language and the module have a use for, which no type may

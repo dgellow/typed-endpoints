@@ -10,9 +10,22 @@
  * A definition (`$defs`) is a static of its own, and a reference is the
  * address of a static, also when a schema refers to itself.
  *
+ * What a value has to satisfy besides its type is a list of `Check`s, in
+ * the order Zod runs them (`checksOf()`): the runtime reads no keyword of
+ * JSON Schema for it, and words no issue of a check itself. A check no
+ * runtime can run is not written: the generator refused it, or was told
+ * to leave it out.
+ *
  * @module
  */
 
+import { withoutCase } from "../contract/caseless.ts";
+import {
+  type Check,
+  checksOf,
+  type LengthWords,
+  withoutConstraintParts,
+} from "../contract/checks.ts";
 import type { JsonSchema } from "../contract/index.ts";
 import { discriminatorOf } from "../contract/types.ts";
 
@@ -67,6 +80,66 @@ export function rustFloat(value: number): string {
   return /[.e]/.test(text) ? text : `${text}.0`;
 }
 
+/**
+ * A Rust expression to lay out: text, a struct literal, or a call with one
+ * argument.
+ */
+type Expression =
+  | string
+  | {
+    readonly name: string;
+    readonly fields: readonly (readonly [string, Expression])[];
+  }
+  | { readonly call: string; readonly argument: Expression };
+
+/** An expression on one line. */
+function flat(expression: Expression): string {
+  if (typeof expression === "string") return expression;
+  if ("call" in expression) {
+    return `${expression.call}(${flat(expression.argument)})`;
+  }
+  const fields = expression.fields.map(([name, value]) =>
+    `${name}: ${flat(value)}`
+  );
+  return `${expression.name} { ${fields.join(", ")} }`;
+}
+
+/**
+ * An expression on one line if it fits, else a struct literal with a
+ * field per line, as rustfmt breaks it.
+ *
+ * @param indent Columns the expression's own line starts at.
+ * @param lead Columns before the expression on its first line.
+ * @param trail Characters after it on its last line.
+ */
+function laidOut(
+  expression: Expression,
+  indent: number,
+  lead: number,
+  trail: number,
+): string {
+  const line = flat(expression);
+  if (typeof expression === "string" || lead + line.length + trail <= WIDTH) {
+    return line;
+  }
+  if ("call" in expression) {
+    const head = `${expression.call}(`;
+    return `${head}${
+      laidOut(expression.argument, indent, lead + head.length, trail + 1)
+    })`;
+  }
+  const inner = indent + 4;
+  return [
+    `${expression.name} {`,
+    ...expression.fields.map(([name, value]) =>
+      `${" ".repeat(inner)}${name}: ${
+        laidOut(value, inner, inner + name.length + 2, 1)
+      },`
+    ),
+    `${" ".repeat(indent)}}`,
+  ].join("\n");
+}
+
 const TYPES: Readonly<Record<string, string>> = {
   null: "Type::Null",
   boolean: "Type::Boolean",
@@ -81,8 +154,17 @@ const TYPES: Readonly<Record<string, string>> = {
 export class RustContract {
   private readonly statics: string[][] = [];
   private readonly operations: string[][] = [];
-  /** The static of each distinct pattern, by its text. */
-  private readonly patterns = new Map<string, string>();
+  /** The static of each distinct pattern, by its flags and its text. */
+  private readonly patterns = new Map<
+    string,
+    { readonly name: string; readonly source: string; readonly flags: string }
+  >();
+  /**
+   * The static of each distinct list of checks, by its rows: an API has
+   * a few lists and many schemas that have one.
+   */
+  private readonly checkLists = new Map<string, string>();
+  private readonly checkStatics: string[][] = [];
   /** Documents already written, by content: their static. */
   private readonly written = new Map<string, string>();
   /** The names of statics; `PATTERNS` is the array of every pattern. */
@@ -182,6 +264,7 @@ export class RustContract {
       };`,
       ...this.operations.flatMap((lines) => ["", ...lines]),
       ...this.statics.flatMap((lines) => ["", ...lines]),
+      ...this.checkStatics.flatMap((lines) => ["", ...lines]),
       ...this.patternStatics(),
       "}",
     ];
@@ -197,18 +280,44 @@ export class RustContract {
   /** The patterns, and the list the router compiles when it is built. */
   private patternStatics(): string[] {
     if (this.patterns.size === 0) return [];
-    const names = [...this.patterns.values()];
+    const patterns = [...this.patterns.values()];
     return [
       "",
       "    /// Every pattern of the contract: compiled when the router is built.",
       `    pub(super) static PATTERNS: &[&Pattern] = &[${
-        names.map((name) => `&${name}`).join(", ")
+        patterns.map(({ name }) => `&${name}`).join(", ")
       }];`,
-      ...[...this.patterns].flatMap(([source, name]) => [
+      ...patterns.flatMap(({ name, source, flags }) => [
         "",
-        `    static ${name}: Pattern = Pattern::new(${rustString(source)});`,
+        flags === ""
+          ? `    static ${name}: Pattern = Pattern::new(${rustString(source)});`
+          : `    static ${name}: Pattern = Pattern::with_flags(${
+            rustString(source)
+          }, ${rustString(flags)});`,
       ]),
     ];
+  }
+
+  /** The static that holds a list of checks. */
+  private checkList(
+    checks: readonly Exclude<Check, { check: "unportable" }>[],
+  ): string {
+    const key = JSON.stringify(checks);
+    let name = this.checkLists.get(key);
+    if (name === undefined) {
+      name = this.unique(`CHECKS_${this.checkLists.size + 1}`);
+      this.checkLists.set(key, name);
+      this.used.add("Check");
+      this.used.add("Rule");
+      this.checkStatics.push([
+        `    static ${name}: &[Check] = &[`,
+        ...checks.map((check) =>
+          `        ${laidOut(this.check(check), 8, 8, 1)},`
+        ),
+        "    ];",
+      ]);
+    }
+    return name;
   }
 
   private unique(name: string): string {
@@ -263,15 +372,6 @@ export class RustContract {
         ? target(reference)
         : nested(value);
     };
-    const count = (key: string) =>
-      typeof rules[key] === "number"
-        ? [`Some(${rustInteger(rules[key] as number)})`]
-        : [];
-    const amount = (key: string) =>
-      typeof rules[key] === "number"
-        ? [`Some(${rustFloat(rules[key] as number)})`]
-        : [];
-
     const fields: [string, string][] = [];
     const set = (name: string, values: string[]) => {
       if (values.length > 0) fields.push([name, values[0]]);
@@ -309,24 +409,17 @@ export class RustContract {
       const decides = tag(alternatives as Json[]);
       if (decides !== undefined) set("tag", [`Some(${rustString(decides)})`]);
     }
-    if (Array.isArray(rules.allOf)) {
+    // The parts of an `allOf` that only constrain are checks of this
+    // schema; any other part is a schema the value is checked against.
+    const constrains = withoutConstraintParts(rules) !== undefined;
+    if (Array.isArray(rules.allOf) && !constrains) {
       set("all_of", [`Some(${list(rules.allOf)})`]);
     }
-    set("min_length", count("minLength"));
-    set("max_length", count("maxLength"));
-    if (typeof rules.pattern === "string") {
-      set("pattern", [`Some(&${this.pattern(rules.pattern)})`]);
-    }
-    if (typeof rules.format === "string") {
-      set("format", [`Some(${rustString(rules.format)})`]);
-    }
-    set("minimum", amount("minimum"));
-    set("maximum", amount("maximum"));
-    set("exclusive_minimum", amount("exclusiveMinimum"));
-    set("exclusive_maximum", amount("exclusiveMaximum"));
-    set("multiple_of", amount("multipleOf"));
-    set("min_items", count("minItems"));
-    set("max_items", count("maxItems"));
+    const checks = checksOf(
+      rules,
+      constrains ? rules.allOf as JsonSchema[] : [],
+    ).filter((check) => check.check !== "unportable");
+    if (checks.length > 0) set("checks", [this.checkList(checks)]);
     if (typeof rules.items === "object" && rules.items !== null) {
       set("items", [`Some(&${address(rules.items)})`]);
     }
@@ -375,15 +468,133 @@ export class RustContract {
     ].join("\n");
   }
 
-  /** The static that holds a pattern: one for every distinct text. */
-  private pattern(source: string): string {
-    let name = this.patterns.get(source);
-    if (name === undefined) {
-      name = this.unique(`PATTERN_${this.patterns.size + 1}`);
-      this.patterns.set(source, name);
+  /**
+   * The static that holds a pattern: one for every distinct text and
+   * flags.
+   */
+  private pattern(given: string, givenFlags: string): string {
+    // Under `i`, the pattern is spelled out without it.
+    const { source, flags } = withoutCase(given, givenFlags);
+    const key = `${flags}/${source}`;
+    let pattern = this.patterns.get(key);
+    if (pattern === undefined) {
+      pattern = {
+        name: this.unique(`PATTERN_${this.patterns.size + 1}`),
+        source,
+        flags,
+      };
+      this.patterns.set(key, pattern);
       this.used.add("Pattern");
     }
-    return name;
+    return pattern.name;
+  }
+
+  /** A check as a `Check` expression. */
+  private check(check: Exclude<Check, { check: "unportable" }>): Expression {
+    const text = rustString;
+    const words = (words: LengthWords): Expression => {
+      this.used.add("LengthWords");
+      return {
+        name: "LengthWords",
+        fields: [["string", text(words.string)], ["array", text(words.array)]],
+      };
+    };
+    const rule = (name: string, fields: [string, Expression][]) => ({
+      name: `Rule::${name}`,
+      fields,
+    });
+    let expression: Expression;
+    switch (check.check) {
+      case "min_length":
+        expression = rule("MinLength", [
+          ["minimum", rustInteger(check.minimum)],
+          ["message", words(check.message)],
+        ]);
+        break;
+      case "max_length":
+        expression = rule("MaxLength", [
+          ["maximum", rustInteger(check.maximum)],
+          ["message", words(check.message)],
+        ]);
+        break;
+      case "length_equals":
+        expression = rule("LengthEquals", [
+          ["length", rustInteger(check.length)],
+          ["too_small", words(check.tooSmall)],
+          ["too_big", words(check.tooBig)],
+        ]);
+        break;
+      case "greater_than":
+      case "less_than":
+        expression = rule(
+          check.check === "greater_than" ? "GreaterThan" : "LessThan",
+          [
+            ["value", rustFloat(check.value)],
+            ["inclusive", String(check.inclusive)],
+            ["message", text(check.message)],
+          ],
+        );
+        break;
+      case "multiple_of":
+        expression = rule("MultipleOf", [
+          ["value", rustFloat(check.value)],
+          ["message", text(check.message)],
+        ]);
+        break;
+      case "number_format": {
+        let integer: Expression = "None";
+        if (check.notInteger !== undefined) {
+          this.used.add("IntegerWords");
+          integer = {
+            call: "Some",
+            argument: {
+              name: "IntegerWords",
+              fields: [
+                ["not_integer", text(check.notInteger)],
+                ["unsafe_small", text(check.unsafeSmall ?? "")],
+                ["unsafe_big", text(check.unsafeBig ?? "")],
+              ],
+            },
+          };
+        }
+        expression = rule("NumberFormat", [
+          ["minimum", rustFloat(check.minimum)],
+          ["maximum", rustFloat(check.maximum)],
+          ["integer", integer],
+          ["too_small", text(check.tooSmall)],
+          ["too_big", text(check.tooBig)],
+        ]);
+        break;
+      }
+      case "pattern":
+        expression = rule("Pattern", [
+          ["pattern", `&${this.pattern(check.pattern, check.flags)}`],
+          ["message", text(check.message)],
+        ]);
+        break;
+      case "starts_with":
+        expression = rule("StartsWith", [
+          ["prefix", text(check.prefix)],
+          ["message", text(check.message)],
+        ]);
+        break;
+      case "ends_with":
+        expression = rule("EndsWith", [
+          ["suffix", text(check.suffix)],
+          ["message", text(check.message)],
+        ]);
+        break;
+      case "includes":
+        expression = rule("Includes", [
+          ["infix", text(check.includes)],
+          ["message", text(check.message)],
+        ]);
+        break;
+    }
+    return {
+      call: check.abort ? "Check::aborting" : "Check::new",
+      argument: expression,
+    };
   }
 
   /** A constant or an option as a `Literal`, if it is a scalar. */

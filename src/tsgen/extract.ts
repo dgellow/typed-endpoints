@@ -15,6 +15,8 @@ import { importRouteApi } from "../core/module_api.ts";
 import { preloadModules } from "../core/runtime.ts";
 import type { RouteSource } from "../core/routes.ts";
 import { TypeDeclarations, zodToTypeString } from "./zod.ts";
+import { checkProgram } from "./check_program.ts";
+import { CHECKS, statedByKeywords } from "../contract/checks.ts";
 import {
   isOptionalField,
   objectFields,
@@ -80,6 +82,9 @@ export interface ExtractedMethod {
 
 /** A JSON Schema document (draft 2020-12). */
 export type JsonSchema = Readonly<Record<string, unknown>>;
+
+/** A node of a JSON Schema as Zod's `override` hook hands it over. */
+type JsonObject = Record<string, unknown>;
 
 /**
  * The schemas of a method as JSON Schema. Request parts describe what a
@@ -163,6 +168,11 @@ interface MethodDefLike {
  * The JSON Schema of a Zod schema, through the interface every Zod 4.2+
  * schema carries (Standard Schema). No import of `zod` is needed, which
  * this module, loaded by URL into the user's context, could not rely on.
+ *
+ * Each node of a schema whose checks its keywords do not state carries
+ * them as rows under `x-checks`, in the order Zod runs them and with the
+ * words of their issues (`checkProgram()`): what JSON Schema's keywords
+ * lose (`statedByKeywords()`).
  */
 export function jsonSchemaOf(
   schema: ZodType,
@@ -185,8 +195,20 @@ export function jsonSchemaOf(
   }
   return standard[io]({
     target: "draft-2020-12",
-    // What JSON Schema cannot state becomes `{}` instead of an error.
-    libraryOptions: { unrepresentable: "any" },
+    libraryOptions: {
+      // What JSON Schema cannot state becomes `{}` instead of an error.
+      unrepresentable: "any",
+      override: (context: { zodSchema: unknown; jsonSchema: JsonObject }) => {
+        const program = checkProgram(context.zodSchema);
+        // Zod calls this once a node has its keywords.
+        if (
+          program !== undefined &&
+          !statedByKeywords(context.jsonSchema, program)
+        ) {
+          context.jsonSchema[CHECKS] = program;
+        }
+      },
+    },
   });
 }
 

@@ -132,7 +132,9 @@ try {
     const example = `corpus_answers_${item.name}`;
     await Deno.writeTextFile(
       `${crate}/examples/corpus/${example}.rs`,
-      renderAxum(answerContract(item)),
+      renderAxum(answerContract(item), {
+        unportableChecks: item.unportableChecks,
+      }),
     );
     await Deno.writeTextFile(
       `${crate}/examples/${example}.rs`,

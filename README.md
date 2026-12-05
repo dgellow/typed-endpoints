@@ -1399,7 +1399,7 @@ What is kept the same on both sides:
 | A body's types                                                     | not coerced (`"5"` is not a number)                       | checked as JSON against the contract; `2.0` is the integer `2`, as in JavaScript                                                                                                                                             |
 | What is a JSON body                                                | under a JSON media type, what parses; else a 415 or a 400 | the same, and `NaN`, `Infinity` and `1e999` do not parse                                                                                                                                                                     |
 | Query and path parameters                                          | coerced from text where the schema says so                | read as JavaScript reads text (`0x10` is 16, blank is 0, `Infinity` is refused by that name); a key given twice is a list, and a list that has to be there is empty without its key                                          |
-| Lengths, bounds, patterns, literals, closed objects                | Zod                                                       | the contract's schema, checked by the module; the Pydantic fields state the same constraints                                                                                                                                 |
+| Lengths, bounds, patterns, literals, closed objects                | Zod                                                       | the contract's checks, run by the module in Zod's order and with Zod's words; the Pydantic fields state the same constraints                                                                                                 |
 | A member that may be left out                                      | `undefined`, absent from the response                     | `None`, which is not written. Where the member may also be null, `None` is `null` when it was set and absent when it was not                                                                                                 |
 | What a handler returns or yields                                   | parsed by the schema before it is sent                    | validated again as plain data, also when it is a model instance: Pydantic trusts an instance, and one built with `model_construct()` or changed afterwards may not fit its model                                             |
 | Request headers                                                    | by lower-case name; several of one name joined with `,`   | the same, coerced from text as a query is; a byte that is not ASCII is the character of its number, as fetch's `Headers` read it (`0xE9` is `é`)                                                                             |
@@ -1431,13 +1431,23 @@ What differs, and what does not cross:
   answer 1500 with a 500
 - A `transform()` in a schema is TypeScript code. Python sees the input of a
   request schema; the result of a transform in a response is `Any`
+- A check that runs a function (`refine()`, `z.url()`, a format Zod checks by
+  code), changes the value (`trim()`) or is read otherwise by other regex
+  engines (the `u` and `v` flags) has no counterpart in the module. The
+  generator refuses an API that has one and names each;
+  `--unportable-checks ignore` (`unportableChecks: "ignore"`) generates the
+  module without them, and it then accepts what they refuse. The same holds for
+  axum
 - A string with a format (`date-time`, `uuid`) stays a `str` with Zod's pattern.
   Parsing it and writing it back could change the text
 - A pattern stays as JavaScript writes it, in the contract's schema and in the
   model, and is compiled as JavaScript reads it: the classes `\d` and `\w` are
   ASCII, and `$` is the end of the text (Python's `$` is also before a last line
   break). An independent review found that the generated module accepted
-  `"123\n"` for `/^\d+$/`; the suite has the case now, for every server
+  `"123\n"` for `/^\d+$/`; the suite has the case now, for every server. A
+  pattern with the `i` flag is spelled out without it, each letter as the class
+  of the letters JavaScript takes for it: other engines fold case otherwise (`ſ`
+  is an `s` to Python and Rust, not to JavaScript)
 - The modules need Python 3.12 (generic classes and `type` statements are
   written as that version writes them) and Pydantic 2.12. Measured: Pydantic
   2.11 accepts `exclude_if` and ignores it, so `None` is written as null, and
@@ -2030,11 +2040,15 @@ export default defineConfig({
 ### CLI
 
 ```
-typed-endpoints - Generate TypeScript types from API route Zod schemas
+typed-endpoints - Generate types and code from API route Zod schemas
+
+Usage:
+  typed-endpoints [options]
 
 Options:
   -r, --routes <dir>    Routes directory, repeatable (default: routes/api)
   -o, --output <file>   Output file path (required)
+  -c, --config <file>   Path to deno.json (auto-detected if not provided)
   -f, --format <fmt>    Output format: types, client, routes, protocol, contract,
                         openapi, fastapi, python-client, axum or rust-client
                         (default: types)
@@ -2049,8 +2063,12 @@ Options:
                         x-protocols (repeatable)
   --client-import <mod> Module the client format imports its helper types from
                         (default: @dgellow/typed-endpoints/client)
-  -c, --config <file>   Path to deno.json (auto-detected if not provided)
-  -h, --help            Show help
+  --unportable-checks <what>
+                        With --format fastapi or axum: refuse (the default)
+                        or ignore a check the server cannot run (refine(),
+                        z.url(), trim()); ignored, it accepts what the check
+                        would refuse
+  -h, --help            Show this help message
 
 Formats:
   types    - Flat type exports (UsersGetResponse, etc.)

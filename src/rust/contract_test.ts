@@ -10,6 +10,7 @@ import { assertEquals, assertThrows } from "@std/assert";
 import { z } from "zod";
 
 import type { JsonSchema } from "../contract/index.ts";
+import { jsonSchemaOf } from "../tsgen/extract.ts";
 import {
   RustContract,
   rustFloat,
@@ -22,11 +23,7 @@ function jsonSchema(
   schema: z.ZodType,
   io: "input" | "output" = "input",
 ): JsonSchema {
-  // deno-lint-ignore no-explicit-any
-  return (schema as any)["~standard"].jsonSchema[io]({
-    target: "draft-2020-12",
-    libraryOptions: { unrepresentable: "any" },
-  });
+  return jsonSchemaOf(schema, io);
 }
 
 /** The statics a schema becomes, without the module around them. */
@@ -39,7 +36,7 @@ function statics(
   return data.render().slice(6, -1).join("\n");
 }
 
-Deno.test("rust contract: a schema is a static that sets the keywords it has", () => {
+Deno.test("rust contract: a schema is a static that sets the keywords it has, and each distinct list of checks is one", () => {
   assertEquals(
     statics(z.object({
       title: z.string().min(1).max(40),
@@ -49,23 +46,42 @@ Deno.test("rust contract: a schema is a static that sets the keywords it has", (
     `    pub(super) static THING: Schema = Schema {
         types: &[Type::Object],
         properties: Some(&[
-            ("title", Schema {
-                types: &[Type::String],
-                min_length: Some(1),
-                max_length: Some(40),
-                ..Schema::ANY
-            }),
+            ("title", Schema { types: &[Type::String], checks: CHECKS_1, ..Schema::ANY }),
             ("pinned", Schema { types: &[Type::Boolean], ..Schema::ANY }),
-            ("ratio", Schema {
-                types: &[Type::Number],
-                exclusive_minimum: Some(0.0),
-                multiple_of: Some(0.25),
-                ..Schema::ANY
-            }),
+            ("ratio", Schema { types: &[Type::Number], checks: CHECKS_2, ..Schema::ANY }),
         ]),
         required: &["title", "ratio"],
         ..Schema::ANY
-    };`,
+    };
+
+    static CHECKS_1: &[Check] = &[
+        Check::new(Rule::MinLength {
+            minimum: 1,
+            message: LengthWords {
+                string: "Too small: expected string to have >=1 characters",
+                array: "Too small: expected array to have >=1 items",
+            },
+        }),
+        Check::new(Rule::MaxLength {
+            maximum: 40,
+            message: LengthWords {
+                string: "Too big: expected string to have <=40 characters",
+                array: "Too big: expected array to have <=40 items",
+            },
+        }),
+    ];
+
+    static CHECKS_2: &[Check] = &[
+        Check::new(Rule::GreaterThan {
+            value: 0.0,
+            inclusive: false,
+            message: "Too small: expected number to be >0",
+        }),
+        Check::new(Rule::MultipleOf {
+            value: 0.25,
+            message: "Invalid number: must be a multiple of 0.25",
+        }),
+    ];`,
   );
   // What says nothing accepts anything.
   assertEquals(
@@ -141,22 +157,33 @@ Deno.test("rust contract: each distinct pattern is a static, and the router's li
       first: z.string().regex(/^\d+$/),
       second: z.string().regex(/^\d+$/),
       word: z.string().regex(/^(?!admin)\w+$/),
+      lines: z.string().regex(/^\d+$/m),
+      // Under i, the pattern is spelled out without it: one without
+      // letters is the same pattern.
+      digits: z.string().regex(/^\d+$/i),
+      kelvin: z.string().regex(/^k$/i),
     })),
   );
   assertEquals(data.hasPatterns, true);
-  const lines = data.render().map((line) => line.trim());
-  // The same text twice is one pattern, compiled once.
+  const lines = data.render().join("\n").split("\n").map((line) => line.trim());
   assertEquals(
-    lines.includes("use super::runtime::{Pattern, Schema, Type};"),
+    lines.includes("use super::runtime::{Check, Pattern, Rule, Schema, Type};"),
     true,
   );
+  // The same text twice is one pattern, compiled once; with other flags,
+  // another. (The Kelvin sign is not a k to JavaScript, `ſ` is not an s.)
+  // The checks of two members that are the same are one list.
   assertEquals(lines.filter((line) => line.includes("PATTERN")), [
-    '("first", Schema { types: &[Type::String], pattern: Some(&PATTERN_1), ..Schema::ANY }),',
-    '("second", Schema { types: &[Type::String], pattern: Some(&PATTERN_1), ..Schema::ANY }),',
-    '("word", Schema { types: &[Type::String], pattern: Some(&PATTERN_2), ..Schema::ANY }),',
-    "pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2];",
+    "pattern: &PATTERN_1,",
+    "pattern: &PATTERN_2,",
+    "pattern: &PATTERN_3,",
+    "pattern: &PATTERN_1,",
+    "pattern: &PATTERN_4,",
+    "pub(super) static PATTERNS: &[&Pattern] = &[&PATTERN_1, &PATTERN_2, &PATTERN_3, &PATTERN_4];",
     'static PATTERN_1: Pattern = Pattern::new(r"^\\d+$");',
     'static PATTERN_2: Pattern = Pattern::new(r"^(?!admin)\\w+$");',
+    'static PATTERN_3: Pattern = Pattern::with_flags(r"^\\d+$", "m");',
+    'static PATTERN_4: Pattern = Pattern::new("^[Kk]$");',
   ]);
 
   // Without a pattern there is no list, and the router compiles nothing.

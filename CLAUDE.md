@@ -127,8 +127,11 @@ src/
 ├── tsgen/          # TypeScript type generation from routes
 │   ├── zod.ts      # Zod schema -> TypeScript type text
 │   ├── extract.ts  # Route import + schema rendering (in-process and subprocess)
+│   ├── check_program.ts # checkProgram(): a schema's checks as contract rows, in Zod's order and words
 │   └── generate.ts # types / client / routes output formats
 ├── contract/       # generateContract(): the routes as data, JSON Schema per part
+│   ├── checks.ts   # x-checks rows, checksOf() (rows of a node, or those its keywords state), the refusal of unportable checks
+│   ├── caseless.ts # caseless(): a pattern under the i flag spelled out without it, as JavaScript folds case
 │   └── types.ts    # TypeGraph: schemas as named, shared types; the cycles as strongly connected components
 ├── python/         # Pydantic models (models.ts), a FastAPI module (fastapi.ts), the contract as dicts (schema.ts), the runtime that checks requests against it (fastapi_runtime.ts), an httpx client (client.ts), numbers as JavaScript writes them (javascript_number.ts), layout as ruff formats (format.ts)
 ├── rust/           # serde types (models.ts), the contract as statics (contract.ts), the runtime that checks against it (runtime.ts), the axum module (axum.ts), a reqwest client (client.ts, client_runtime.ts)
@@ -268,6 +271,23 @@ own Standard Schema interface (`schema["~standard"].jsonSchema`), which needs no
 import of `zod` and so works in the extraction subprocess. Request parts are the
 input side, responses the output side; what JSON Schema cannot state is `{}`.
 
+What a value has to satisfy besides its type is a node's check program
+(`src/contract/checks.ts`): rows (`min_length`, `pattern`, `number_format`, …)
+in the order Zod runs them, each with the words of every issue it can raise, as
+Zod's error maps give them (`checkProgram()`, run from the `override` hook of
+the JSON Schema conversion). A node has them under `x-checks` only where its
+keywords do not state them already (`statedByKeywords()`), so a contract is the
+size of its JSON Schema for most APIs; `checksOf()` reads either. The runtimes
+interpret rows and copy words: no issue wording is in a runtime template. A
+check no runtime can run (a function, a transform, a regex flag other engines
+read otherwise, a message that depends on the value) is an `unportable` row with
+its reason; `renderFastApi()` and `renderAxum()` refuse a contract that has one
+unless given `unportableChecks: "ignore"` (`--unportable-checks`). The corpus
+cases `checks_as_zod_runs_them` and `checks_no_runtime_runs` hold the rules of
+when a row runs (module doc of `checks.ts`). A pattern with the `i` flag reaches
+a runtime spelled out without it (`withoutCase()`), since Python and Rust fold
+case otherwise than JavaScript.
+
 A claim about generated code in another language is established by running it:
 `e2e_tests/conformance/suite.ts` is one test suite run against the fixture's
 TypeScript handlers (`e2e_tests/conformance_test.ts`), the generated FastAPI
@@ -284,12 +304,13 @@ the contract's schema of every request part as a dict (`src/python/schema.ts`),
 `create_router()`. User code implements `Handlers` elsewhere. A request is not
 validated by FastAPI: a route function takes the `Request`, and the module's
 fixed part (`src/python/fastapi_runtime.ts`, a port of the Rust runtime's
-checker) checks each part against the contract, words issues as Zod does, and
-only then builds the Pydantic model. A refusal is an exception the router's own
-route class answers, so `create_router()` needs nothing of the application. The
-request is described for FastAPI's OpenAPI from the contract (`openapi_extra`).
-A block of the fixed part is written only into a module that uses it, in the
-client too; modules for APIs that use a part
+checker) checks each part against the contract, runs its check rows, and only
+then builds the Pydantic model. Each distinct list of rows is a module constant
+(`_CHECKS_1`), as each is a `static` in Rust. A refusal is an exception the
+router's own route class answers, so `create_router()` needs nothing of the
+application. The request is described for FastAPI's OpenAPI from the contract
+(`openapi_extra`). A block of the fixed part is written only into a module that
+uses it, in the client too; modules for APIs that use a part
 (`e2e_tests/python/partial_modules.ts`) are checked by ruff and pyright too.
 Responses are still validated by Pydantic. The one declared difference of
 FastAPI is what the ASGI server does to a path before the router has it
@@ -329,19 +350,19 @@ The module it writes has the API first and two private modules after it:
 and each pattern compiled once) and `runtime` (`src/rust/runtime.ts`: Rust
 source in `String.raw` templates, so no backtick and no `${` in it, kept as
 rustfmt writes it). The runtime does not validate with `serde`: it checks JSON
-against the contract, words issues as Zod does, and only then builds the typed
-value. Checking reads the value and never copies it; numbers are read as
-JavaScript reads them once, before. Every handler returns a `Result`: a declared
-error is a variant of the operation's error type, anything else an
-`InternalError`. serde writes a struct's string constant, except for a variant
-of a union, where it would not be read. Python's models read the same
-`TypeGraph`, with `mergeSides: "closed"`: the two sides of a schema are one
-class unless a default sets them apart (`split()` names them `<Id>Input` and
-`<Id>Output`), because a Python class says whether a member has to be given.
-`PythonModels` has no walk of the schemas: it writes a definition of the graph
-the first time a type names it, so classes come before their use and long
-patterns are numbered in the order the schemas are read; the docstring of a
-nested class comes from the graph's `origin` hook.
+against the contract, runs its check rows, and only then builds the typed value.
+Checking reads the value and never copies it; numbers are read as JavaScript
+reads them once, before. Every handler returns a `Result`: a declared error is a
+variant of the operation's error type, anything else an `InternalError`. serde
+writes a struct's string constant, except for a variant of a union, where it
+would not be read. Python's models read the same `TypeGraph`, with
+`mergeSides: "closed"`: the two sides of a schema are one class unless a default
+sets them apart (`split()` names them `<Id>Input` and `<Id>Output`), because a
+Python class says whether a member has to be given. `PythonModels` has no walk
+of the schemas: it writes a definition of the graph the first time a type names
+it, so classes come before their use and long patterns are numbered in the order
+the schemas are read; the docstring of a nested class comes from the graph's
+`origin` hook.
 
 Names at a module's top level are taken in one order, whatever the order of the
 operations. First come what the language and the module have a use for

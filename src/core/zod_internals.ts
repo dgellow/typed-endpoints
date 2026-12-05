@@ -126,3 +126,50 @@ export function isOptionalField(
   if (type === "optional") return true;
   return side === "input" && (type === "default" || type === "prefault");
 }
+
+/**
+ * The checks of a schema as Zod runs them, in their order: the schema
+ * itself first when it is a check too (a format such as `z.email()`),
+ * then the checks added to it. Each is the instance, whose definition
+ * (`zodDef()`) says what it checks and whose error map words its issues.
+ */
+export function zodCheckInstances(schema: unknown): unknown[] {
+  const zod = zodInternals(schema);
+  const traits = zod.traits as ReadonlySet<string> | undefined;
+  const own = traits?.has("$ZodCheck") ? [schema] : [];
+  const checks = zodDef(schema).checks;
+  return [...own, ...(Array.isArray(checks) ? checks : [])];
+}
+
+/** Whether a schema or a check has the trait (`"$ZodType"`, ...). */
+export function zodHasTrait(value: unknown, trait: string): boolean {
+  const traits = zodInternals(value).traits as ReadonlySet<string> | undefined;
+  return traits?.has(trait) ?? false;
+}
+
+/** The error map a schema or a check was given (`{ error }`), if any. */
+export function zodErrorMap(
+  value: unknown,
+): ((issue: Record<string, unknown>) => unknown) | undefined {
+  const error = zodDef(value).error;
+  return typeof error === "function"
+    ? error as (issue: Record<string, unknown>) => unknown
+    : undefined;
+}
+
+/**
+ * Zod's global configuration (`z.config()`): the locale's error map and a
+ * custom one. Zod keeps it on `globalThis`, so it is found without an
+ * import of `zod`.
+ */
+export function zodConfig(): {
+  readonly customError?:
+    | ((issue: Record<string, unknown>) => unknown)
+    | undefined;
+  readonly localeError?:
+    | ((issue: Record<string, unknown>) => unknown)
+    | undefined;
+} {
+  return (globalThis as { __zod_globalConfig?: Record<string, never> })
+    .__zod_globalConfig ?? {};
+}
