@@ -32,9 +32,11 @@
 
 import type { Contract, JsonSchema } from "../contract/index.ts";
 import {
-  canonical,
-  discriminatorOf,
-  withoutConstraintParts,
+  itemName,
+  type NumberBounds,
+  type ObjectDefinition,
+  TypeGraph,
+  type TypeNode,
 } from "../contract/types.ts";
 import {
   assignment,
@@ -334,8 +336,6 @@ function listed(items: readonly string[]): string {
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-type Schema = Readonly<Record<string, unknown>>;
-
 /**
  * `_pattern()`, written when a member has a pattern. A pattern of the
  * contract is JavaScript's and stays as it is written there: the module
@@ -441,13 +441,6 @@ const BASES = {
 
 type BaseKey = keyof typeof BASES;
 
-/** One schema document: its root and the definitions it refers to. */
-interface Document {
-  readonly root: Schema;
-  readonly rootName: string;
-  readonly defs: Readonly<Record<string, Schema>>;
-}
-
 /**
  * Collects the Python definitions for a set of schemas.
  *
@@ -457,38 +450,36 @@ interface Document {
  */
 export class PythonModels {
   private readonly definitions: Definition[] = [];
-  /** The ids schemas were given: no other class takes one (`reserve()`). */
-  private readonly reserved = new Set<string>();
-  /** Names no class takes, its id or not (`forbid()`). */
-  private readonly forbidden = new Set<string>();
-  /** The name of each schema id, once given. */
-  private readonly idNames = new Map<string, string>();
-  /**
-   * Ids whose object differs between the two sides of the contract: the
-   * name of each side's class, by the side's content (`split()`).
-   */
-  private readonly sides = new Map<string, ReadonlyMap<string, string>>();
   /** The same definitions by name. */
   private readonly byName = new Map<string, Definition>();
-  private readonly names = new Set<string>();
-  /** Named `$defs` by name: their content, to tell a reuse from a clash. */
-  private readonly shared = new Map<string, string>();
-  /**
-   * Object schemas already rendered, by content: the same schema under
-   * another name is that class again, not a second one.
-   */
-  private readonly rendered = new Map<string, string>();
-  /** The classes of a document's definitions that Zod named itself. */
-  private readonly unnamed = new Map<Document, Map<string, string>>();
-  /** Classes whose fields are being rendered: a reference is to itself. */
+  /** The types, their names and their identity: decided once, for all. */
+  private readonly graph = new TypeGraph({
+    // A Python class says whether a member has to be given.
+    mergeSides: "closed",
+    origin: (hint, origin) => {
+      if (origin.kind === "member") {
+        this.originate(
+          hint,
+          `The member \`${origin.wire}\` of \`${origin.of}\``,
+        );
+        return;
+      }
+      const of = this.origins.get(origin.of);
+      const text = of
+        ? `${of[0].toLowerCase()}${of.slice(1)}`
+        : `\`${origin.of}\``;
+      this.originate(
+        hint,
+        origin.value !== undefined
+          ? `The alternative \`${origin.value}\` of ${text}`
+          : `An alternative of ${text}`,
+      );
+    },
+  });
+  /** Definitions of the graph written as Python already: the name. */
+  private readonly written = new Set<string>();
+  /** Definitions of the graph being written: a reference is to itself. */
   private readonly building = new Set<string>();
-  /** Schemas that are not objects, while their type is worked out. */
-  private readonly open = new Map<
-    Schema,
-    { hint: string; own: boolean; name?: string | undefined }
-  >();
-  /** Types that refer to themselves, by content: their name. */
-  private readonly recursive = new Map<string, string>();
   /** Where each class is used: as what, by which operations. */
   private readonly uses = new Map<string, Map<string, string[]>>();
   /** Where a class that is part of another comes from, by its name. */
@@ -516,13 +507,7 @@ export class PythonModels {
    * coerced from text (query and path parameters).
    */
   define(name: string, schema: JsonSchema, strict: boolean): string {
-    const { $defs, $schema: _dialect, ...root } = schema as Schema & {
-      $defs?: Record<string, Schema> | undefined;
-    };
-    const document: Document = { root, rootName: name, defs: $defs ?? {} };
-    return isObject(root)
-      ? this.typeOf(root, name, document, strict)
-      : this.expand(root, name, document, strict);
+    return this.typeText(this.graph.define(name, schema, !strict), strict);
   }
 
   /**
@@ -755,9 +740,9 @@ export class PythonModels {
     }
   }
 
-  /** Whether a class of that name was defined. */
+  /** Whether a class of that name was defined, or the name claimed. */
   has(name: string): boolean {
-    return this.names.has(name);
+    return this.graph.has(name);
   }
 
   /**
@@ -767,7 +752,7 @@ export class PythonModels {
    * to a schema of that name, whatever order they are met in.
    */
   reserve(names: Iterable<string>): void {
-    for (const name of names) this.reserved.add(name);
+    this.graph.reserve(names);
   }
 
   /**
@@ -776,13 +761,12 @@ export class PythonModels {
    * an id gets the next free name.
    */
   forbid(names: Iterable<string>): void {
-    for (const name of names) this.forbidden.add(name);
+    this.graph.forbid(names);
   }
 
   /** Whether a definition of the module has the name, or one is kept. */
   taken(name: string): boolean {
-    return this.names.has(name) || this.reserved.has(name) ||
-      this.forbidden.has(name);
+    return this.graph.taken(name);
   }
 
   /**
@@ -793,181 +777,21 @@ export class PythonModels {
    * is its own.
    */
   claim(name: string, own = false): string {
-    if (own && !this.names.has(name) && !this.forbidden.has(name)) {
-      this.names.add(name);
-      return name;
-    }
-    return this.unique(name);
+    return this.graph.claim(name, own);
   }
 
   /**
    * Find the ids whose object is one thing on the input side of the
-   * contract and another on the output side, before anything is defined.
-   * A class says whether a member has to be given, so a default makes the
-   * two sides two classes (`canonical(…, "closed")`); they are named as
-   * Pydantic names the two modes of a model: `<Id>Input` and
-   * `<Id>Output`, the same whichever side is met first.
+   * contract and another on the output side, before anything is defined:
+   * a class says whether a member has to be given, so a default makes
+   * the two sides two classes, `<Id>Input` and `<Id>Output`
+   * (`TypeGraph.split()`).
    */
   split(contract: Contract): void {
-    const seen = new Map<string, { input: Set<string>; output: Set<string> }>();
-    const visit = (
-      schema: JsonSchema | undefined,
-      side: "input" | "output",
-    ) => {
-      if (!schema) return;
-      const { $defs, $schema: _dialect, ...root } = schema as Schema & {
-        $defs?: Record<string, Schema> | undefined;
-      };
-      const document: Document = { root, rootName: "", defs: $defs ?? {} };
-      for (const [key, definition] of Object.entries(document.defs)) {
-        if (/^__schema\d+$/.test(key) || !isObject(definition)) continue;
-        const entry = seen.get(key) ?? { input: new Set(), output: new Set() };
-        entry[side].add(
-          JSON.stringify(canonical(definition, document, "closed")),
-        );
-        seen.set(key, entry);
-      }
-    };
-    for (const operation of contract.operations) {
-      for (
-        const schema of [
-          operation.params,
-          operation.query,
-          operation.requestHeaders,
-          operation.body,
-        ]
-      ) visit(schema, "input");
-      for (const schema of [operation.response]) visit(schema, "output");
-      for (
-        const part of [
-          operation.successes,
-          operation.headers,
-          operation.errors,
-          operation.events,
-        ]
-      ) {
-        for (const schema of Object.values(part ?? {})) visit(schema, "output");
-      }
-    }
-    for (const [key, { input, output }] of seen) {
-      if (input.size !== 1 || output.size !== 1) continue;
-      const [inside] = input;
-      const [outside] = output;
-      if (inside === outside) continue;
-      const id = this.idName(key);
-      this.sides.set(
-        key,
-        new Map([[inside, `${id}Input`], [outside, `${id}Output`]]),
-      );
-    }
-  }
-
-  /**
-   * The name of the class a schema id gives: the id, unless it is one no
-   * class may have; then the first free one after it, the same each time.
-   */
-  private idName(key: string): string {
-    const known = this.idNames.get(key);
-    if (known !== undefined) return known;
-    const id = pascalCase(key);
-    const name = this.forbidden.has(id) ? this.unique(id) : id;
-    this.idNames.set(key, name);
-    return name;
+    this.graph.split(contract);
   }
 
   // ---------------------------------------------------------------------------
-
-  private unique(name: string): string {
-    let candidate = name;
-    for (let i = 2; this.taken(candidate); i++) candidate = `${name}${i}`;
-    this.names.add(candidate);
-    return candidate;
-  }
-
-  private typeOf(
-    schema: Schema,
-    name: string,
-    document: Document,
-    strict: boolean,
-  ): string {
-    // References: the document's own root, or a named definition.
-    if (typeof schema.$ref === "string") {
-      if (schema.$ref === "#") {
-        return isObject(document.root)
-          ? forward(document.rootName)
-          : this.expand(document.root, document.rootName, document, strict);
-      }
-      const key = schema.$ref.replace(/^#\/\$defs\//, "");
-      const target = document.defs[key];
-      if (!target) throw new Error(`Unresolved reference ${schema.$ref}`);
-      // A definition Zod named itself (`__schema0`: a schema used twice,
-      // or one that refers to itself) is named after where it is used.
-      return /^__schema\d+$/.test(key)
-        ? this.unnamedType(key, target, name, document, strict)
-        : this.sharedType(key, target, document, strict);
-    }
-
-    if ("const" in schema) return `Literal[${pythonLiteral(schema.const)}]`;
-    if (Array.isArray(schema.enum)) {
-      return `Literal[${schema.enum.map(pythonLiteral).join(", ")}]`;
-    }
-
-    const alternatives = (schema.anyOf ?? schema.oneOf) as
-      | Schema[]
-      | undefined;
-    if (Array.isArray(alternatives)) {
-      return this.unionOf(alternatives, name, document, strict);
-    }
-
-    const own = withoutConstraintParts(schema);
-    if (own) return this.typeOf(own, name, document, strict);
-    if (Array.isArray(schema.allOf)) {
-      const members = schema.allOf as Schema[];
-      if (members.length === 1) {
-        return this.typeOf(members[0], name, document, strict);
-      }
-      const merged = mergeObjects(members);
-      return merged ? this.typeOf(merged, name, document, strict) : "Any";
-    }
-
-    // `type: ["string", "null"]` is a union of plain types.
-    if (Array.isArray(schema.type)) {
-      const members = (schema.type as string[]).map((type) => ({
-        ...schema,
-        type,
-      }));
-      return this.unionOf(members, name, document, strict);
-    }
-
-    switch (schema.type) {
-      case "null":
-        return "None";
-      case "boolean":
-        return "bool";
-      case "string":
-        return constrained(
-          "str",
-          {
-            min_length: schema.minLength,
-            max_length: schema.maxLength,
-          },
-          typeof schema.pattern === "string"
-            ? [`pattern=${this.pattern(schema.pattern, schema.format)}`]
-            : [],
-        );
-      case "integer":
-        return this.integer(schema);
-      case "number":
-        return constrained("float", bounds(schema));
-      case "array":
-        return this.arrayOf(schema, name, document, strict);
-      case "object":
-        return this.objectOf(schema, name, document, strict);
-      default:
-        // No type: anything.
-        return "Any";
-    }
-  }
 
   /**
    * A pattern as `Field(pattern=...)` takes it: compiled as JavaScript
@@ -1006,8 +830,8 @@ export class PythonModels {
     return name;
   }
 
-  private integer(schema: Schema): string {
-    const { ge, le, ...rest } = bounds(schema);
+  private integer(type: NumberBounds): string {
+    const { ge, le, ...rest } = bounds(type);
     if (
       ge === -SAFE_INTEGER && le === SAFE_INTEGER &&
       Object.values(rest).every((value) => value === undefined)
@@ -1018,251 +842,123 @@ export class PythonModels {
     return constrained("int", { ge, le, ...rest });
   }
 
-  private arrayOf(
-    schema: Schema,
-    name: string,
-    document: Document,
-    strict: boolean,
-  ): string {
-    if (Array.isArray(schema.prefixItems)) {
-      const members = (schema.prefixItems as Schema[]).map((member, i) =>
-        this.typeOf(member, `${name}Item${i + 1}`, document, strict)
-      );
-      // JSON has no tuples: an array is what arrives. A strict model takes
-      // only a Python tuple for one, so the container is not strict; its
-      // members still are.
-      return constrained(`tuple[${members.join(", ")}]`, {
-        strict: strict ? false : undefined,
+  /**
+   * A type as Python writes it. A definition of the graph is written the
+   * first time it is named, so the module defines what a class uses
+   * before the class, and long patterns are numbered in the order the
+   * schemas are read.
+   */
+  private typeText(type: TypeNode, strict: boolean): string {
+    switch (type.kind) {
+      case "any":
+        return "Any";
+      case "null":
+        return "None";
+      case "boolean":
+        return "bool";
+      case "string":
+        return constrained(
+          "str",
+          { min_length: type.minLength, max_length: type.maxLength },
+          type.pattern !== undefined
+            ? [`pattern=${this.pattern(type.pattern, type.format)}`]
+            : [],
+        );
+      case "integer":
+        return this.integer(type);
+      case "number":
+        return constrained("float", bounds(type));
+      case "literal":
+        return `Literal[${type.values.map(pythonLiteral).join(", ")}]`;
+      case "array":
+        return constrained(`list[${this.typeText(type.items, strict)}]`, {
+          min_length: type.minItems,
+          max_length: type.maxItems,
+        });
+      case "tuple":
+        // JSON has no tuples: an array is what arrives. A strict model
+        // takes only a Python tuple for one, so the container is not
+        // strict; its members still are.
+        return constrained(
+          `tuple[${
+            type.items.map((item) => this.typeText(item, strict)).join(", ")
+          }]`,
+          { strict: strict ? false : undefined },
+        );
+      case "map":
+        return `dict[str, ${this.typeText(type.values, strict)}]`;
+      case "union": {
+        // None is written last, as Python writes an optional type.
+        const distinct = [
+          ...new Set(
+            type.variants.map((variant) => this.typeText(variant, strict)),
+          ),
+        ].sort((a, b) => Number(a === "None") - Number(b === "None"));
+        const union = distinct.join(" | ");
+        return type.discriminator !== undefined && distinct.length > 1
+          ? `Annotated[${union}, Field(discriminator=${
+            JSON.stringify(type.discriminator)
+          })]`
+          : union;
+      }
+      case "ref":
+        return this.reference(type.name, strict);
+    }
+  }
+
+  /** A definition of the graph by name, written on the first use. */
+  private reference(name: string, strict: boolean): string {
+    if (this.written.has(name)) return name;
+    // Inside its own definition the name does not exist yet.
+    if (this.building.has(name)) return forward(name);
+    const definition = this.graph.definition(name);
+    if (!definition) throw new Error(`No definition named ${name}`);
+    if (definition.kind === "alias") {
+      // The same object under another name: one class, two names.
+      this.add({ kind: "alias", name, target: definition.target });
+    } else if (definition.kind === "named") {
+      // A type that refers to itself: a `type` statement, whose right
+      // side is evaluated when it is used, so it names itself and later
+      // classes as they are.
+      this.building.add(name);
+      const text = this.typeText(definition.type, strict);
+      this.building.delete(name);
+      this.usesTypeStatement = true;
+      this.add({ kind: "type", name, text: text.replaceAll(FORWARD, "") });
+    } else {
+      this.building.add(name);
+      const fields = this.fieldsOf(definition);
+      // The classes of its fields were defined while they were written,
+      // so this one comes after them. One that refers to itself by name
+      // resolves that name once it exists.
+      this.building.delete(name);
+      this.base(!definition.text);
+      this.add({
+        kind: "class",
+        name,
+        strict: !definition.text,
+        ...(definition.description !== undefined &&
+          { description: definition.description }),
+        fields,
+        rebuild: fields.some((field) => field.type.includes(FORWARD)),
       });
     }
-    const items = schema.items && typeof schema.items === "object"
-      ? this.typeOf(schema.items as Schema, `${name}Item`, document, strict)
-      : "Any";
-    return constrained(`list[${items}]`, {
-      min_length: schema.minItems,
-      max_length: schema.maxItems,
-    });
+    this.written.add(name);
+    return name;
   }
 
-  private unionOf(
-    alternatives: readonly Schema[],
-    name: string,
-    document: Document,
-    strict: boolean,
-  ): string {
-    const tag = discriminatorOf(alternatives, document);
-    // The classes are named by the member that tells the objects apart,
-    // also in a union that has other members.
-    const objects = alternatives.filter((member) =>
-      resolve(member, document).type === "object"
-    );
-    const naming = tag ?? discriminatorOf(objects, document);
-    const members = alternatives.map((member, i) => {
-      const value = naming && (resolve(member, document).properties as
-        | Record<string, Schema>
-        | undefined)?.[naming]?.const;
-      const suffix = typeof value === "string" ? pascalCase(value) : `${i + 1}`;
-      const origin = this.origins.get(name);
-      const of = origin
-        ? `${origin[0].toLowerCase()}${origin.slice(1)}`
-        : `\`${name}\``;
-      this.originate(
-        `${name}${suffix}`,
-        typeof value === "string"
-          ? `The alternative \`${value}\` of ${of}`
-          : `An alternative of ${of}`,
-      );
-      return this.typeOf(member, `${name}${suffix}`, document, strict);
-    });
-    // None is written last, as Python writes an optional type.
-    const distinct = [...new Set(members)].sort((a, b) =>
-      Number(a === "None") - Number(b === "None")
-    );
-    const union = distinct.join(" | ");
-    return tag && distinct.length > 1
-      ? `Annotated[${union}, Field(discriminator=${JSON.stringify(tag)})]`
-      : union;
-  }
-
-  private unnamedType(
-    key: string,
-    schema: Schema,
-    hint: string,
-    document: Document,
-    strict: boolean,
-  ): string {
-    if (!isObject(schema)) return this.expand(schema, hint, document, strict);
-    let known = this.unnamed.get(document);
-    if (!known) this.unnamed.set(document, known = new Map());
-    const existing = known.get(key);
-    if (existing !== undefined) {
-      return this.building.has(existing) ? forward(existing) : existing;
-    }
-    // The same object was defined in another document: on the other side
-    // of the schema, or in another operation.
-    const content = JSON.stringify([
-      canonical(schema, document, "closed"),
-      strict,
-    ]);
-    const same = this.rendered.get(content);
-    if (same !== undefined && !this.building.has(same)) {
-      // Under the name it has here too, as an object written in place is.
-      const alias = this.unique(hint);
-      this.add({ kind: "alias", name: alias, target: same });
-      known.set(key, alias);
-      return alias;
-    }
-    const name = this.unique(hint);
-    known.set(key, name);
-    return this.objectOf(schema, name, document, strict, true);
-  }
-
-  private sharedType(
-    key: string,
-    schema: Schema,
-    document: Document,
-    strict: boolean,
-  ): string {
-    // An object definition is one class, shared by every document that
-    // carries the same definition under the same name.
-    if (schema.type === "object" && schema.properties) {
-      // The class of this side, when the two sides are two classes.
-      const name = this.sides.get(key)?.get(
-        JSON.stringify(canonical(schema, document, "closed")),
-      ) ?? this.idName(key);
-      const content = JSON.stringify([
-        canonical(schema, document, "closed"),
-        strict,
-      ]);
-      const known = this.shared.get(name);
-      if (known === content) {
-        // Inside its own definition the class does not exist yet.
-        return this.building.has(name) ? forward(name) : name;
-      }
-      if (known !== undefined) {
-        throw new Error(
-          `Two different schemas are named "${key}"; give one another id`,
-        );
-      }
-      this.shared.set(name, content);
-      return this.objectOf(schema, name, document, strict, true);
-    }
-    return this.expand(schema, this.idName(key), document, strict, true);
-  }
-
-  /**
-   * The type of a schema that is not an object. Written in place, unless
-   * the schema refers to itself (a JSON value, an expression): then it is
-   * a `type` statement, whose right side may name the type itself.
-   */
-  private expand(
-    schema: Schema,
-    hint: string,
-    document: Document,
-    strict: boolean,
-    own = false,
-  ): string {
-    const content = JSON.stringify([
-      canonical(schema, document, "closed"),
-      strict,
-    ]);
-    const known = this.recursive.get(content);
-    if (known !== undefined) return known;
-
-    const open = this.open.get(schema);
-    if (open) {
-      // Reached again from inside itself. A class defined on the way
-      // names it before it exists.
-      open.name ??= this.claim(open.hint, open.own);
-      return forward(open.name);
-    }
-
-    const entry: { hint: string; own: boolean; name?: string | undefined } = {
-      hint,
-      own,
-    };
-    this.open.set(schema, entry);
-    const type = this.typeOf(schema, hint, document, strict);
-    this.open.delete(schema);
-    if (entry.name === undefined) return type;
-
-    this.recursive.set(content, entry.name);
-    this.usesTypeStatement = true;
-    this.add({
-      kind: "type",
-      name: entry.name,
-      // The right side of a `type` statement is evaluated when it is
-      // used, so it names itself and later classes as they are.
-      text: type.replaceAll(FORWARD, ""),
-    });
-    return entry.name;
-  }
-
-  private objectOf(
-    schema: Schema,
-    name: string,
-    document: Document,
-    strict: boolean,
-    named = false,
-  ): string {
-    const properties = schema.properties as
-      | Record<string, Schema>
-      | undefined;
-    const additional = schema.additionalProperties;
-
-    // No fields: a mapping, typed by what its values may be.
-    if (!properties || Object.keys(properties).length === 0) {
-      if (additional && typeof additional === "object") {
-        const values = this.typeOf(
-          additional as Schema,
-          `${name}Value`,
-          document,
-          strict,
-        );
-        return `dict[str, ${values}]`;
-      }
-      if (!properties) return "dict[str, Any]";
-    }
-
-    // The same object under another name (the note a list returns and the
-    // note a retrieval returns) is one class with two names, so a value of
-    // one is a value of the other. So are the two sides of a schema, what
-    // a request sends and what a response carries, where they ask for the
-    // same members: that a response is closed has no bearing on the
-    // class, and a handler passes a part of the request on as a part of
-    // the response. With a default they are two classes: a request may
-    // leave the member out, a response has to have it, and the type of
-    // what a handler returns says so.
-    const content = JSON.stringify([
-      canonical(schema, document, "closed"),
-      strict,
-    ]);
-    if (!named) {
-      const same = this.rendered.get(content);
-      if (same !== undefined) {
-        const alias = this.unique(name);
-        this.add({ kind: "alias", name: alias, target: same });
-        return alias;
-      }
-    }
-
-    const className = named ? name : this.unique(name);
-    if (named) this.names.add(className);
-    this.rendered.set(content, className);
-    this.building.add(className);
-    const required = new Set((schema.required as string[] | undefined) ?? []);
-
-    const fields: FieldInfo[] = [];
+  /** The members of a class. */
+  private fieldsOf(definition: ObjectDefinition): FieldInfo[] {
+    const strict = !definition.text;
     // Two names that are one name in snake case: the one that is that
     // name on the wire keeps it, and the others are numbered.
-    const entries = Object.entries(properties ?? {});
     const taken = new Set(
-      entries.map(([wire]) => wire).filter((wire) =>
+      definition.fields.map(({ name }) => name).filter((wire) =>
         attributeName(wire) === wire
       ),
     );
-    let incomplete = false;
-    for (const [wire, member] of entries) {
+    return definition.fields.map((field) => {
+      const wire = field.name;
       const base = attributeName(wire);
       let attribute = base;
       if (base !== wire) {
@@ -1270,59 +966,64 @@ export class PythonModels {
         taken.add(attribute);
       }
 
-      const child = `${className}${pascalCase(wire)}`;
-      this.originate(child, `The member \`${wire}\` of \`${className}\``);
-      let type = this.typeOf(member, child, document, strict);
-      // A name that did not exist when the class was made: the class is
-      // completed once every definition exists.
-      if (type.includes(FORWARD)) incomplete = true;
-
       // What the member has to satisfy is said by its `Field(...)`.
-      const hoisted = hoist(type);
-      type = hoisted.type;
+      const hoisted = hoist(this.typeText(field.type, strict));
+      let type = hoisted.type;
       let fallback: string | undefined;
       const constraints = [...hoisted.constraints];
-      if (!required.has(wire)) {
-        if ("default" in member) {
-          fallback = pythonLiteral(member.default);
+      if (!field.required) {
+        if (field.default !== undefined) {
+          fallback = pythonLiteral(field.default.value);
         } else {
           if (!/(^|\| )None$/.test(type)) type = `${type} | None`;
           fallback = "None";
           // None is how Python says that the member is left out, so it
           // is not written: unless null is a value of the member, which
           // then has three states (not set, None, a value).
-          if (!acceptsNull(member, document)) {
+          if (!this.acceptsNull(field.type)) {
             constraints.push("exclude_if=_is_none");
             this.usesIsNone = true;
           }
         }
       }
-      fields.push({
+      return {
         wire,
         attribute,
         type,
         ...(fallback !== undefined && { fallback }),
         constraints,
-        ...(typeof member.description === "string" &&
-          { description: member.description }),
-      });
-    }
-
-    // The classes of its fields were defined while they were rendered, so
-    // this one comes after them. One that refers to itself by name
-    // resolves that name once it exists.
-    this.building.delete(className);
-    this.base(strict);
-    this.add({
-      kind: "class",
-      name: className,
-      strict,
-      ...(typeof schema.description === "string" &&
-        { description: schema.description }),
-      fields,
-      rebuild: incomplete,
+        ...(field.description !== undefined &&
+          { description: field.description }),
+      };
     });
-    return className;
+  }
+
+  /**
+   * Whether null is a value of a type: then None is that value, and not
+   * the absence of the member.
+   */
+  private acceptsNull(
+    type: TypeNode,
+    seen: ReadonlySet<string> = new Set(),
+  ): boolean {
+    switch (type.kind) {
+      case "null":
+      case "any":
+        return true;
+      case "literal":
+        return type.values.includes(null);
+      case "union":
+        return type.variants.some((variant) => this.acceptsNull(variant, seen));
+      case "ref": {
+        // A reference back to where the question started adds nothing.
+        if (seen.has(type.name)) return false;
+        const definition = this.graph.definition(type.name);
+        return definition?.kind === "named" &&
+          this.acceptsNull(definition.type, new Set([...seen, type.name]));
+      }
+      default:
+        return false;
+    }
   }
 
   /**
@@ -1333,7 +1034,7 @@ export class PythonModels {
     if (this.origins.has(name)) return;
     this.origins.set(name, origin);
     const inner = `${origin[0].toLowerCase()}${origin.slice(1)}`;
-    this.origins.set(`${name}Item`, `An item of ${inner}`);
+    this.origins.set(itemName(name), `An item of ${inner}`);
     this.origins.set(`${name}Value`, `A value of ${inner}`);
   }
 }
@@ -1341,46 +1042,6 @@ export class PythonModels {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-/**
- * Whether null is a value of a schema: then None is that value, and not
- * the absence of the member.
- */
-function acceptsNull(
-  schema: Schema,
-  document: Document,
-  seen = new Set<Schema>(),
-): boolean {
-  const resolved = resolve(schema, document);
-  // A reference back to where the question started adds nothing.
-  if (seen.has(resolved)) return false;
-  seen.add(resolved);
-  if ("const" in resolved) return resolved.const === null;
-  if (Array.isArray(resolved.enum)) return resolved.enum.includes(null);
-  const alternatives = resolved.anyOf ?? resolved.oneOf;
-  if (Array.isArray(alternatives)) {
-    return alternatives.some((alternative) =>
-      acceptsNull(alternative as Schema, document, seen)
-    );
-  }
-  if (Array.isArray(resolved.allOf)) {
-    return resolved.allOf.every((part) =>
-      acceptsNull(part as Schema, document, seen)
-    );
-  }
-  const types = Array.isArray(resolved.type)
-    ? resolved.type
-    : typeof resolved.type === "string"
-    ? [resolved.type]
-    : [];
-  // No type: anything, null included.
-  return types.length === 0 || types.includes("null");
-}
-
-/** Whether a schema becomes a class. */
-function isObject(schema: Schema): boolean {
-  return schema.type === "object" && schema.properties !== undefined;
-}
 
 /** Marks a name that is used before its class exists. */
 const FORWARD = "\u0001";
@@ -1446,30 +1107,13 @@ function hoist(type: string): { type: string; constraints: string[] } {
   };
 }
 
-function bounds(schema: Schema): Record<string, unknown> {
+/** The bounds of a number, as `Field(...)` names them. */
+function bounds(type: NumberBounds): Record<string, unknown> {
   return {
-    ge: schema.minimum,
-    le: schema.maximum,
-    gt: schema.exclusiveMinimum,
-    lt: schema.exclusiveMaximum,
-    multiple_of: schema.multipleOf,
-  };
-}
-
-function resolve(schema: Schema, document: Document): Schema {
-  if (typeof schema.$ref !== "string") return schema;
-  if (schema.$ref === "#") return document.root;
-  return document.defs[schema.$ref.replace(/^#\/\$defs\//, "")] ?? schema;
-}
-
-/** An intersection of object schemas as one object schema. */
-function mergeObjects(members: readonly Schema[]): Schema | undefined {
-  if (!members.every((member) => member.type === "object")) return undefined;
-  return {
-    type: "object",
-    properties: Object.assign({}, ...members.map((m) => m.properties ?? {})),
-    required: [
-      ...new Set(members.flatMap((m) => (m.required as string[]) ?? [])),
-    ],
+    ge: type.minimum,
+    le: type.maximum,
+    gt: type.exclusiveMinimum,
+    lt: type.exclusiveMaximum,
+    multiple_of: type.multipleOf,
   };
 }

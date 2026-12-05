@@ -334,10 +334,14 @@ value. Checking reads the value and never copies it; numbers are read as
 JavaScript reads them once, before. Every handler returns a `Result`: a declared
 error is a variant of the operation's error type, anything else an
 `InternalError`. serde writes a struct's string constant, except for a variant
-of a union, where it would not be read. Python's models do not use `TypeGraph`
-yet; they tell the same object by the same function (`canonical()`, with
-`"closed"`: the two sides of a schema are one class unless a default sets them
-apart, because a Python class says whether a member has to be given).
+of a union, where it would not be read. Python's models read the same
+`TypeGraph`, with `mergeSides: "closed"`: the two sides of a schema are one
+class unless a default sets them apart (`split()` names them `<Id>Input` and
+`<Id>Output`), because a Python class says whether a member has to be given.
+`PythonModels` has no walk of the schemas: it writes a definition of the graph
+the first time a type names it, so classes come before their use and long
+patterns are numbered in the order the schemas are read; the docstring of a
+nested class comes from the graph's `origin` hook.
 
 Names at a module's top level are taken in one order, whatever the order of the
 operations. First come what the language and the module have a use for

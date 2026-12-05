@@ -271,6 +271,8 @@ Deno.test("python models: None for a member that may be left out is not written,
         kind: z.union([z.literal("a"), z.null()]).optional(),
         // Not left out by a client that says nothing: it has a default.
         limit: z.number().default(2),
+        // A string, whose constraints are parts of an `allOf`.
+        code: z.string().regex(/^a/).regex(/b$/).optional(),
       }),
     ).source,
   ).split("\n").slice(3);
@@ -280,6 +282,7 @@ Deno.test("python models: None for a member that may be left out is not written,
     "    extra: Any | None = None",
     '    kind: Literal["a"] | None = None',
     "    limit: float = 2",
+    "    code: str | None = Field(default=None, exclude_if=_is_none)",
   ]);
 });
 
@@ -388,7 +391,7 @@ Deno.test("python models: nested objects are classes defined before their use, a
     name: str
 
 
-class OrderItemsItem(_Json):
+class OrderItem(_Json):
     """An item of the member \`items\` of \`Order\`."""
 
     sku: str
@@ -412,7 +415,7 @@ class Order(_Json):
     """An object of the API."""
 
     owner: OrderOwner
-    items: list[OrderItemsItem]
+    items: list[OrderItem]
     shape: OrderShapeCircle | OrderShapeRect = Field(discriminator="kind")`,
   );
 
@@ -508,14 +511,14 @@ Deno.test("python models: a named schema is one class; the same object twice is 
   const source = models.render().join("\n");
   assertEquals(source.match(/^class (?!_)\w+/gm), [
     "class Tag",
-    "class NotesListResponseItemsItem",
+    "class NotesListResponseItem",
     "class NotesListResponse",
   ]);
   // The other names stay together, after the class they name.
   assertEquals(
     source.includes(
-      "NotesRetrieveResponse = NotesListResponseItemsItem\n" +
-        "NotesUpdateResponse = NotesListResponseItemsItem\n",
+      "NotesRetrieveResponse = NotesListResponseItem\n" +
+        "NotesUpdateResponse = NotesListResponseItem\n",
     ),
     true,
   );
