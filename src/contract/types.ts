@@ -16,6 +16,7 @@
  */
 
 import type { JsonSchema } from "../tsgen/extract.ts";
+import type { Contract } from "./index.ts";
 
 /** A value a literal type can be. */
 export type Scalar = string | number | boolean | null;
@@ -219,7 +220,23 @@ interface Open {
   name?: string | undefined;
 }
 
-/** The types of a set of schemas, named and shared. */
+/**
+ * Where a type that is part of another comes from, given when its name is
+ * proposed (`hint`), before the name is taken.
+ */
+export type Origin =
+  /** The member `wire` of the object named `of`. */
+  | { readonly kind: "member"; readonly wire: string; readonly of: string }
+  /**
+   * An alternative of the union proposed as `of`; `value` is its constant
+   * of the member that tells the alternatives apart, if it has one.
+   */
+  | {
+    readonly kind: "alternative";
+    readonly value?: string | undefined;
+    readonly of: string;
+  };
+
 /** How a `TypeGraph` reads schemas. */
 export interface TypeGraphOptions {
   /**
@@ -227,12 +244,18 @@ export interface TypeGraphOptions {
    * (the input side) and what JSON carries back (the output side) differ
    * in two ways that a type need not show: on the output side a member
    * with a default is always there, and members the schema does not name
-   * are gone. With this set, an object that differs only in those is the
+   * are gone. With `true`, an object that differs only in those is the
    * same definition on both sides: a member with a default is not
-   * required, and no object is closed.
+   * required, and no object is closed. With `"closed"`, only the second:
+   * for a language whose type says whether a member has to be given, the
+   * sides of an object with a default stay two (`split()`).
    */
-  readonly mergeSides?: boolean | undefined;
+  readonly mergeSides?: boolean | "closed" | undefined;
+  /** Told where each type that is part of another comes from. */
+  readonly origin?: ((hint: string, origin: Origin) => void) | undefined;
 }
+
+/** The types of a set of schemas, named and shared. */
 
 export class TypeGraph {
   private readonly list: Definition[] = [];
@@ -258,10 +281,17 @@ export class TypeGraph {
   private readonly open = new Map<Schema, Open>();
   /** Types that refer to themselves, by content: their name. */
   private readonly recursive = new Map<string, string>();
-  private readonly mergeSides: boolean;
+  /**
+   * Ids whose object differs between the two sides of the contract: the
+   * name of each side's object, by the side's content (`split()`).
+   */
+  private readonly sides = new Map<string, ReadonlyMap<string, string>>();
+  private readonly mergeSides: boolean | "closed";
+  private readonly origin: TypeGraphOptions["origin"];
 
   constructor(options: TypeGraphOptions = {}) {
     this.mergeSides = options.mergeSides ?? false;
+    this.origin = options.origin;
   }
 
   /** What a schema is, apart from where it is written. */
@@ -459,6 +489,11 @@ export class TypeGraph {
     for (const name of names) this.forbidden.add(name);
   }
 
+  /** Whether a type of the module has the name, or claimed it. */
+  has(name: string): boolean {
+    return this.names.has(name);
+  }
+
   /** Whether a type of the module has the name, or it is kept for one. */
   taken(name: string): boolean {
     return this.names.has(name) || this.reserved.has(name) ||
@@ -478,6 +513,67 @@ export class TypeGraph {
       return name;
     }
     return this.unique(name);
+  }
+
+  /**
+   * Find the ids whose object is one thing on the input side of the
+   * contract and another on the output side, before anything is defined.
+   * Unless the sides are merged, a default makes the two sides two
+   * objects; they are named as Pydantic names the two modes of a model:
+   * `<Id>Input` and `<Id>Output`, the same whichever side is met first.
+   */
+  split(contract: Contract): void {
+    const seen = new Map<string, { input: Set<string>; output: Set<string> }>();
+    const visit = (
+      schema: JsonSchema | undefined,
+      side: "input" | "output",
+    ) => {
+      if (!schema) return;
+      const { $defs, $schema: _dialect, ...root } = schema as Schema & {
+        $defs?: Record<string, Schema> | undefined;
+      };
+      const document: Document = { root, rootName: "", defs: $defs ?? {} };
+      for (const [key, definition] of Object.entries(document.defs)) {
+        if (/^__schema\d+$/.test(key) || !isObject(definition)) continue;
+        const entry = seen.get(key) ?? { input: new Set(), output: new Set() };
+        entry[side].add(
+          JSON.stringify(canonical(definition, document, this.mergeSides)),
+        );
+        seen.set(key, entry);
+      }
+    };
+    for (const operation of contract.operations) {
+      for (
+        const schema of [
+          operation.params,
+          operation.query,
+          operation.requestHeaders,
+          operation.body,
+        ]
+      ) visit(schema, "input");
+      for (const schema of [operation.response]) visit(schema, "output");
+      for (
+        const part of [
+          operation.successes,
+          operation.headers,
+          operation.errors,
+          operation.events,
+        ]
+      ) {
+        for (const schema of Object.values(part ?? {})) visit(schema, "output");
+      }
+    }
+    for (const [key, { input, output }] of seen) {
+      if (input.size !== 1 || output.size !== 1) continue;
+      const [inside] = input;
+      const [outside] = output;
+      if (inside === outside) continue;
+      const id = this.idName(key);
+      this.sides.set(
+        key,
+        new Map([[inside, `${id}Input`], [outside, `${id}Output`]]),
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -614,6 +710,11 @@ export class TypeGraph {
         | Record<string, Schema>
         | undefined)?.[tag]?.const;
       const suffix = typeof value === "string" ? pascalCase(value) : `${i + 1}`;
+      this.origin?.(`${name}${suffix}`, {
+        kind: "alternative",
+        ...(typeof value === "string" && { value }),
+        of: name,
+      });
       return this.typeOf(member, `${name}${suffix}`, document, text);
     });
     if (variants.length === 1) return variants[0];
@@ -663,7 +764,10 @@ export class TypeGraph {
     text: boolean,
   ): TypeNode {
     if (isObject(schema)) {
-      const name = this.idName(key);
+      // The object of this side, when the two sides are two objects.
+      const name = this.sides.get(key)?.get(
+        JSON.stringify(canonical(schema, document, this.mergeSides)),
+      ) ?? this.idName(key);
       const content = this.content(schema, document, text);
       const known = this.shared.get(name);
       if (known === content) {
@@ -784,23 +888,22 @@ export class TypeGraph {
     this.building.add(typeName);
     const required = new Set((schema.required as string[] | undefined) ?? []);
 
+    const merged = this.mergeSides === true;
     const fields: FieldNode[] = Object.entries(properties ?? {}).map(
-      ([wireName, member]) => ({
-        name: wireName,
-        type: this.typeOf(
-          member,
-          `${typeName}${pascalCase(wireName)}`,
-          document,
-          text,
-        ),
-        // Merged, the sides agree: a default makes a member optional.
-        required: required.has(wireName) &&
-          !(this.mergeSides && "default" in member),
-        ...((this.mergeSides || !required.has(wireName)) &&
-          "default" in member && { default: { value: member.default } }),
-        ...(typeof member.description === "string" &&
-          { description: member.description }),
-      }),
+      ([wireName, member]) => {
+        const hint = `${typeName}${pascalCase(wireName)}`;
+        this.origin?.(hint, { kind: "member", wire: wireName, of: typeName });
+        return {
+          name: wireName,
+          type: this.typeOf(member, hint, document, text),
+          // Merged, the sides agree: a default makes a member optional.
+          required: required.has(wireName) && !(merged && "default" in member),
+          ...((merged || !required.has(wireName)) &&
+            "default" in member && { default: { value: member.default } }),
+          ...(typeof member.description === "string" &&
+            { description: member.description }),
+        };
+      },
     );
 
     this.building.delete(typeName);
@@ -881,7 +984,7 @@ function resolve(schema: Schema, document: Document): Schema {
 }
 
 /** The name of an item of a list: `Items` holds an `Item`. */
-function itemName(list: string): string {
+export function itemName(list: string): string {
   return list.endsWith("Items") ? list.slice(0, -1) : `${list}Item`;
 }
 
