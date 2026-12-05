@@ -3233,19 +3233,26 @@ The generated client provides a clean hierarchical API: `client.auth.login()`,
 `client.users.list()`. Protocol composition could mirror this structure,
 providing a dual "API hierarchy" for defining protocols from endpoints.
 
-**Current state** - explicit handler imports and method specification:
+**Current state** - explicit handler imports and method specification (see
+"Endpoint Composition" above):
 
 ```typescript ignore
 import { handler as loginHandler } from "./routes/api/auth/login.ts";
 
 const authProtocol = protocol({
+  name: "Auth",
+  initial: "login",
   steps: {
-    login: fromEndpoint(loginHandler, "POST", { name: "login" }),
+    login: fromEndpoint(loginHandler, "POST", {
+      name: "login",
+      path: "/api/auth/login",
+    }),
   },
 });
 ```
 
-**Potential direction** - generated hierarchy that mirrors the client:
+**Potential direction** (not implemented: `apiSteps` and the fluent builder
+below are proposals) - generated hierarchy that mirrors the client:
 
 ```typescript ignore
 // tsgen generates api-steps.ts alongside client types
@@ -3286,9 +3293,14 @@ Similar to how tsgen aggregates Fresh routes to generate OpenAPI specs and typed
 clients, a build step could validate protocol _usage_:
 
 1. Parse protocol session code (via TS AST or stored metadata)
-2. Validate step execution order matches dependency graph
-3. Verify request data flows correctly between dependent steps
-4. Catch "wrong step called" or "missing dependency" errors at build time
+2. Verify request data flows correctly between dependent steps: that a value a
+   step forwards is the value an earlier step returned, also through variables
+3. Catch a session value used twice, and orders a loop makes the types lose
+
+Calling a step whose dependency has not run, or one that follows a response
+variant the session does not know it got, is already a compile error, for
+sessions (`AvailableSteps`) and for plans (`NotReady`): a build step would add
+what the types cannot follow, not repeat it.
 
 ```
 protocol usage code → build validator → errors before runtime
@@ -3472,7 +3484,8 @@ via `dependentStep()`.
 ## Future Exploration
 
 Ideas inspired by academic research in type systems, API design, and formal
-methods.
+methods. Unless a section says otherwise, the APIs in its examples are
+proposals: they show the idea, and do not exist in the package.
 
 ### Extended Protocol Applications
 
@@ -3482,7 +3495,7 @@ Videla's container morphism research:
 **File Session Protocol** (from the APLAS paper):
 
 ```typescript ignore
-// Write-many-then-close pattern using Kleene star
+// The steps of a file session as a protocol
 const fileSession = protocol({
   name: "FileSession",
   initial: "open",
@@ -3517,6 +3530,11 @@ const fileSession = protocol({
 });
 ```
 
+This runs today, but it does not say "write many, then close": a session of it
+can still `write` after `close`, since `terminal` names where a session may end
+and does not stop one there. The order itself, `OPEN (READ | WRITE)* CLOSE`, is
+a plan: see "Running a Composition".
+
 **Container Morphisms for Middleware:**
 
 ```typescript ignore
@@ -3541,7 +3559,7 @@ Encode valid API operation sequences in the type system, inspired by
 const taskProtocol = protocol({
   name: "TaskLifecycle",
   initial: "create",
-  terminal: ["completed", "cancelled"],
+  terminal: ["complete", "cancel"],
   steps: {
     create: step({ ... }),           // -> created
     start: dependentStep({ ... }),   // created -> running
@@ -3550,7 +3568,10 @@ const taskProtocol = protocol({
   },
 });
 
-// Client gets typed state machine - invalid transitions are compile errors
+// Proposed: the generated client gets a typed state machine, and invalid
+// transitions are compile errors. Today a protocol session has the steps
+// (`session.execute("start", …)`) and the client has the routes; neither has
+// the other.
 const task = await client.tasks.create({ name: "build" }); // state: "created"
 await task.start();    // valid: created -> running
 await task.complete(); // valid: running -> completed
@@ -3563,14 +3584,22 @@ Use phantom types to track validation state at compile time, preventing mixing
 of validated and unvalidated data. See
 [Branded Types in TypeScript](https://tigerabrodi.blog/branded-types-in-typescript).
 
-```typescript ignore
-const Email = z.email().brand<"ValidEmail">();
-const UserId = z.string().uuid().brand<"UserId">();
+```typescript
+import { z } from "zod";
 
-function sendEmail(to: z.infer<typeof Email>) { ... }
-const userId: UserId = ...;
-sendEmail(userId); // compile error: UserId is not assignable to ValidEmail
+const Email = z.email().brand<"ValidEmail">();
+const UserId = z.uuid().brand<"UserId">();
+
+function sendEmail(_to: z.infer<typeof Email>) {}
+const userId = UserId.parse("0b7f4e1c-9d2a-4f6e-8a1b-3c5d7e9f1a2b");
+// @ts-expect-error a UserId is not a ValidEmail
+sendEmail(userId);
 ```
+
+This holds today in the application's own code, where the type is Zod's. What is
+still to explore is generation: a brand is not in the JSON Schema of a schema,
+so the generated client types, the contract and the generated Python and Rust
+see a plain string.
 
 ### Effect Tracking
 
@@ -3624,13 +3653,20 @@ Kawaguchi & Jhala, PLDI 2008).
 
 ```typescript ignore
 const PageNumber = z.number().int().min(1).meta({
-  refinement: "n >= 1", // captured in OpenAPI x-refinement
+  refinement: "n >= 1",
 });
 
 const Percentage = z.number().min(0).max(100).meta({
   refinement: "0 <= n <= 100",
 });
 ```
+
+`.meta()` already carries such a key into the JSON Schema of the schema: the
+OpenAPI spec and the contract get `"refinement": "n >= 1"` as it is (not as
+`x-refinement`), and nothing checks it. Both examples state what `minimum` and
+`maximum` already say; the predicates worth a solver are the ones JSON Schema
+cannot state, between members (`end > start`) or between the steps of a
+protocol.
 
 ## License
 
