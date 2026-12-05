@@ -31,7 +31,11 @@
  */
 
 import type { Contract, JsonSchema } from "../contract/index.ts";
-import { canonical, withoutConstraintParts } from "../contract/types.ts";
+import {
+  canonical,
+  discriminatorOf,
+  withoutConstraintParts,
+} from "../contract/types.ts";
 import {
   assignment,
   docstring,
@@ -1046,13 +1050,13 @@ export class PythonModels {
     document: Document,
     strict: boolean,
   ): string {
-    const tag = discriminator(alternatives, document);
+    const tag = discriminatorOf(alternatives, document);
     // The classes are named by the member that tells the objects apart,
     // also in a union that has other members.
     const objects = alternatives.filter((member) =>
       resolve(member, document).type === "object"
     );
-    const naming = tag ?? discriminator(objects, document);
+    const naming = tag ?? discriminatorOf(objects, document);
     const members = alternatives.map((member, i) => {
       const value = naming && (resolve(member, document).properties as
         | Record<string, Schema>
@@ -1456,40 +1460,6 @@ function resolve(schema: Schema, document: Document): Schema {
   if (typeof schema.$ref !== "string") return schema;
   if (schema.$ref === "#") return document.root;
   return document.defs[schema.$ref.replace(/^#\/\$defs\//, "")] ?? schema;
-}
-
-/**
- * The property that tells the members of a union apart: every member is an
- * object that requires it with a string constant, and no two constants
- * are equal.
- */
-function discriminator(
-  alternatives: readonly Schema[],
-  document: Document,
-): string | undefined {
-  if (alternatives.length < 2) return undefined;
-  const members = alternatives.map((member) => resolve(member, document));
-  if (!members.every((member) => member.type === "object")) return undefined;
-
-  const first = (members[0].properties ?? {}) as Record<string, Schema>;
-  for (const key of Object.keys(first)) {
-    const values = members.map((member) => {
-      const property = (member.properties as Record<string, Schema> | undefined)
-        ?.[key];
-      const required = (member.required as string[] | undefined) ?? [];
-      return property && required.includes(key) &&
-          typeof property.const === "string"
-        ? property.const
-        : undefined;
-    });
-    if (
-      values.every((value) => value !== undefined) &&
-      new Set(values).size === values.length
-    ) {
-      return key;
-    }
-  }
-  return undefined;
 }
 
 /** An intersection of object schemas as one object schema. */

@@ -940,7 +940,6 @@ function tagOf(
   return { decides: false };
 }
 
-/** An intersection of object schemas as one object schema. */
 /** The keywords a part of an `allOf` may have that only constrain a value. */
 const CONSTRAINTS: ReadonlySet<string> = new Set([
   "pattern",
@@ -982,6 +981,7 @@ export function withoutConstraintParts<
   return constraintsOnly ? rest : undefined;
 }
 
+/** An intersection of object schemas as one object schema. */
 function mergeObjects(members: readonly Schema[]): Schema | undefined {
   if (!members.every((member) => member.type === "object")) return undefined;
   return {
