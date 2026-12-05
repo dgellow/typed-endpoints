@@ -247,6 +247,7 @@ export type {
   NotReady,
   OptionKey,
   PlanOf,
+  Releasing,
   Renewed,
   RepeatPlan,
   ResultOf,

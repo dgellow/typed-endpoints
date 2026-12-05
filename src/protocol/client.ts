@@ -486,7 +486,8 @@ export interface ExecuteResult<
  *
  * A session can be ended before the protocol is: `await using` ends it
  * when the block is left, `abandon()` ends it explicitly. The protocol's
- * `onAbandon` step then runs once, on the state the session reached.
+ * `onAbandon` step then runs on the state each branch of the session
+ * reached, each request once (`abandon()`).
  */
 export class ProtocolSession<
   TSteps extends Record<string, AnyStep>,
@@ -522,7 +523,7 @@ export class ProtocolSession<
   #spentBy: string | undefined;
 
   /** What this session value shares with the ones before and after it. */
-  #line: Lineage = { latest: this, ended: false };
+  #line: Lineage = { leaves: new Set([this]), sent: new Set(), ended: false };
 
   /**
    * Establish that a step can run, using the step's own conditions.
@@ -705,9 +706,14 @@ export class ProtocolSession<
       [...this.history, stepName],
       this.options,
     );
-    // The new value continues this one: ending either ends both.
+    // The new value continues this one: ending either ends both. This one
+    // is no longer where a branch of the session ends; the new one is.
     newSession.#line = this.#line;
-    this.#line.latest = newSession;
+    this.#line.leaves.delete(this);
+    this.#line.leaves.add(newSession);
+    if (stepName === this.protocol.onAbandon) {
+      this.#line.sent.add(JSON.stringify(reqResult.data));
+    }
 
     // The step succeeded: in a single-use session this value is spent.
     if (this.options.singleUse) this.#spentBy = stepName;
@@ -728,24 +734,8 @@ export class ProtocolSession<
    */
   canExecute(stepName: string): boolean {
     const step = this.protocol.steps[stepName];
-    if (!step) return false;
-    if (step.__kind === "step") return true;
-    const responses = this.responses as Record<string, unknown>;
-    if (step.__kind === "mapped_step") {
-      const mappedStep = step as MappedStep;
-      // Check primary dependency
-      if (!(mappedStep.dependsOn in responses)) return false;
-      // Every forwarded field needs a value in its source response.
-      for (const mapping of Object.values(mappedStep.requestMapping)) {
-        if (!isFieldMapping(mapping)) continue;
-        if (!(mapping.step in responses)) return false;
-        if (mappedValue(mapping, responses) === undefined) return false;
-      }
-      return true;
-    }
-    const depStep = step as DependentStep;
-    if (!(depStep.dependsOn in responses)) return false;
-    return depStep.when ? depStep.when(responses[depStep.dependsOn]) : true;
+    return step !== undefined &&
+      canRun(step, this.responses as Record<string, unknown>);
   }
 
   /** Get list of available steps (runtime) */
@@ -766,45 +756,59 @@ export class ProtocolSession<
    * End the session.
    *
    * What happens depends on where the session is, counting the steps
-   * executed on every value that descends from the same `createSession()`:
+   * executed on every value that descends from the same `createSession()`.
+   * Each value that no step was executed on yet ends a branch of the
+   * session: one, unless a value was used twice (a fork). For each branch:
    *
    * - no step ran, or the last one is a terminal step: nothing
    * - otherwise the protocol's `onAbandon` step runs, with the request the
-   *   session fills in from earlier responses, if the step can run in that
-   *   state. In a `linear` session, `SessionAbandonedError` is thrown
-   *   afterwards
+   *   session fills in from the branch's responses, if the step can run in
+   *   that state and the same request was not sent before, by this call or
+   *   by `execute()`
+   *
+   * In a `linear` session, `SessionAbandonedError` is thrown afterwards if
+   * any branch did not reach a terminal step.
+   *
+   * A release that fails does not stop the others. Its error is thrown
+   * afterwards (an `AggregateError` when several failed), and it is not
+   * retried.
    *
    * A session ends once: a second call does nothing. After it, `execute()`
    * on any value of the session throws `SessionEndedError`.
    *
-   * @returns The step that ran with its request and response, or
-   * `undefined` when none did.
+   * @returns The steps that ran, each with its request and response, in
+   * the order the branches arose.
    */
-  async abandon(): Promise<Abandonment | undefined> {
+  async abandon(): Promise<readonly Abandonment[]> {
     const line = this.#line;
-    if (line.ended) return undefined;
+    if (line.ended) return [];
     line.ended = true;
 
-    const last = line.latest;
-    if (last.history.length === 0 || last.isTerminal()) return undefined;
+    // Copied: a release adds a value to the set.
+    const open = [...line.leaves].filter((value) =>
+      value.history.length > 0 && !value.isTerminal()
+    );
+    if (open.length === 0) return [];
 
     const name = this.protocol.onAbandon as string | undefined;
-    let released: Abandonment | undefined;
-    if (name !== undefined && last.canExecute(name)) {
-      const request = completeRequest(
-        this.protocol.steps[name],
-        {},
-        last.responses as Record<string, unknown>,
-      );
-      const { response } = await last.#perform(name as never, request);
-      released = { step: name, request, response };
-    }
+    const released = name === undefined ? [] : await releaseEach(
+      this.protocol.name,
+      name,
+      this.protocol.steps[name],
+      open.map((value) => ({
+        state: value,
+        responses: value.responses as Record<string, unknown>,
+      })),
+      line.sent,
+      async (value, request) =>
+        (await value.#perform(name as never, request)).response,
+    );
 
     if (this.options.linear) {
       throw new SessionAbandonedError(
         this.protocol.name,
-        last.history,
-        released?.step,
+        open[open.length - 1].history,
+        released.length > 0 ? name : undefined,
       );
     }
     return released;
@@ -818,11 +822,94 @@ export class ProtocolSession<
 
 /** What the session values that descend from one `createSession()` share. */
 interface Lineage {
-  /** The value the most recent step returned. */
+  /**
+   * The values no step was executed on yet, in the order they were made:
+   * where each branch of the session ends. The last is the value the most
+   * recent step returned.
+   */
   // deno-lint-ignore no-explicit-any
-  latest: ProtocolSession<any, any, any>;
+  readonly leaves: Set<ProtocolSession<any, any, any>>;
+  /** The requests of the `onAbandon` step that were sent, as JSON. */
+  readonly sent: Set<string>;
   /** Whether the session was ended. */
   ended: boolean;
+}
+
+/**
+ * Whether `step` can run after `responses`: a mapped step needs every value
+ * it forwards, a dependent step the response it depends on, of a variant
+ * its `when` accepts. Shared by sessions and by `runPlan()`.
+ */
+export function canRun(
+  step: AnyStep,
+  responses: Readonly<Record<string, unknown>>,
+): boolean {
+  if (step.__kind === "step") return true;
+  if (step.__kind === "mapped_step") {
+    const mappedStep = step as MappedStep;
+    if (!(mappedStep.dependsOn in responses)) return false;
+    // Every forwarded field needs a value in its source response.
+    for (const mapping of Object.values(mappedStep.requestMapping)) {
+      if (!isFieldMapping(mapping)) continue;
+      if (!(mapping.step in responses)) return false;
+      if (mappedValue(mapping, responses) === undefined) return false;
+    }
+    return true;
+  }
+  const depStep = step as DependentStep;
+  if (!(depStep.dependsOn in responses)) return false;
+  return depStep.when ? depStep.when(responses[depStep.dependsOn]) : true;
+}
+
+/**
+ * Run a release step once for each state that can run it, with the request
+ * filled in from that state, skipping a request already in `sent` (as
+ * JSON, the way the step's schema parses it). Each request is added to
+ * `sent` before it runs, so a failed one is not tried again. A failure
+ * does not stop the others; afterwards the error is thrown, or an
+ * `AggregateError` of all of them. Shared by sessions and by `runPlan()`.
+ */
+export async function releaseEach<S>(
+  protocolName: string,
+  name: string,
+  step: AnyStep,
+  states: readonly {
+    readonly state: S;
+    readonly responses: Readonly<Record<string, unknown>>;
+  }[],
+  sent: Set<string>,
+  perform: (state: S, request: unknown) => Promise<unknown>,
+): Promise<Abandonment[]> {
+  const released: Abandonment[] = [];
+  const errors: unknown[] = [];
+  for (const { state, responses } of states) {
+    if (!canRun(step, responses)) continue;
+    const request = completeRequest(step, {}, responses);
+    const parsed = requestSchemaOf(protocolName, name, step, responses)
+      .safeParse(request);
+    // A request the schema rejects is sent all the same: `perform` reports
+    // why it is invalid.
+    const key = JSON.stringify(parsed.success ? parsed.data : request);
+    if (sent.has(key)) continue;
+    sent.add(key);
+    try {
+      released.push({
+        step: name,
+        request,
+        response: await perform(state, request),
+      });
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(
+      errors,
+      `${errors.length} runs of "${name}" failed in "${protocolName}"`,
+    );
+  }
+  return released;
 }
 
 /** The step a session ran when it was ended early. */

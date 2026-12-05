@@ -414,8 +414,12 @@ N. TypeScript can't express dependent types, so:
   releases what a session holds; it has to be one the session can fill in
   (`AbandonStep`). The values `execute()` returns share one lineage (`#line` in
   `client.ts`); `await using` or `abandon()` on any of them ends the session
-  once, running the step on the latest state unless that state is terminal.
-  `{ linear: true }` then throws `SessionAbandonedError`
+  once, running the step on the state of every branch (`leaves`: a value used
+  twice forks) that is not terminal, each request once (`releaseEach()`).
+  `{ linear: true }` then throws `SessionAbandonedError`.
+  `runPlan(..., {
+  onAbandon: step })` releases the same way when a plan fails,
+  on its state and on each `parallel` arm's
 - **Other languages**: `x-protocols` is the only description of a protocol that
   leaves TypeScript, and carries the steps, their dependencies, what they revoke
   and renew. It does not carry `when` or how a dependent step computes its

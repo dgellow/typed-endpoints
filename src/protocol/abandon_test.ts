@@ -11,8 +11,12 @@ import {
   dependentStep,
   fromStep,
   mappedStep,
+  parallel,
+  PlanError,
   protocol,
   protocolToOpenApi,
+  runPlan,
+  sequence,
   SessionAbandonedError,
   SessionEndedError,
   step,
@@ -151,15 +155,15 @@ Deno.test("abandon: every value of a session ends the same session", async () =>
 
   // Ended through a later value, with what was run as the result.
   const released = await opened.session.abandon();
-  assertEquals(released, {
+  assertEquals(released, [{
     step: "close",
     request: { handle: "h1" },
     response: { closed: true },
-  });
+  }]);
 
   // Ending it again, through any value, does nothing.
-  assertEquals(await first.abandon(), undefined);
-  assertEquals(await opened.session.abandon(), undefined);
+  assertEquals(await first.abandon(), []);
+  assertEquals(await opened.session.abandon(), []);
   await first[Symbol.asyncDispose]();
   assertEquals(fs.steps(), ["open", "close"]);
 });
@@ -194,22 +198,71 @@ Deno.test("abandon: single-use sessions are ended through a spent value", async 
   assertEquals(fs.steps(), ["open", "read", "close"]);
 });
 
-Deno.test("abandon: a fork is followed along the value that ran last", async () => {
+Deno.test("abandon: every branch of a fork is released, in the order the branches arose", async () => {
   const fs = fileSystem();
   const first = createSession(files, fs.executor);
   // Two steps on the same value: two files, one session.
   await first.execute("open", { path: "/tmp/a" });
   await first.execute("open", { path: "/tmp/b" });
-  await first.abandon();
 
-  // The later branch is released; the earlier one is not known any more.
-  assertEquals(fs.calls.at(-1), { step: "close", request: { handle: "h2" } });
-  assertEquals([...fs.handles], ["h1"]);
+  const released = await first.abandon();
+  assertEquals(released.map((r) => r.request), [
+    { handle: "h1" },
+    { handle: "h2" },
+  ]);
+  assertEquals(fs.steps(), ["open", "open", "close", "close"]);
+  assertEquals(fs.handles.size, 0);
+});
 
-  // `singleUse` refuses the second step, so there is nothing to lose.
+Deno.test("abandon: branches that hold the same thing release it once", async () => {
+  const fs = fileSystem();
+  const first = createSession(files, fs.executor);
+  const opened = await first.execute("open", { path: "/tmp/a" });
+  // Two branches after `open`, both with the handle h1.
+  await opened.session.execute("read", { handle: "h1", bytes: 1 });
+  await opened.session.execute("read", { handle: "h1", bytes: 2 });
+
+  assertEquals((await first.abandon()).length, 1);
+  assertEquals(fs.steps(), ["open", "read", "read", "close"]);
+});
+
+Deno.test("abandon: a release a branch already sent is not sent again", async () => {
+  const fs = fileSystem();
+  const first = createSession(files, fs.executor);
+  const opened = await first.execute("open", { path: "/tmp/a" });
+  // One branch closes h1; the other reads, and still knows h1 as open.
+  await opened.session.execute("close", { handle: "h1" });
+  await opened.session.execute("read", { handle: "h1", bytes: 1 });
+
+  assertEquals(await first.abandon(), []);
+  assertEquals(fs.steps(), ["open", "close", "read"]);
+});
+
+Deno.test("abandon: a linear session with a branch that did not terminate throws", async () => {
+  const fs = fileSystem();
+  const first = createSession(files, fs.executor, { linear: true });
+  const a = await first.execute("open", { path: "/tmp/a" });
+  await first.execute("open", { path: "/tmp/b" });
+  // The branch of h1 terminates; the branch of h2 does not.
+  await a.session.execute("close", { handle: "h1" });
+
+  const error = await assertRejects(
+    () => first.abandon(),
+    SessionAbandonedError,
+  );
+  assertEquals(error.history, ["open"]);
+  assertEquals(error.released, "close");
+  assertEquals(fs.steps(), ["open", "open", "close", "close"]);
+  assertEquals(fs.handles.size, 0);
+});
+
+Deno.test("abandon: single-use sessions have no forks", async () => {
+  const fs = fileSystem();
   const strict = createSession(files, fs.executor, { singleUse: true });
   await strict.execute("open", { path: "/tmp/c" });
   await assertRejects(() => strict.execute("open", { path: "/tmp/d" }));
+  await strict.abandon();
+  assertEquals(fs.steps(), ["open", "close"]);
 });
 
 Deno.test("abandon: a close that fails is the error of the block, and is not retried", async () => {
@@ -218,8 +271,26 @@ Deno.test("abandon: a close that fails is the error of the block, and is not ret
   await session.execute("open", { path: "/tmp/a" });
 
   await assertRejects(() => session.abandon(), Error, "disk went away");
-  assertEquals(await session.abandon(), undefined);
+  assertEquals(await session.abandon(), []);
   assertEquals(fs.steps(), ["open", "close"]);
+});
+
+Deno.test("abandon: a release that fails does not stop the others", async () => {
+  const fs = fileSystem({ failClose: true });
+  const session = createSession(files, fs.executor);
+  await session.execute("open", { path: "/tmp/a" });
+  await session.execute("open", { path: "/tmp/b" });
+
+  const error = await assertRejects(() => session.abandon(), AggregateError);
+  assertEquals(error.message, '2 runs of "close" failed in "Files"');
+  assertEquals(
+    error.errors.map((e: Error) => e.message),
+    ["disk went away", "disk went away"],
+  );
+  assertEquals(fs.calls.slice(2), [
+    { step: "close", request: { handle: "h1" } },
+    { step: "close", request: { handle: "h2" } },
+  ]);
 });
 
 Deno.test("abandon: a protocol without onAbandon ends without a step", async () => {
@@ -421,7 +492,7 @@ Deno.test("abandon: the step is skipped when it cannot run in the state reached"
 
   const session = createSession(pinged, executor);
   await session.execute("ping", {});
-  assertEquals(await session.abandon(), undefined);
+  assertEquals(await session.abandon(), []);
   assertEquals(seen, ["ping"]);
 
   // Linear: nothing to release, and still not complete.
@@ -459,4 +530,147 @@ Deno.test("abandon: a protocol spread into another keeps its onAbandon", async (
 
 Deno.test("abandon: x-protocol names the step", () => {
   assertEquals(protocolToOpenApi(files).onAbandon, "close");
+});
+
+// =============================================================================
+// Plans
+// =============================================================================
+
+Deno.test("abandon: a plan that fails after open closes, then throws its error", async () => {
+  const fs = fileSystem();
+  const error = await assertRejects(() =>
+    runPlan(
+      sequence(open, read),
+      {
+        first: { path: "/tmp/a" },
+        rest: () => {
+          throw new RangeError("parse failed");
+        },
+      },
+      fs.executor,
+      { onAbandon: close },
+    )
+  );
+  assert(error instanceof RangeError);
+  assertEquals(fs.calls.at(-1), { step: "close", request: { handle: "h1" } });
+  assertEquals(fs.steps(), ["open", "close"]);
+  assertEquals(fs.handles.size, 0);
+});
+
+Deno.test("abandon: a plan that completes, or fails before a step, releases nothing", async () => {
+  const fs = fileSystem();
+  await runPlan(
+    sequence(open, read),
+    {
+      first: { path: "/tmp/a" },
+      rest: () => ({ bytes: 1 }),
+    },
+    fs.executor,
+    { onAbandon: close },
+  );
+  assertEquals(fs.steps(), ["open", "read"]);
+
+  await assertRejects(
+    () =>
+      runPlan(
+        sequence(open, read),
+        {
+          // @ts-expect-error not a request to `open`
+          first: { file: "/tmp/b" },
+          rest: () => ({ bytes: 1 }),
+        },
+        fs.executor,
+        { onAbandon: close },
+      ),
+    Error,
+    'Invalid request for "open"',
+  );
+  assertEquals(fs.steps(), ["open", "read"]);
+});
+
+Deno.test("abandon: a plan that released by itself does not release again", async () => {
+  const fs = fileSystem();
+  await assertRejects(
+    () =>
+      runPlan(
+        sequence(open, close, read),
+        {
+          first: { path: "/tmp/a" },
+          rest: () => ({
+            first: {},
+            rest: () => {
+              throw new RangeError("late");
+            },
+          }),
+        },
+        fs.executor,
+        { onAbandon: close },
+      ),
+    RangeError,
+  );
+  assertEquals(fs.steps(), ["open", "close"]);
+});
+
+Deno.test("abandon: a plan releases what each arm of a parallel node holds", async () => {
+  const fs = fileSystem();
+  await assertRejects(
+    () =>
+      runPlan(
+        sequence(parallel(open, open), read),
+        {
+          first: [{ path: "/tmp/a" }, { path: "/tmp/b" }],
+          rest: () => {
+            throw new RangeError("late");
+          },
+        },
+        fs.executor,
+        { onAbandon: close },
+      ),
+    RangeError,
+  );
+  // After the merge, `open` is h2; the first arm still holds h1.
+  assertEquals(fs.calls.slice(2), [
+    { step: "close", request: { handle: "h1" } },
+    { step: "close", request: { handle: "h2" } },
+  ]);
+  assertEquals(fs.handles.size, 0);
+});
+
+Deno.test("abandon: a release that fails is reported with the plan's error", async () => {
+  const fs = fileSystem({ failClose: true });
+  const error = await assertRejects(() =>
+    runPlan(
+      sequence(open, read),
+      {
+        first: { path: "/tmp/a" },
+        rest: () => {
+          throw new RangeError("parse failed");
+        },
+      },
+      fs.executor,
+      { onAbandon: close },
+    )
+  );
+  assert(error instanceof SuppressedError);
+  assertEquals((error.error as Error).message, "disk went away");
+  assert(error.suppressed instanceof RangeError);
+  assertEquals(error.message, '"close" failed after the plan failed');
+});
+
+Deno.test("abandon: a plan's onAbandon is a step the runner can fill in", async () => {
+  const fs = fileSystem();
+  const error = await assertRejects(
+    () =>
+      runPlan(open, { path: "/tmp/a" }, fs.executor, {
+        // @ts-expect-error `bytes` is required and no mapping fills it in
+        onAbandon: read,
+      }),
+    PlanError,
+  );
+  assertEquals(
+    error.message,
+    'open: onAbandon step "read" requires "bytes", which no mapping fills in',
+  );
+  // Refused before anything ran.
+  assertEquals(fs.steps(), []);
 });
