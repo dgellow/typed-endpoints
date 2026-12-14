@@ -794,6 +794,101 @@ declares them, for the steps after it to read (a `Location`, an `ETag`). Sending
 one back in a request (`If-Match`) needs request headers, which an endpoint
 cannot declare yet.
 
+### Endpoint Policies and Capabilities
+
+An endpoint can declare a `policy` (`@dgellow/typed-endpoints/policy`, also
+re-exported from every integration and the package root). Authorization runs in
+three stages around request validation:
+
+1. **Pre-body authentication** (`policy.authenticate(context)`): runs before the
+   request body is read or validated. An unauthenticated caller or wrong static
+   role is refused before Zod runs, so validation errors do not act as a schema
+   oracle.
+2. **Schema validation**: `params`, `query`, `headers` and `body` are parsed
+   once with Zod.
+3. **Post-validation authorization** (`scopePolicy(base, authorize)` or inline
+   `authorize` on `endpoint()`): runs against the parsed, defaulted inputs and
+   returns a narrowed capability passed to `handler(ctx, validated, capability)`
+   as its third argument.
+
+`createCapabilityMint()` creates an isolated mint for `Capability<TTag, TValue>`
+witnesses. A capability carries a compile-time phantom brand (so plain objects
+or capabilities from another mint are compile errors) and is registered in a
+private `WeakSet` so domain sinks can call `mint.verify(cap)` to reject runtime
+`as unknown as` casts.
+
+Calling `.withPolicy()` on any integration (`withState<State>().withPolicy()`,
+`withContext<Env>().withPolicy()`, or `withPolicy()`) returns the same
+`endpoint()`, `sseEndpoint()` and `createApiHandlers()` builders with `policy`
+required on every endpoint at compile time and checked when handlers are built:
+
+```typescript
+import { z } from "zod";
+import {
+  type Capability,
+  createCapabilityMint,
+  definePolicy,
+  refusePolicy,
+  withState,
+} from "@dgellow/typed-endpoints/fresh";
+import { getProjectOwner } from "./examples/readme.ts";
+
+interface AppState {
+  sessionUserId: string | null;
+}
+
+const userMint = createCapabilityMint<"authenticated-user", { userId: string }>(
+  "authenticated-user",
+);
+const ownerMint = createCapabilityMint<
+  "project-owner",
+  { userId: string; projectId: string }
+>("project-owner");
+
+type ProjectOwner = Capability<
+  "project-owner",
+  { userId: string; projectId: string }
+>;
+
+const requireUser = definePolicy({
+  name: "authenticated-user",
+  authenticate: (ctx: { state: AppState }) =>
+    ctx.state.sessionUserId
+      ? userMint.mint({ userId: ctx.state.sessionUserId })
+      : refusePolicy(401, { error: "unauthorized" }),
+});
+
+const api = withState<AppState>().withPolicy();
+
+function deleteProject(id: string, owner: ProjectOwner): { deleted: string } {
+  ownerMint.verify(owner);
+  return { deleted: id };
+}
+
+const handler = api.createApiHandlers({
+  DELETE: api.endpoint({
+    policy: requireUser,
+    params: z.object({ id: z.string() }),
+    authorize: (user, { params }) =>
+      getProjectOwner(params.id) === user.userId
+        ? ownerMint.mint({ userId: user.userId, projectId: params.id })
+        : refusePolicy(403, { error: "forbidden" }),
+    response: z.object({ deleted: z.string() }),
+    handler: (_ctx, { params }, owner) => deleteProject(params.id, owner),
+  }),
+});
+void handler;
+```
+
+- `scopePolicy(base, authorize, name?)` composes reusable post-Zod checks onto a
+  base policy when several endpoints share the same ownership or scope rule
+- `evaluatePolicy(policy, context, validated)` runs Stage 1 and every composed
+  `scopePolicy` check outside HTTP (WebSocket messages, CLI commands, background
+  jobs) so non-HTTP entrypoints mint the same capabilities for domain sinks
+- When an endpoint declares a named `policy`, the OpenAPI spec records
+  `x-policy`, the contract sets `policy` on the operation, and the generated
+  `Api` type carries `policy: "..."` on the endpoint
+
 ### Pagination
 
 Define paginated endpoints with automatic query/response schema generation:
@@ -2097,6 +2192,7 @@ deno run -A jsr:@dgellow/typed-endpoints/cli -r routes/api -o src/api.ts --forma
 src/
 ├── core/
 │   ├── types.ts       # Shared types (including SSE)
+│   ├── policy.ts      # definePolicy(), scopePolicy(), createCapabilityMint()
 │   ├── validation.ts  # Request validation
 │   ├── routes.ts      # Route discovery, path conversion, operationId derivation
 │   ├── handlers.ts    # Route handlers with validation, for any framework
@@ -2122,7 +2218,8 @@ src/
 │   ├── mapping.ts     # Declarative field mappings: fromStep(), deriveSchemaWithLiterals()
 │   ├── client.ts      # Type-safe protocol session client
 │   ├── plan.ts        # PlanOf, ResultOf, runPlan(): running compositions
-│   ├── fuzz.ts        # fuzzProtocol(): the calls a protocol forbids, sent to a server
+│   ├── fuzz.ts        # fuzzProtocol(): forbidden probes, invariants, faults, YieldController
+│   ├── server.ts      # serverProtocol(), createServerProtocolEngine(): concurrent server protocols
 │   ├── errors.ts      # Errors thrown by protocol sessions
 │   ├── introspect.ts  # Schema path lookup used by validateProtocol()
 │   ├── http.ts        # HTTP executor for real endpoint connections
@@ -2241,7 +2338,7 @@ enforcement of step ordering.
 #### Cost to the type checker
 
 `./scripts/bench-types` writes protocols of n steps and code that runs every
-step, and checks each file with TypeScript 6.0.3 (the version Deno 2.9.6
+step, and checks each file with TypeScript 6.0.3 (the version Deno 2.9.8
 bundles) and 7.0.2. Instantiations reported by `--extendedDiagnostics`, less
 those of a file that only imports the module, with TypeScript 6.0.3 (7.0.2
 differs by at most 1% at these sizes):
@@ -2594,7 +2691,11 @@ a mapping is accepted.
 - **Plans** (`runPlan()`): compositions as request types, with compile-time
   tracking of what has run
 - **Protocol fuzzing** (`fuzzProtocol()`): checks that a server refuses the
-  calls the protocol forbids
+  calls the protocol forbids, holds domain `invariant`s across `faults`, and
+  survives mid-`await` TOCTOU races (`YieldController`)
+- **Server protocols** (`serverProtocol()`, `createServerProtocolEngine()`):
+  concurrent, basis-fenced state machines with stamped facts and unforgeable
+  `TransitionProof` capabilities (`@dgellow/typed-endpoints/protocol/server`)
 
 ### Type-Safe Protocol Client
 
@@ -3140,7 +3241,7 @@ the server accepted "exchange" (wrong-variant, replayed request), 2 times
 That is the report for an authorization server that exchanges one code more than
 once (`src/protocol/fuzz_test.ts`).
 
-Three kinds of finding:
+Four kinds of finding:
 
 - `forbidden-accepted`: the server answered a forbidden call as if it were
   allowed. For a credential that is a defect. For a stateless lookup it may be
@@ -3149,6 +3250,25 @@ Three kinds of finding:
   protocol is too permissive: a `logout` that does not declare
   `revoking(["login"])` leaves a second `logout` allowed
 - `invalid-response`: the response to an allowed call does not fit its schema
+- `invariant-violated`: a domain `invariant` callback threw after an allowed
+  call, forbidden probe, concurrent interleave or fault
+
+Invariants, faults and mid-`await` interleaving:
+
+- `invariant: (context) => ...` runs after every step, probe, interleave and
+  fault; throwing records an `invariant-violated` finding with the walk's
+  accepted history
+- `faults: { externalPush: { schema, execute, revokes } }` injects seeded
+  out-of-band events (a crash/restart, an external disk or Git mutation) with
+  probability `faultProbability`. Any step names returned by `revokes` are
+  marked revoked in the walk so dependent steps are immediately probed as
+  `revoked`
+- `interleave: { controller: new YieldController(), probability: 0.4 }` arms a
+  single-shot suspension point at `await controller.pause()` inside an async
+  service or executor. When armed (a no-op otherwise), the in-flight step parks
+  mid-`await`, the fuzzer fires a concurrent sibling step, forbidden probe or
+  fault against the half-finished state, and then lets the parked step resume to
+  expose TOCTOU races
 
 Limits:
 
@@ -3515,6 +3635,172 @@ This handles structural constraints ("code must come from authorize.code").
 Computed constraints ("code must be uppercase") still need runtime validation
 via `dependentStep()`.
 
+### Server Protocols: Concurrent, Basis-Fenced State Machines
+
+`ProtocolSession` and `runPlan()` sit on the caller's side: one sequential
+process holding responses in memory. A server enforcing a multi-step lifecycle
+faces three things a client session does not:
+
+1. **Persistence across requests and restarts**: state lives in a store keyed by
+   an entity id (`ProtocolRecord`), not in a local variable.
+2. **A moving basis**: an async step (CI checks, a review, an external
+   verification) establishes a fact about the entity's basis when the step
+   started (for example a commit and target SHA). If the basis moves before or
+   after the step finishes, that fact must not silently carry over to the new
+   basis unless an explicit renewal rule proves equivalence.
+3. **Concurrent calls and external drift (TOCTOU)**: another transition or an
+   out-of-band edit may mutate the entity while an async step is suspended at
+   `await`.
+
+`@dgellow/typed-endpoints/protocol/server` provides `serverProtocol()` and
+`createServerProtocolEngine()`. Every transition on an existing record runs in
+three stages:
+
+1. **Capture** (under `store.transact(key, ...)`): checks `allowedPhases`,
+   active `requires` facts on the current `basisId` and `when`, optionally
+   persists `inFlightPhase`, snapshots the record and releases the lock.
+2. **Effect** (outside the lock): runs `effect({ captured, input, capability })`
+   against the immutable snapshot without blocking concurrent readers or sibling
+   transitions.
+3. **Fenced apply** (under `store.transact(key, ...)`): optionally calls
+   `store.observeLiveBasis` to detect out-of-band drift, re-checks
+   `allowedPhases`, `requires` and `when` against the live record (and rejects
+   with `ProtocolConflictError` `"basis_changed"` when `requireLiveFence: true`
+   and the basis moved during `effect`), mints an unforgeable `TransitionProof`
+   capability inside the fence, and persists the updated phase, basis and
+   stamped facts.
+
+Produced facts are stamped with the basis captured before `effect` ran
+(`stampFactsWith: "captured"`, the default), so a slow check that started on an
+older basis cannot overwrite or satisfy a newer basis. When a transition
+advances `nextBasis`, basis-bound facts become inactive unless the transition
+lists them in `allowFactRenewal` and their `renewOnBasisChange(previous, next)`
+rule returns a renewed value.
+
+```typescript
+import { z } from "zod";
+import {
+  createServerProtocolEngine,
+  defineFact,
+  serverProtocol,
+  type TransitionProof,
+} from "@dgellow/typed-endpoints/protocol/server";
+import { memoryProtocolStore } from "./examples/readme.ts";
+
+type Phase = "open" | "checking" | "landed";
+
+interface Basis {
+  readonly headSha: string;
+  readonly targetSha: string;
+  readonly patchId: string;
+}
+
+const ChangesetProtocol = serverProtocol<Phase, Basis>()({
+  name: "Changeset",
+  basisId: (b) => `${b.headSha}@${b.targetSha}`,
+  facts: {
+    checks: defineFact(z.object({ green: z.literal(true) }), {
+      renewOnBasisChange: (prev, next) =>
+        prev.basis.patchId === next.patchId ? prev.value : undefined,
+    }),
+    review: defineFact(z.object({ verdict: z.literal("approved") }), {
+      renewOnBasisChange: (prev, next) =>
+        prev.basis.patchId === next.patchId ? prev.value : undefined,
+    }),
+  },
+}).transitions((t) => ({
+  open: t.create({
+    name: "open",
+    request: z.object({
+      headSha: z.string(),
+      targetSha: z.string(),
+      patchId: z.string(),
+    }),
+    response: z.object({ phase: z.literal("open") }),
+    create: ({ input }) => ({
+      phase: "open",
+      basis: input,
+      response: { phase: "open" },
+    }),
+  }),
+
+  runChecks: t.step({
+    name: "runChecks",
+    allowedPhases: ["open"],
+    inFlightPhase: "checking",
+    request: z.object({}),
+    response: z.object({ green: z.literal(true) }),
+    effect: ({ captured }) => ({ testedSha: captured.basis.headSha }),
+    apply: () => ({
+      nextPhase: "open",
+      setFacts: { checks: { green: true } },
+      response: { green: true },
+    }),
+  }),
+
+  approve: t.step({
+    name: "approve",
+    allowedPhases: ["open", "checking"],
+    request: z.object({}),
+    response: z.object({ verdict: z.literal("approved") }),
+    apply: () => ({
+      setFacts: { review: { verdict: "approved" } },
+      response: { verdict: "approved" },
+    }),
+  }),
+
+  rebase: t.step({
+    name: "rebase",
+    allowedPhases: ["open"],
+    request: z.object({
+      headSha: z.string(),
+      targetSha: z.string(),
+      patchId: z.string(),
+    }),
+    response: z.object({ headSha: z.string() }),
+    apply: ({ input }) => ({
+      nextBasis: input,
+      allowFactRenewal: ["checks", "review"],
+      response: { headSha: input.headSha },
+    }),
+  }),
+
+  land: t.step({
+    name: "land",
+    allowedPhases: ["open"],
+    requires: ["checks", "review"],
+    requireLiveFence: true,
+    request: z.object({}),
+    response: z.object({ mergedSha: z.string() }),
+    apply: ({ live, proof }) => ({
+      nextPhase: "landed",
+      response: { mergedSha: mergeIntoTarget(live.basis, proof) },
+    }),
+  }),
+}));
+
+const engine = createServerProtocolEngine(
+  ChangesetProtocol,
+  memoryProtocolStore(),
+);
+
+function mergeIntoTarget(
+  basis: Basis,
+  proof: TransitionProof<"Changeset", "land", Basis, "checks" | "review">,
+): string {
+  engine.verifyProof("land", proof);
+  return basis.headSha;
+}
+```
+
+`TransitionProof` carries
+`verifiedFactSet: { readonly [K in TRequired]: true }`, so entailment is checked
+structurally: a proof minted for `"checks" | "review"` satisfies a sink
+demanding `"checks"`, while a transition that required only `"checks"` fails to
+compile if passed to `mergeIntoTarget`. Transitions can also demand an endpoint
+capability via `capability: t.cap<ProjectOwner>()`, making
+`engine.execute(step, key, input, capability)` require it at compile time.
+
 ### References
 
 - [Container Morphisms for Composable Interactive Systems](https://arxiv.org/abs/2407.16713) -
@@ -3618,9 +3904,10 @@ const taskProtocol = protocol({
 });
 
 // Proposed: the generated client gets a typed state machine, and invalid
-// transitions are compile errors. Today a protocol session has the steps
-// (`session.execute("start", …)`) and the client has the routes; neither has
-// the other.
+// transitions are compile errors. Server-side resource state machines exist
+// today via `serverProtocol()` (`@dgellow/typed-endpoints/protocol/server`),
+// and client sessions check step order via `session.execute("start", …)`,
+// while the generated HTTP client still exposes stateless per-route methods:
 const task = await client.tasks.create({ name: "build" }); // state: "created"
 await task.start();    // valid: created -> running
 await task.complete(); // valid: running -> completed
@@ -3655,6 +3942,10 @@ see a plain string.
 Track side effects in endpoint types, inspired by
 [Algebraic Effects and Dependent Types](https://dl.acm.org/doi/10.1145/2544174.2500581)
 (Brady) and the [Effect](https://effect.website/) TypeScript library.
+Authentication and authorization capabilities are handled today by
+`EndpointPolicy` and `Capability<TTag, TValue>` (see "Endpoint Policies and
+Capabilities"); general effect rows for storage, caching or external I/O remain
+a proposal:
 
 ```typescript ignore
 const secured = endpoint({
