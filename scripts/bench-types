@@ -2,7 +2,7 @@
 #
 # Measure what the protocol types cost the type checker: protocols of 10,
 # 50 and 200 steps in several shapes, each run through a session or a
-# plan, checked by TypeScript 6.0.3 (the version Deno 2.9.6 bundles) and
+# plan, checked by TypeScript 6.0.3 (the version Deno 2.9.8 bundles) and
 # TypeScript 7.0.2. Prints instantiations and check time per file; asserts
 # nothing. See scripts/bench_types.ts for the shapes.
 #
