@@ -33,6 +33,13 @@ import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import { validateRequest, type ValidationError } from "./validation.ts";
 import { isJsonMediaType } from "./media_type.ts";
 import {
+  type EndpointPolicy,
+  isPolicyRefusal,
+  POLICY_AUTHORIZE,
+  policyRefusalResponse,
+  type ResolvedCapability,
+} from "./policy.ts";
+import {
   isOptionalField,
   objectFields,
   objectKeys,
@@ -81,6 +88,12 @@ export interface HandlerMethodDef<
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<TContext, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<TContext, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > extends
   ApiMethodDef<
     TBodySchema,
@@ -92,8 +105,30 @@ export interface HandlerMethodDef<
     THeadersSchema
   > {
   /**
-   * Handles the request. Receives the framework's context and the
-   * validated body, query, path parameters and headers.
+   * Optional pre-body authentication and post-Zod capability policy.
+   */
+  readonly policy?: TPolicy | undefined;
+  /**
+   * Optional endpoint-local post-Zod authorization step receiving the base
+   * capability from `policy` and the validated `{ body, query, params, headers }`.
+   * May narrow/mint a capability witness or return `refusePolicy(...)`.
+   */
+  readonly authorize?:
+    | ((
+      capability: ResolvedCapability<TPolicy, undefined>,
+      validated: ValidatedRequest<
+        TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
+        TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
+        TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+        THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
+      >,
+      context: TContext,
+    ) => TAuthorized)
+    | undefined;
+  /**
+   * Handles the request. Receives the framework's context, the validated
+   * body, query, path parameters and headers, and any capability witness
+   * established by `policy` / `authorize`.
    *
    * Returns either:
    *
@@ -126,6 +161,7 @@ export interface HandlerMethodDef<
         THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
       >
       & DeclaredAnswers<TResponses>,
+    capability: ResolvedCapability<TPolicy, TAuthorized>,
   ) =>
     | HandlerResult<TResponseSchema, TResponses, TResponseHeaders>
     | Promise<HandlerResult<TResponseSchema, TResponses, TResponseHeaders>>;
@@ -521,12 +557,34 @@ export interface HandlerSseMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<TContext, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<TContext, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > extends SseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema> {
+  /** Optional pre-stream authentication and post-Zod capability policy. */
+  readonly policy?: TPolicy | undefined;
+  /** Optional post-Zod scope authorization for SSE connections. */
+  readonly authorize?:
+    | ((
+      capability: ResolvedCapability<TPolicy, undefined>,
+      validated: {
+        query: TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown;
+        params: TParamsSchema extends z.ZodType ? z.infer<TParamsSchema>
+          : unknown;
+        headers: THeadersSchema extends z.ZodType ? z.infer<THeadersSchema>
+          : unknown;
+      },
+      context: TContext,
+    ) => TAuthorized)
+    | undefined;
   /**
    * Produces the events. Receives the framework's context, the validated
    * query and path parameters with the id of the last event the client
-   * saw, and a signal that aborts when the client disconnects or the
-   * response body is cancelled.
+   * saw, a signal that aborts when the client disconnects or the response
+   * body is cancelled, and any capability established by `policy`/`authorize`.
    *
    * Each yielded event is parsed with the schema of its name before it is
    * sent. An event the schema rejects, an event the endpoint does not
@@ -550,6 +608,7 @@ export interface HandlerSseMethodDef<
       lastEventId: string | undefined;
     },
     signal: AbortSignal,
+    capability: ResolvedCapability<TPolicy, TAuthorized>,
   ) => AsyncGenerator<SseEvent<TEvents>, void, unknown>;
 }
 
@@ -559,7 +618,7 @@ export interface HandlerSseMethodDef<
  * composition (`fromEndpoint()`) reads their types.
  */
 export type ApiDefOf<TDef> = {
-  readonly [M in keyof TDef]: Omit<TDef[M], "handler">;
+  readonly [M in keyof TDef]: Omit<TDef[M], "handler" | "authorize">;
 };
 
 /** A handler in a framework's signature, carrying its method definition. */
@@ -569,7 +628,7 @@ export type RouteHandler<
   TMethodDef,
 > =
   & ((context: TContext, ...rest: TRest) => Promise<Response>)
-  & { readonly __methodDef: Omit<TMethodDef, "handler"> };
+  & { readonly __methodDef: Omit<TMethodDef, "handler" | "authorize"> };
 
 /** What `buildHandlers()` returns: one handler per defined method. */
 export type Handlers<TContext, TDef, TRest extends unknown[] = []> =
@@ -1161,6 +1220,13 @@ export function buildHandlers<
       const sseDef = def as SseDef;
       checkRequestHeaders(method, sseDef.headers);
       handlers[method] = async (context: TContext, ...rest: TRest) => {
+        let capability: unknown = undefined;
+        if (sseDef.policy) {
+          const authed = await sseDef.policy.authenticate(context);
+          if (isPolicyRefusal(authed)) return policyRefusalResponse(authed);
+          capability = authed;
+        }
+
         const request = access.request(context, ...rest);
         // Validate query, params and headers (SSE has no body)
         const result = await validateRequest(
@@ -1180,6 +1246,26 @@ export function buildHandlers<
 
         if (!result.success) return invalidRequest(result);
 
+        const sseValidated = {
+          query: result.data.query,
+          params: result.data.params,
+          headers: result.data.headers,
+        };
+        for (const step of sseDef.policy?.[POLICY_AUTHORIZE] ?? []) {
+          const scoped = await step(capability, sseValidated, context);
+          if (isPolicyRefusal(scoped)) return policyRefusalResponse(scoped);
+          capability = scoped;
+        }
+        if (sseDef.authorize) {
+          const narrowed = await sseDef.authorize(
+            capability as never,
+            sseValidated as never,
+            context,
+          );
+          if (isPolicyRefusal(narrowed)) return policyRefusalResponse(narrowed);
+          capability = narrowed;
+        }
+
         const abortController = new AbortController();
 
         // Clean up on client disconnect
@@ -1190,12 +1276,11 @@ export function buildHandlers<
         const generator = sseDef.handler(
           context,
           {
-            query: result.data.query,
-            params: result.data.params,
-            headers: result.data.headers,
+            ...sseValidated,
             lastEventId: request.headers.get("Last-Event-ID") ?? undefined,
           },
           abortController.signal,
+          capability as never,
         );
 
         return createSseResponse(generator, abortController, {
@@ -1209,6 +1294,13 @@ export function buildHandlers<
       const methodDef = def as MethodDef;
       checkStatus(method, methodDef);
       handlers[method] = async (context: TContext, ...rest: TRest) => {
+        let capability: unknown = undefined;
+        if (methodDef.policy) {
+          const authed = await methodDef.policy.authenticate(context);
+          if (isPolicyRefusal(authed)) return policyRefusalResponse(authed);
+          capability = authed;
+        }
+
         const request = access.request(context, ...rest);
         const result = await validateRequest(
           {
@@ -1225,6 +1317,21 @@ export function buildHandlers<
 
         if (!result.success) return invalidRequest(result);
 
+        for (const step of methodDef.policy?.[POLICY_AUTHORIZE] ?? []) {
+          const scoped = await step(capability, result.data, context);
+          if (isPolicyRefusal(scoped)) return policyRefusalResponse(scoped);
+          capability = scoped;
+        }
+        if (methodDef.authorize) {
+          const narrowed = await methodDef.authorize(
+            capability as never,
+            result.data as never,
+            context,
+          );
+          if (isPolicyRefusal(narrowed)) return policyRefusalResponse(narrowed);
+          capability = narrowed;
+        }
+
         const returned = await methodDef.handler(
           context,
           {
@@ -1232,6 +1339,7 @@ export function buildHandlers<
             fail,
             ok,
           } as Parameters<MethodDef["handler"]>[1],
+          capability as never,
         );
         if (returned instanceof Response) return returned;
         if (isFailure(returned) || isSuccess(returned)) {
@@ -1248,7 +1356,7 @@ export function buildHandlers<
   for (const [method, def] of Object.entries(apiDef)) {
     if (!def) continue;
     // deno-lint-ignore no-explicit-any
-    const { handler: _, ...rest } = def as Record<string, any>;
+    const { handler: _, authorize: __, ...rest } = def as Record<string, any>;
     apiDefWithoutHandlers[method as HttpMethod] = rest;
     // Each function carries its own definition as well: frameworks that
     // take one export per method have no handler object to read it from.
@@ -1287,6 +1395,9 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     const TResponses extends ResponsesDef | undefined = undefined,
     TResponseHeaders extends z.ZodType | undefined = undefined,
     THeadersSchema extends z.ZodType | undefined = undefined,
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any> | undefined = undefined,
+    TAuthorized = undefined,
     THandler = unknown,
   >(
     def:
@@ -1298,7 +1409,9 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
         TResponseSchema,
         TResponses,
         TResponseHeaders,
-        THeadersSchema
+        THeadersSchema,
+        TPolicy,
+        TAuthorized
       >
       & { readonly handler: THandler },
     ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -1314,7 +1427,9 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TResponseSchema,
     TResponses,
     TResponseHeaders,
-    THeadersSchema
+    THeadersSchema,
+    TPolicy,
+    TAuthorized
   >;
 
   /**
@@ -1327,20 +1442,27 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
     TParamsSchema extends z.ZodType | undefined = undefined,
     TEvents extends SseEventDef = SseEventDef,
     THeadersSchema extends z.ZodType | undefined = undefined,
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any> | undefined = undefined,
+    TAuthorized = undefined,
   >(
     def: HandlerSseMethodDef<
       TContext,
       TQuerySchema,
       TParamsSchema,
       TEvents,
-      THeadersSchema
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
     >,
   ): HandlerSseMethodDef<
     TContext,
     TQuerySchema,
     TParamsSchema,
     TEvents,
-    THeadersSchema
+    THeadersSchema,
+    TPolicy,
+    TAuthorized
   >;
 
   /**
@@ -1348,6 +1470,113 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
    * function per method, each in the framework's handler signature.
    */
   createApiHandlers<TDef extends Record<string, unknown>>(
+    apiDef: TDef,
+  ): Handlers<TContext, TDef, TRest>;
+
+  /**
+   * The same helpers, where every `endpoint()`, `sseEndpoint()`, and
+   * `createApiHandlers()` entry is required to declare a `policy` at compile
+   * time and when handlers are created.
+   */
+  withPolicy(): ProtectedIntegration<TContext, TRest>;
+}
+
+/**
+ * Like `Integration`, except every `endpoint()` and `sseEndpoint()` must
+ * declare a `policy` at compile time and when handlers are created.
+ */
+export interface ProtectedIntegration<TContext, TRest extends unknown[] = []> {
+  endpoint<
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any>,
+    TBodySchema extends z.ZodType | undefined = undefined,
+    TQuerySchema extends z.ZodType | undefined = undefined,
+    TParamsSchema extends z.ZodType | undefined = undefined,
+    TResponseSchema extends z.ZodType | undefined = undefined,
+    const TResponses extends ResponsesDef | undefined = undefined,
+    TResponseHeaders extends z.ZodType | undefined = undefined,
+    THeadersSchema extends z.ZodType | undefined = undefined,
+    TAuthorized = undefined,
+    THandler = unknown,
+  >(
+    def:
+      & HandlerMethodDef<
+        TContext,
+        TBodySchema,
+        TQuerySchema,
+        TParamsSchema,
+        TResponseSchema,
+        TResponses,
+        TResponseHeaders,
+        THeadersSchema,
+        TPolicy,
+        TAuthorized
+      >
+      & {
+        readonly policy: TPolicy;
+        readonly handler: THandler;
+      },
+    ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+      THandler,
+      TResponseSchema,
+      TResponses
+    >
+  ):
+    & HandlerMethodDef<
+      TContext,
+      TBodySchema,
+      TQuerySchema,
+      TParamsSchema,
+      TResponseSchema,
+      TResponses,
+      TResponseHeaders,
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
+    >
+    & { readonly policy: TPolicy };
+
+  sseEndpoint<
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any>,
+    TQuerySchema extends z.ZodType | undefined = undefined,
+    TParamsSchema extends z.ZodType | undefined = undefined,
+    TEvents extends SseEventDef = SseEventDef,
+    THeadersSchema extends z.ZodType | undefined = undefined,
+    TAuthorized = undefined,
+  >(
+    def:
+      & HandlerSseMethodDef<
+        TContext,
+        TQuerySchema,
+        TParamsSchema,
+        TEvents,
+        THeadersSchema,
+        TPolicy,
+        TAuthorized
+      >
+      & { readonly policy: TPolicy },
+  ):
+    & HandlerSseMethodDef<
+      TContext,
+      TQuerySchema,
+      TParamsSchema,
+      TEvents,
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
+    >
+    & { readonly policy: TPolicy };
+
+  createApiHandlers<
+    TDef extends Readonly<
+      Record<
+        string,
+        // deno-lint-ignore no-explicit-any
+        { readonly policy: EndpointPolicy<TContext, any, any> } | undefined
+      >
+    >,
+  >(
     apiDef: TDef,
   ): Handlers<TContext, TDef, TRest>;
 }
@@ -1376,5 +1605,35 @@ export function defineIntegration<TContext, TRest extends unknown[] = []>(
     endpoint: (def, ..._answer) => def,
     sseEndpoint: (def) => def,
     createApiHandlers: (apiDef) => buildHandlers(apiDef, access, options),
+    withPolicy: () => defineProtectedIntegration(access, options),
+  };
+}
+
+/**
+ * Create a policy-enforcing integration where every `endpoint()`,
+ * `sseEndpoint()`, and `createApiHandlers()` entry must declare a `policy` at
+ * compile time and when handlers are created.
+ */
+export function defineProtectedIntegration<
+  TContext,
+  TRest extends unknown[] = [],
+>(
+  access: RequestAccess<TContext, TRest>,
+  options: BuildHandlersOptions = {},
+): ProtectedIntegration<TContext, TRest> {
+  return {
+    endpoint: (def, ..._answer) => def,
+    sseEndpoint: (def) => def,
+    createApiHandlers: (apiDef) => {
+      for (const [method, def] of Object.entries(apiDef)) {
+        if (!def) continue;
+        if (!("policy" in def) || !def.policy) {
+          throw new Error(
+            `${method}: protected integration requires a \`policy\` on every endpoint`,
+          );
+        }
+      }
+      return buildHandlers(apiDef, access, options);
+    },
   };
 }

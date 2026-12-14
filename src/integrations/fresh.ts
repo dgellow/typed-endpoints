@@ -22,12 +22,15 @@ import {
   buildHandlers,
   type CheckAnswers,
   defineIntegration,
+  defineProtectedIntegration,
   type HandlerMethodDef,
   type Handlers,
   type HandlerSseMethodDef,
   type Integration,
+  type ProtectedIntegration,
   type RequestAccess,
 } from "../core/handlers.ts";
+import type { EndpointPolicy } from "../core/policy.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
 export type {
@@ -37,7 +40,24 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -59,6 +79,12 @@ export type FreshApiMethodDef<
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<Context<TState>, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > = HandlerMethodDef<
   Context<TState>,
   TBodySchema,
@@ -67,7 +93,9 @@ export type FreshApiMethodDef<
   TResponseSchema,
   TResponses,
   TResponseHeaders,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 >;
 
 /**
@@ -89,6 +117,10 @@ export function endpoint<
   const TResponses extends ResponsesDef | undefined = undefined,
   TResponseHeaders extends z.ZodType | undefined = undefined,
   THeadersSchema extends z.ZodType | undefined = undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    undefined,
+  TAuthorized = undefined,
   THandler = unknown,
 >(
   def:
@@ -100,7 +132,9 @@ export function endpoint<
       TResponseSchema,
       TResponses,
       TResponseHeaders,
-      THeadersSchema
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
     >
     & { readonly handler: THandler },
   ...answerTheEndpointDoesNotDeclare: CheckAnswers<
@@ -116,7 +150,9 @@ export function endpoint<
   TResponseSchema,
   TResponses,
   TResponseHeaders,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 >;
 export function endpoint(def: unknown): unknown {
   return def;
@@ -133,12 +169,20 @@ export type FreshSseMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<Context<TState>, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > = HandlerSseMethodDef<
   Context<TState>,
   TQuerySchema,
   TParamsSchema,
   TEvents,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 >;
 
 /**
@@ -169,20 +213,28 @@ export function sseEndpoint<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
   THeadersSchema extends z.ZodType | undefined = undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    undefined,
+  TAuthorized = undefined,
 >(
   def: FreshSseMethodDef<
     TState,
     TQuerySchema,
     TParamsSchema,
     TEvents,
-    THeadersSchema
+    THeadersSchema,
+    TPolicy,
+    TAuthorized
   >,
 ): FreshSseMethodDef<
   TState,
   TQuerySchema,
   TParamsSchema,
   TEvents,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 > {
   return def;
 }
@@ -239,6 +291,16 @@ function access<TState>(): RequestAccess<Context<TState>> {
  * `endpoint<State>()` cannot do this: given one type argument, TypeScript
  * infers none of the others, and the schema types are lost.
  */
-export function withState<TState>(): Integration<Context<TState>> {
+export function withState<TState = unknown>(): Integration<Context<TState>> {
   return defineIntegration(access<TState>());
+}
+
+/**
+ * Like `withState<TState>()`, except every endpoint is required at compile
+ * time (and verified when handlers are created) to declare a `policy`.
+ */
+export function withPolicy<TState = unknown>(): ProtectedIntegration<
+  Context<TState>
+> {
+  return defineProtectedIntegration(access<TState>());
 }

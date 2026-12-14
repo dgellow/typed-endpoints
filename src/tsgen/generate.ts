@@ -151,6 +151,8 @@ export interface EndpointType {
   readonly keepAlive?: number | undefined;
   /** The status of a success, when the endpoint sets one. */
   readonly status?: number | undefined;
+  /** Name of the `EndpointPolicy` declared on the endpoint, if any. */
+  readonly policy?: string | undefined;
 }
 
 function describe(endpoint: EndpointType): string {
@@ -236,6 +238,7 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         tags: def.tags,
         keepAlive: def.keepAlive,
         status: def.status,
+        policy: def.policy,
       });
     }
   }

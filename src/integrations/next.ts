@@ -38,6 +38,7 @@
 import {
   defineIntegration,
   type Integration,
+  type ProtectedIntegration,
   type RawParams,
 } from "../core/handlers.ts";
 
@@ -49,8 +50,25 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
   RawParams,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -103,3 +121,13 @@ export const sseEndpoint: NextIntegration["sseEndpoint"] =
  */
 export const createApiHandlers: NextIntegration["createApiHandlers"] =
   integration.createApiHandlers;
+
+/**
+ * Like `withRequest<TRequest>()`, except every endpoint must declare a
+ * `policy`.
+ */
+export function withPolicy<
+  TRequest extends Request = Request,
+>(): ProtectedIntegration<TRequest, [context?: NextRouteContext]> {
+  return withRequest<TRequest>().withPolicy();
+}
