@@ -127,7 +127,90 @@ export type FuzzFinding =
     readonly issue: string;
     /** The accepted calls before it, in order. */
     readonly history: readonly FuzzCall[];
+  }
+  | {
+    /** A global post-step or post-fault invariant threw an error. */
+    readonly kind: "invariant-violated";
+    /** Index of the walk. */
+    readonly run: number;
+    /** Name of the step or fault after which the invariant failed. */
+    readonly step: string;
+    /** The request that was sent. */
+    readonly request: unknown;
+    /** Error message raised by `invariant`. */
+    readonly issue: string;
+    /** The accepted calls and faults up to the failure, in order. */
+    readonly history: readonly FuzzCall[];
   };
+
+/**
+ * Deterministic single-shot suspension controller for discovering mid-`await`
+ * TOCTOU races during `fuzzProtocol()`.
+ *
+ * When unarmed (normal production or non-interleaved runs), `pause()` is a
+ * zero-cost no-op. When armed by `fuzzProtocol()`, the first `pause()` call
+ * parks the in-flight async step, lets the fuzzer fire a concurrent step,
+ * forbidden probe, or fault while the step is suspended, and then resumes it.
+ */
+export class YieldController {
+  private armed = false;
+  private notifyParked: ((point: string) => void) | null = null;
+  private parkedWaiters: Array<() => void> = [];
+
+  /** Yield point placed at an async I/O boundary inside an executor/service. */
+  pause(point = "default"): Promise<void> {
+    if (!this.armed) return Promise.resolve();
+    this.armed = false;
+    const notify = this.notifyParked;
+    this.notifyParked = null;
+    return new Promise<void>((resume) => {
+      this.parkedWaiters.push(resume);
+      notify?.(point);
+    });
+  }
+
+  /** Arm a single pause trap; returns a promise resolving when a step parks. */
+  armOnce(): Promise<string> {
+    this.releaseAll();
+    this.armed = true;
+    return new Promise<string>((resolve) => {
+      this.notifyParked = resolve;
+    });
+  }
+
+  /** Disarm and release any currently parked continuations. */
+  releaseAll(): void {
+    this.armed = false;
+    this.notifyParked = null;
+    const waiters = this.parkedWaiters.splice(0, this.parkedWaiters.length);
+    for (const resume of waiters) resume();
+  }
+}
+
+/**
+ * An environment or out-of-band fault transition (for example a server reboot,
+ * an external disk/git edit, or a network disconnect) that `fuzzProtocol()`
+ * may interleave between or *during* protocol steps.
+ */
+export interface FuzzFault<TInput = unknown> {
+  /** Schema used by `arbitrary()` to generate the fault's parameters. */
+  readonly schema: z.ZodType<TInput>;
+  /** Execute the fault against the target system. */
+  readonly execute: (
+    input: TInput,
+    context: ExecutionContext,
+  ) => unknown | Promise<unknown>;
+  /**
+   * Protocol step names whose previously established responses are invalidated
+   * when this fault occurs (for example, an external commit revoking earlier
+   * verification steps so `fuzzProtocol` subsequently probes dependent steps
+   * as `revoked`).
+   */
+  readonly revokes?:
+    | readonly string[]
+    | ((input: TInput, result: unknown) => readonly string[])
+    | undefined;
+}
 
 /** Counts of the forbidden calls of one reason. */
 export interface ProbeCount {
@@ -214,6 +297,34 @@ export interface FuzzOptions<TSteps> {
       readonly [K in keyof TSteps]?: (context: RequestContext) => unknown;
     }
     | undefined;
+  /**
+   * Global domain invariant asserted after every allowed call, forbidden
+   * probe, concurrent interleave, and fault. Throwing any error records an
+   * `invariant-violated` finding with the walk's full history.
+   */
+  readonly invariant?:
+    | ((context: ExecutionContext) => void | Promise<void>)
+    | undefined;
+  /**
+   * Out-of-band fault transitions (`reboot`, `externalCommit`, `runnerOffline`,
+   * ...) randomly interleaved by the seeded generator.
+   */
+  // deno-lint-ignore no-explicit-any
+  readonly faults?: Readonly<Record<string, FuzzFault<any>>> | undefined;
+  /** Probability `[0, 1]` of firing a fault before a step (default `0.25` when `faults` is non-empty). */
+  readonly faultProbability?: number | undefined;
+  /**
+   * Optional async yield-point interleaver for discovering mid-`await` TOCTOU
+   * races: pauses an in-flight step at `controller.pause()` and executes a
+   * concurrent protocol call, probe, or fault before resuming it.
+   */
+  readonly interleave?:
+    | {
+      readonly controller: YieldController;
+      /** Probability `[0, 1]` of arming a yield trap on an allowed step (default `0.4`). */
+      readonly probability?: number | undefined;
+    }
+    | undefined;
 }
 
 // =============================================================================
@@ -238,6 +349,13 @@ interface Walk {
   readonly renewedFrom: Map<unknown, unknown>;
   /** How often each probe was sent in this walk. */
   readonly probed: Map<string, number>;
+  /**
+   * Responses produced by a step whose dependency basis was concurrently
+   * renewed or revoked while the step was suspended at an interleave yield.
+   * Subsequent refusals of steps built on a tainted response are legitimate
+   * server TOCTOU rejections (`declined`) rather than `allowed-refused`.
+   */
+  readonly taintedByInterleave: Set<unknown>;
 }
 
 /** Each probe is sent at most this often per walk. */
@@ -272,6 +390,11 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
   const terminal = new Set((protocol.terminal ?? []) as string[]);
   const random = seededRandom(seed);
   const everAccepted = new Set<string>();
+  const faultEntries = Object.entries(options.faults ?? {});
+  const faultProb = options.faultProbability ??
+    (faultEntries.length > 0 ? 0.25 : 0);
+  const interleave = options.interleave;
+  const interleaveProb = interleave?.probability ?? 0.4;
 
   const allowed = { sent: 0, accepted: 0 };
   const forbidden = Object.fromEntries(
@@ -365,12 +488,109 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
       revoked: new Set(),
       renewedFrom: new Map(),
       probed: new Map(),
+      taintedByInterleave: new Set(),
+    };
+    const recordResponseTransition = (
+      stepName: string,
+      before: Record<string, unknown>,
+      after: Record<string, unknown>,
+    ): void => {
+      for (const [other, earlier] of Object.entries(before)) {
+        const now = after[other];
+        if (other === stepName || now === earlier) continue;
+        if (other in after) {
+          walk.renewedFrom.set(now, earlier);
+        } else {
+          let gone: unknown = earlier;
+          while (gone !== undefined && !walk.revoked.has(gone)) {
+            walk.revoked.add(gone);
+            gone = walk.renewedFrom.get(gone);
+          }
+        }
+      }
+    };
+    const dependencyStepsOf = (step: AnyStep): readonly string[] => {
+      if (step.__kind === "step") return [];
+      if (step.__kind === "dependent_step") return [step.dependsOn];
+      return Array.from(
+        new Set(
+          Object.values(step.requestMapping as Record<string, FieldMapping>)
+            .map((m) => m.step),
+        ),
+      );
     };
     const context = (): ExecutionContext => ({
       protocol: protocol.name,
       history: walk.calls.map((call) => call.step),
       responses: { ...walk.responses },
     });
+
+    const checkInvariant = async (
+      afterStep: string,
+      lastRequest: unknown,
+    ): Promise<boolean> => {
+      if (!options.invariant) return true;
+      try {
+        await options.invariant(context());
+        return true;
+      } catch (err) {
+        findings.push({
+          kind: "invariant-violated",
+          run,
+          step: afterStep,
+          request: lastRequest,
+          issue: err instanceof Error ? err.message : String(err),
+          history: [...walk.calls],
+        });
+        return false;
+      }
+    };
+
+    const revokeStepsInWalk = (names: readonly string[]): void => {
+      if (names.length === 0) return;
+      const next = { ...walk.responses };
+      for (const revokedName of names) {
+        const earlier = next[revokedName];
+        if (earlier !== undefined) {
+          delete next[revokedName];
+          let gone: unknown = earlier;
+          while (gone !== undefined && !walk.revoked.has(gone)) {
+            walk.revoked.add(gone);
+            gone = walk.renewedFrom.get(gone);
+          }
+        }
+      }
+      walk.responses = next;
+    };
+
+    const runRandomFault = async (): Promise<readonly string[]> => {
+      if (faultEntries.length === 0) return [];
+      const pickedFault = faultEntries[
+        Math.floor(random() * faultEntries.length)
+      ];
+      if (!pickedFault) return [];
+      const [faultName, fault] = pickedFault;
+      let faultInput: unknown;
+      try {
+        faultInput = arbitrary(fault.schema, { random });
+      } catch (error) {
+        if (!(error instanceof ArbitraryError)) throw error;
+        skip(`fault:${faultName}`);
+        return [];
+      }
+      const faultRes = await fault.execute(faultInput, context());
+      const revokedNames = typeof fault.revokes === "function"
+        ? fault.revokes(faultInput, faultRes)
+        : (fault.revokes ?? []);
+      revokeStepsInWalk(revokedNames);
+      walk.calls.push({
+        step: `fault:${faultName}`,
+        request: faultInput,
+        response: faultRes,
+      });
+      await checkInvariant(`fault:${faultName}`, faultInput);
+      return revokedNames;
+    };
 
     /** Send a call the protocol forbids; record it if it is accepted. */
     const probe = async (
@@ -414,10 +634,12 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
         response = await target.execute(name, request, context());
       } catch {
         forbidden[reason].refused++;
+        await checkInvariant(`probe:${name}:${reason}`, request);
         return;
       }
       if (options.isRefusal?.(name, response)) {
         forbidden[reason].refused++;
+        await checkInvariant(`probe:${name}:${reason}`, request);
         return;
       }
       findings.push({
@@ -430,9 +652,16 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
         response,
         history: [...walk.calls],
       });
+      await checkInvariant(`probe:${name}:${reason}`, request);
     };
 
     for (let i = 0; i < maxSteps; i++) {
+      if (
+        walk.calls.length > 0 && faultEntries.length > 0 && random() < faultProb
+      ) {
+        await runRandomFault();
+      }
+
       const available: [string, AnyStep, z.ZodType][] = [];
       for (const [name, step] of steps) {
         const state = classify(name, step, walk);
@@ -452,7 +681,9 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
         !walk.calls.some((call) => call.step === name)
       );
       const pool = fresh.length > 0 && random() < 0.7 ? fresh : available;
-      const [name, step, schema] = pool[Math.floor(random() * pool.length)];
+      const pickedStep = pool[Math.floor(random() * pool.length)];
+      if (!pickedStep) break;
+      const [name, step, schema] = pickedStep;
 
       let request: unknown;
       try {
@@ -466,14 +697,163 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
         continue;
       }
 
+      const depStepNames = dependencyStepsOf(step);
+      const depSnapshot = depStepNames.map((d) =>
+        [d, walk.responses[d]] as const
+      );
+      const taintedDeps = depSnapshot
+        .filter(([, val]) => walk.taintedByInterleave.has(val))
+        .map(([d]) => d);
       const basis = step.__kind === "step"
         ? undefined
         : walk.responses[step.dependsOn];
       allowed.sent++;
       let response: unknown;
+      let disruptedWhileInFlight = false;
+
       try {
-        response = await target.execute(name, request, context());
+        if (interleave && random() < interleaveProb) {
+          const parkedPromise = interleave.controller.armOnce();
+          const execContext = context();
+          const inFlight = Promise.resolve().then(() =>
+            target.execute(name, request, execContext)
+          );
+          // Prevent unhandled-rejection noise if `inFlight` rejects before `await inFlight`.
+          inFlight.catch(() => {});
+
+          try {
+            const raceWinner = await Promise.race([
+              inFlight.then(() => "settled" as const, () => "settled" as const),
+              parkedPromise.then(() => "parked" as const),
+            ]);
+
+            if (raceWinner === "parked") {
+              // Step `name` is suspended mid-`await`! Fire a concurrent fault,
+              // probe, or sibling step before unparking it.
+              if (faultEntries.length > 0 && random() < 0.5) {
+                disruptedWhileInFlight = true;
+                await runRandomFault();
+              } else {
+                const otherSteps = steps.filter(([otherName]) =>
+                  otherName !== name
+                );
+                if (otherSteps.length > 0) {
+                  const pickedConcurrent = otherSteps[
+                    Math.floor(random() * otherSteps.length)
+                  ];
+                  if (!pickedConcurrent) continue;
+                  const [cName, cStep] = pickedConcurrent;
+                  const cState = classify(cName, cStep, walk);
+                  if (!cState.allowed) {
+                    await probe(cName, cStep, cState.reason);
+                  } else {
+                    let cReq: unknown;
+                    let cGenerated = false;
+                    try {
+                      const cCustom = options.requests?.[cName as keyof TSteps];
+                      cReq = cCustom
+                        ? cCustom({
+                          schema: cState.schema,
+                          random,
+                          responses: { ...walk.responses },
+                        })
+                        : generate(cStep, cState.schema, walk);
+                      cGenerated = true;
+                    } catch (err) {
+                      if (!(err instanceof ArbitraryError)) throw err;
+                      skip(cName);
+                    }
+                    if (cGenerated) {
+                      disruptedWhileInFlight = true;
+                      try {
+                        const cBasis = cStep.__kind === "step"
+                          ? undefined
+                          : walk.responses[cStep.dependsOn];
+                        const cRes = await target.execute(
+                          cName,
+                          cReq,
+                          context(),
+                        );
+                        const cParsed = cStep.response.safeParse(cRes);
+                        if (cParsed.success) {
+                          allowed.sent++;
+                          allowed.accepted++;
+                          everAccepted.add(cName);
+                          const cWasRefused = Boolean(
+                            options.isRefusal?.(cName, cParsed.data),
+                          );
+                          if (cWasRefused) {
+                            declined[cName] = (declined[cName] ?? 0) + 1;
+                            if (!(cName in walk.responses)) {
+                              const cBefore = walk.responses;
+                              walk.responses = responsesAfter(
+                                protocol.name,
+                                cName,
+                                cStep,
+                                cBefore,
+                                cParsed.data,
+                              );
+                              recordResponseTransition(
+                                cName,
+                                cBefore,
+                                walk.responses,
+                              );
+                            }
+                          } else {
+                            walk.accepted.set(cName, {
+                              request: cReq,
+                              basis: cBasis,
+                            });
+                            walk.calls.push({
+                              step: cName,
+                              request: cReq,
+                              response: cParsed.data,
+                            });
+                            const cBefore = walk.responses;
+                            walk.responses = responsesAfter(
+                              protocol.name,
+                              cName,
+                              cStep,
+                              cBefore,
+                              cParsed.data,
+                            );
+                            recordResponseTransition(
+                              cName,
+                              cBefore,
+                              walk.responses,
+                            );
+                          }
+                        }
+                      } catch {
+                        // A concurrent call refused because `name` holds an
+                        // in-flight lock (e.g. `landing` phase) is valid!
+                      }
+                      await checkInvariant(`concurrent:${cName}`, cReq);
+                    }
+                  }
+                }
+              }
+            }
+          } finally {
+            interleave.controller.releaseAll();
+          }
+
+          response = await inFlight;
+        } else {
+          response = await target.execute(name, request, context());
+        }
       } catch (error) {
+        if (disruptedWhileInFlight || taintedDeps.length > 0) {
+          // Either a concurrent mutation/fault disrupted `name` mid-flight, or
+          // `name` depended on a response that was tainted by an earlier
+          // interleaved basis change and the server rightly rejected it.
+          declined[name] = (declined[name] ?? 0) + 1;
+          if (taintedDeps.length > 0) {
+            revokeStepsInWalk(taintedDeps);
+          }
+          await checkInvariant(name, request);
+          continue;
+        }
         findings.push({
           kind: "allowed-refused",
           run,
@@ -482,6 +862,7 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
           error,
           history: [...walk.calls],
         });
+        await checkInvariant(name, request);
         continue;
       }
       const parsed = step.response.safeParse(response);
@@ -493,7 +874,9 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
           step: name,
           request,
           response,
-          issue: `${issue.path.join(".")}: ${issue.message}`,
+          issue: issue
+            ? `${issue.path.join(".")}: ${issue.message}`
+            : "invalid response",
           history: [...walk.calls],
         });
         continue;
@@ -501,35 +884,45 @@ export async function fuzzProtocol<TSteps extends Record<string, AnyStep>>(
 
       allowed.accepted++;
       everAccepted.add(name);
-      if (options.isRefusal?.(name, parsed.data)) {
+      const wasRefused = Boolean(options.isRefusal?.(name, parsed.data));
+      if (wasRefused) {
         declined[name] = (declined[name] ?? 0) + 1;
+        if (taintedDeps.length > 0) {
+          revokeStepsInWalk(taintedDeps);
+          await checkInvariant(name, request);
+          continue;
+        }
       }
       walk.accepted.set(name, { request, basis });
       walk.calls.push({ step: name, request, response: parsed.data });
       const before = walk.responses;
-      walk.responses = responsesAfter(
-        protocol.name,
-        name,
-        step,
-        before,
-        parsed.data,
-      );
-      for (const [other, earlier] of Object.entries(before)) {
-        const now = walk.responses[other];
-        if (other === name || now === earlier) continue;
-        if (other in walk.responses) {
-          // Renewed: the new response stands in for the earlier one.
-          walk.renewedFrom.set(now, earlier);
-        } else {
-          // Revoked, and with it every response it had renewed.
-          let gone: unknown = earlier;
-          while (gone !== undefined && !walk.revoked.has(gone)) {
-            walk.revoked.add(gone);
-            gone = walk.renewedFrom.get(gone);
-          }
-        }
+      const basisWasDisrupted = disruptedWhileInFlight &&
+        depSnapshot.some(([d, snap]) =>
+          snap !== undefined &&
+          (walk.revoked.has(snap) || walk.responses[d] !== snap)
+        );
+      if (basisWasDisrupted) {
+        // Keep concurrent renewals/revocations intact, expose `name`'s
+        // completion as tainted so downstream steps still test whether the
+        // server wrongly accepts stale-basis proofs.
+        walk.taintedByInterleave.add(parsed.data);
+        walk.responses = { ...before, [name]: parsed.data };
+      } else if (!wasRefused || !(name in before)) {
+        // Record a refusal in `walk.responses` when `name` has no prior active
+        // response (e.g. an initial `authorize` returning an error variant so
+        // `wrong-variant` probes fire), without clobbering an already-established
+        // valid step state on transient 409 domain refusals.
+        walk.responses = responsesAfter(
+          protocol.name,
+          name,
+          step,
+          before,
+          parsed.data,
+        );
+        recordResponseTransition(name, before, walk.responses);
       }
-      if (terminal.has(name)) break;
+      await checkInvariant(name, request);
+      if (terminal.has(name) && !wasRefused) break;
     }
 
     // What the walk leaves forbidden is probed once more: after a terminal
@@ -603,16 +996,20 @@ export function formatFuzzReport(report: FuzzReport): string {
       })`
       : finding.kind === "allowed-refused"
       ? `the server refused "${finding.step}", which the protocol allows`
+      : finding.kind === "invariant-violated"
+      ? `global invariant violated after "${finding.step}": ${finding.issue}`
       : `the response of "${finding.step}" does not fit its schema: ${finding.issue}`;
     lines.push("", `${what}, ${count} time${count === 1 ? "" : "s"}`);
     lines.push(`  walk ${finding.run}, after: ${
       finding.history.map((call) => call.step).join(" > ") || "nothing"
     }`);
     lines.push(`  request: ${JSON.stringify(finding.request)}`);
-    if (finding.kind !== "allowed-refused") {
-      lines.push(`  response: ${JSON.stringify(finding.response)}`);
-    } else {
+    if (finding.kind === "allowed-refused") {
       lines.push(`  error: ${String(finding.error)}`);
+    } else if (finding.kind === "invariant-violated") {
+      lines.push(`  violation: ${finding.issue}`);
+    } else {
+      lines.push(`  response: ${JSON.stringify(finding.response)}`);
     }
   }
   return lines.join("\n");
