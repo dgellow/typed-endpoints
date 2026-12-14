@@ -22,8 +22,8 @@
  * @module
  */
 
-import { stat } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { basename, dirname, resolve, sep } from "node:path";
 import { isDraftOf, writeGenerated } from "../core/generated_file.ts";
 import { generateOpenApiSpec, type GeneratorOptions } from "../core/openapi.ts";
 import { isDeno } from "../core/runtime.ts";
@@ -255,7 +255,15 @@ function generatingPlugin(generating: Generating): VitePlugin {
     async configureServer(server: ViteDevServerLike) {
       devConfig = generating.config ??
         (isDeno() ? await denoConfigIn(server.config.root) : undefined);
-      const watched = generating.watched.map((path) => resolve(path));
+      const realOutputPath = resolve(
+        await realpathOrResolved(dirname(outputPath)),
+        basename(outputPath),
+      );
+      const watched = [
+        ...new Set(
+          await Promise.all(generating.watched.map(realpathOrResolved)),
+        ),
+      ];
       server.watcher.add(watched);
       let running: Promise<void> | undefined;
       let again = false;
@@ -266,6 +274,8 @@ function generatingPlugin(generating: Generating): VitePlugin {
         }
         running = (async () => {
           do {
+            // Coalesce paired add/change filesystem events from a single save.
+            await new Promise((r) => setTimeout(r, 25));
             again = false;
             try {
               if (await write(devConfig)) {
@@ -286,7 +296,14 @@ function generatingPlugin(generating: Generating): VitePlugin {
       server.watcher.on("all", (_event, path) => {
         const changed = resolve(path);
         // Its own output is not a reason to write it again.
-        if (changed === outputPath || isDraftOf(changed, outputPath)) return;
+        if (
+          changed === outputPath ||
+          changed === realOutputPath ||
+          isDraftOf(changed, outputPath) ||
+          isDraftOf(changed, realOutputPath)
+        ) {
+          return;
+        }
         if (
           watched.some((dir) =>
             changed === dir || changed.startsWith(dir + sep)
@@ -297,6 +314,16 @@ function generatingPlugin(generating: Generating): VitePlugin {
       });
     },
   };
+}
+
+/** Canonical path when `path` exists on disk (avoiding duplicate symlink watch trees on macOS), else `resolve(path)`. */
+async function realpathOrResolved(path: string): Promise<string> {
+  const resolved = resolve(path);
+  try {
+    return await realpath(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
 /** The deno.json or deno.jsonc of a directory, if it has one. */
