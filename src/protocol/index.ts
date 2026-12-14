@@ -257,10 +257,16 @@ export type {
 } from "./plan.ts";
 
 // Fuzzing: the calls a protocol forbids, sent to a server
-export { FORBIDDEN_REASONS, formatFuzzReport, fuzzProtocol } from "./fuzz.ts";
+export {
+  FORBIDDEN_REASONS,
+  formatFuzzReport,
+  fuzzProtocol,
+  YieldController,
+} from "./fuzz.ts";
 export type {
   ForbiddenReason,
   FuzzCall,
+  FuzzFault,
   FuzzFinding,
   FuzzOptions,
   FuzzReport,
@@ -296,6 +302,37 @@ export {
   fromEndpointDependent,
   fromEndpointMapped,
 } from "./compose.ts";
+
+// Server-side concurrent, basis-fenced protocol engine
+export {
+  capabilityType,
+  createServerProtocolEngine,
+  defineFact,
+  ProtocolConflictError,
+  serverProtocol,
+} from "./server.ts";
+export type {
+  ActiveFactsView,
+  BoundTransitionBuilders,
+  CapabilityToken,
+  CapturedSnapshot,
+  CreateTransitionDef,
+  CreateTransitionInput,
+  FactSpec,
+  InferFacts,
+  ProtocolRecord,
+  ServerProtocolBuilder,
+  ServerProtocolConfigured,
+  ServerProtocolDef,
+  ServerProtocolEngine,
+  ServerProtocolStore,
+  StampedFact,
+  StepTransitionDef,
+  StepTransitionInput,
+  StoredFacts,
+  TransitionMutation,
+  TransitionProof,
+} from "./server.ts";
 
 // Composition types
 export type {

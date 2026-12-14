@@ -230,11 +230,40 @@ export {
   withState,
 } from "./integrations/fresh.ts";
 
-// Protocol type generation
+// Protocol type generation & server protocol engine
 export {
   generateProtocolTypes,
   generateProtocolTypesFromModule,
 } from "./protocol/typegen.ts";
+export {
+  capabilityType,
+  createServerProtocolEngine,
+  defineFact,
+  ProtocolConflictError,
+  serverProtocol,
+} from "./protocol/server.ts";
+export type {
+  ActiveFactsView,
+  BoundTransitionBuilders,
+  CapabilityToken,
+  CapturedSnapshot,
+  CreateTransitionDef,
+  CreateTransitionInput,
+  FactSpec,
+  InferFacts,
+  ProtocolRecord,
+  ServerProtocolBuilder,
+  ServerProtocolConfigured,
+  ServerProtocolDef,
+  ServerProtocolEngine,
+  ServerProtocolStore,
+  StampedFact,
+  StepTransitionDef,
+  StepTransitionInput,
+  StoredFacts,
+  TransitionMutation,
+  TransitionProof,
+} from "./protocol/server.ts";
 export type {
   AnyComposition,
   AnyStep,
