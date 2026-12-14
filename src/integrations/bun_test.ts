@@ -138,7 +138,7 @@ Deno.test("fileRoutes: one route per file that exports a handler", async () => {
     "/api/users/:id/posts",
     "/api/users/:id/posts/:postId",
   ]);
-  assertEquals(typeof routes["/api/jobs/:id"].GET, "function");
+  assertEquals(typeof routes["/api/jobs/:id"]?.GET, "function");
 });
 
 Deno.test("fileRoutes: a directory that does not exist is an error", async () => {

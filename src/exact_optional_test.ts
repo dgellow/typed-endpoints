@@ -41,17 +41,18 @@ export function optionalWithoutUndefined(text: string): string[] {
   const lines = text.split("\n");
   const start = /^\s*(?:readonly\s+)?(?:[\w$]+|"[^"]*"|\[[^\]]*\])\?:\s/;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!start.test(line) || / in /.test(line.split("?:")[0])) continue;
+    const line = lines[i]!;
+    if (!start.test(line) || / in /.test(line.split("?:")[0] ?? "")) continue;
     let declaration = "";
     let depth = 0;
     for (let j = i; j < lines.length; j++) {
-      declaration += " " + lines[j].trim();
-      for (const char of lines[j].replaceAll("=>", "")) {
+      const cur = lines[j]!;
+      declaration += " " + cur.trim();
+      for (const char of cur.replaceAll("=>", "")) {
         if ("([{<".includes(char)) depth++;
         else if (")]}>".includes(char)) depth--;
       }
-      if (depth <= 0 && /[;,)]\s*$/.test(lines[j])) break;
+      if (depth <= 0 && /[;,)]\s*$/.test(cur)) break;
     }
     if (!declaration.endsWith(";")) continue;
     const type = declaration.slice(declaration.indexOf("?:") + 2, -1).trim();
@@ -66,11 +67,12 @@ export function optionalWithoutUndefined(text: string): string[] {
 function isFunctionType(type: string): boolean {
   let depth = 0;
   for (let i = 0; i < type.length; i++) {
+    const ch = type[i]!;
     if (type.startsWith("=>", i)) {
       if (depth === 0) return true;
       i++;
-    } else if ("([{<".includes(type[i])) depth++;
-    else if (")]}>".includes(type[i])) depth--;
+    } else if ("([{<".includes(ch)) depth++;
+    else if (")]}>".includes(ch)) depth--;
   }
   return false;
 }

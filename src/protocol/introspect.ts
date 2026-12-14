@@ -39,6 +39,7 @@ export function lookupPath(
 
   const def = zodDef(current);
   const [head, ...rest] = path;
+  if (head === undefined) return "found";
 
   switch (def.type) {
     case "object": {
@@ -102,6 +103,7 @@ export function schemasAtPath(
 
   const def = zodDef(current);
   const [head, ...rest] = path;
+  if (head === undefined) return [current];
 
   switch (def.type) {
     case "object": {

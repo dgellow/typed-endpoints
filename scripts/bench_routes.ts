@@ -168,7 +168,7 @@ export async function writeBenchRoutes(
   const fieldNames = (n: number, salt: number): string[] => {
     const names = new Set<string>();
     while (names.size < n) {
-      names.add(FIELDS[(rnd(FIELDS.length) + salt) % FIELDS.length]);
+      names.add(FIELDS[(rnd(FIELDS.length) + salt) % FIELDS.length]!);
     }
     return [...names];
   };

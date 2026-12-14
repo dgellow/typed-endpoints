@@ -126,7 +126,8 @@ export function parseSearchParams(
   const result: Record<string, string | string[]> = {};
   for (const key of new Set(searchParams.keys())) {
     const values = searchParams.getAll(key);
-    result[key] = values.length === 1 ? values[0] : values;
+    const [only] = values;
+    result[key] = values.length === 1 && only !== undefined ? only : values;
   }
   return result;
 }

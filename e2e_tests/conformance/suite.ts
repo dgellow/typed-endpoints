@@ -979,9 +979,9 @@ export function conformance(
     const huge = await send("POST", "/api/edges", '{"huge": 1e300}');
     assertEquals(huge.status, 400);
     const [issue] = (await huge.json() as Invalid).issues;
-    assertEquals(issue.path, ["huge"]);
+    assertEquals(issue!.path, ["huge"]);
     assertEquals(
-      issue.message,
+      issue!.message,
       "Too big: expected number to be <=9007199254740991",
     );
 
@@ -1090,7 +1090,7 @@ export function conformance(
         ["%2BInfinity", "Infinity"],
         ["-Infinity", "-Infinity"],
         ["1e999", "Infinity"],
-      ]
+      ] as const
     ) {
       assertEquals(
         await limit(text),

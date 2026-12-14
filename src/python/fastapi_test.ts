@@ -21,9 +21,9 @@ import {
 import type { Contract, ContractOperation } from "../contract/index.ts";
 import { renderFastApi } from "./fastapi.ts";
 
-const [LIST] = PARTIAL_APIS.nothing_read.operations;
-const [SEARCH] = PARTIAL_APIS.query_only.operations;
-const [CREATE] = PARTIAL_APIS.body_only.operations;
+const LIST = PARTIAL_APIS.nothing_read.operations[0]!;
+const SEARCH = PARTIAL_APIS.query_only.operations[0]!;
+const CREATE = PARTIAL_APIS.body_only.operations[0]!;
 
 function contract(...operations: ContractOperation[]): Contract {
   return { version: 1, operations };

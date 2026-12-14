@@ -41,13 +41,13 @@ function render(...operations: ContractOperation[]): string[] {
 /** The lines from one that starts with `start` to the next closing brace at its indentation. */
 function block(lines: readonly string[], start: string): string[] {
   const from = lines.findIndex((line) => line.trimStart().startsWith(start));
-  const indent = lines[from]?.length - lines[from]?.trimStart().length;
+  const firstLine = from < 0 ? undefined : lines[from];
+  if (firstLine === undefined) return [];
+  const indent = firstLine.length - firstLine.trimStart().length;
   const to = lines.findIndex((line, i) =>
     i > from && line === `${" ".repeat(indent)}}`
   );
-  return from < 0
-    ? []
-    : lines.slice(from, to + 1).map((line) => line.slice(indent));
+  return lines.slice(from, to + 1).map((line) => line.slice(indent));
 }
 
 Deno.test("rust client: a method per operation; a path parameter is an argument", () => {

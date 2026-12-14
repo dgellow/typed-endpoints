@@ -31,8 +31,9 @@ Deno.test("published sources use the Deno API only in core/runtime.ts", async ()
     const uses = lines.filter((line) =>
       /\bDeno\./.test(line.replace(/\bDeno\.(args|exit)\b/g, ""))
     );
-    if (uses.length > 0) {
-      offenders.push(`${path.slice(SRC.length + 1)}: ${uses[0].trim()}`);
+    const firstUse = uses[0];
+    if (firstUse !== undefined) {
+      offenders.push(`${path.slice(SRC.length + 1)}: ${firstUse.trim()}`);
     }
   }
   assertEquals(offenders, []);

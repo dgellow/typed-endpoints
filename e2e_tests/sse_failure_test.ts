@@ -89,7 +89,7 @@ Deno.test("E2E SSE: a handler that throws is a failure for the client, which res
     assertEquals(seen, [0, 1, 2, 3]);
     assertEquals(connections, [undefined, "1"]);
     assertEquals(errors.length, 1);
-    assertEquals(errors[0][0], "GET /ticks: SSE stream error:");
+    assertEquals(errors[0]![0], "GET /ticks: SSE stream error:");
   } finally {
     await close();
   }

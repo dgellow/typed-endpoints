@@ -28,8 +28,9 @@ import {
 } from "../corpus/answers.ts";
 import { renderAxum } from "../../src/rust/index.ts";
 
-const [crate] = Deno.args;
-if (!crate) throw new Error("usage: corpus.ts <crate>");
+const [rawCrate] = Deno.args;
+if (!rawCrate) throw new Error("usage: corpus.ts <crate>");
+const crate: string = rawCrate;
 
 const RUST_TARGETS = ["axum", "rust-client"] as const;
 const exampleOf = (name: string, target: Target) =>

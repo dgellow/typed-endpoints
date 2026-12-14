@@ -246,7 +246,7 @@ export function routeOfFile(
       const bare = suffix ? rest.slice(0, suffix.index) : rest;
       return {
         apiPath: withoutIndex(bare),
-        ...(suffix && { method: suffix[1].toUpperCase() as HttpMethod }),
+        ...(suffix?.[1] && { method: suffix[1].toUpperCase() as HttpMethod }),
       };
     }
   }

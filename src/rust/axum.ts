@@ -876,11 +876,11 @@ function errorEnum(item: Rendered, graph: TypeGraph): string[] {
   const bodies = bare.map((error) =>
     graph.object(error.type)?.name ?? error.type
   );
-  const convertible = bare.filter((error, i) =>
-    defined(error.type) && bodies.indexOf(bodies[i]) === bodies.lastIndexOf(
-        bodies[i],
-      )
-  );
+  const convertible = bare.filter((error, i) => {
+    const body = bodies[i]!;
+    return defined(error.type) &&
+      bodies.indexOf(body) === bodies.lastIndexOf(body);
+  });
 
   return [
     `/// How \`${item.label}\` fails: the errors it declares, or outside the`,

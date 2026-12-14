@@ -92,7 +92,7 @@ export function parseSelect(text: string): SelectNode[] {
   const item = (): SelectNode => {
     skipSpaces();
     const start = position;
-    while (position < text.length && !",() ".includes(text[position])) {
+    while (position < text.length && !",() ".includes(text.charAt(position))) {
       position++;
     }
     const name = text.slice(start, position);

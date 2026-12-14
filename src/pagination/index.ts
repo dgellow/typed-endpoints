@@ -135,7 +135,8 @@ function setAt(
     current = (current[key] ??= {}) as Record<string, unknown>;
   }
   // An absent value leaves no key behind, only the objects on the way.
-  if (value !== undefined) current[keys[keys.length - 1]] = value;
+  const lastKey = keys[keys.length - 1];
+  if (value !== undefined && lastKey !== undefined) current[lastKey] = value;
 }
 
 /** Merge `extra` into `target`, object by object. */
@@ -269,10 +270,10 @@ function buildNestedShape(path: string, schema: z.ZodType): MutableShape {
   // Build from innermost to outermost
   let current: z.ZodType = schema;
   for (let i = parts.length - 1; i > 0; i--) {
-    current = z.object({ [parts[i]]: current });
+    current = z.object({ [parts[i]!]: current });
   }
 
-  return { [parts[0]]: current };
+  return { [parts[0]!]: current };
 }
 
 /**

@@ -157,7 +157,7 @@ Deno.test("E2E: a step in x-protocols names an operation of the generated spec",
 
   const [listed] = spec["x-protocols"];
   assertEquals(
-    listed.steps.map((step) => [
+    listed!.steps.map((step) => [
       step.name,
       operations.get(step.operationId ?? ""),
     ]),

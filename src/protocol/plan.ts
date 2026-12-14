@@ -479,7 +479,7 @@ export function each<TItem, TPlan>(
 ): EachPlan<TPlan> {
   const from = (index: number): EachPlan<TPlan> =>
     index >= items.length ? undefined : {
-      next: plan(items[index], index),
+      next: plan(items[index] as TItem, index),
       rest: () => from(index + 1),
     };
   return from(0);
@@ -639,12 +639,12 @@ async function runNode(
       const { steps } = node as Sequence;
       const results: unknown[] = [];
       let rest = plan;
-      for (let i = 0; i < steps.length; i++) {
+      for (const [i, stepNode] of steps.entries()) {
         const here = `${at}[${i}]`;
         const last = i === steps.length - 1;
         const current = last ? rest : shape(rest, ["first", "rest"], run, here);
         const result = await runNode(
-          steps[i],
+          stepNode,
           last ? current : (current as { first: unknown }).first,
           run,
           here,
@@ -711,7 +711,8 @@ async function runNode(
       const index = steps.findIndex((option, i) =>
         isStep(option) ? option.name === choose : i === choose
       );
-      if (index === -1) {
+      const chosenStep = index === -1 ? undefined : steps[index];
+      if (!chosenStep) {
         throw new PlanError(
           `no option ${JSON.stringify(choose)}`,
           run.name,
@@ -719,7 +720,7 @@ async function runNode(
         );
       }
       const result = await runNode(
-        steps[index],
+        chosenStep,
         chosenPlan,
         run,
         `${at}<${String(choose)}>`,
@@ -775,7 +776,7 @@ async function runNode(
         events: [],
       }));
       const settled = await Promise.allSettled(
-        steps.map((step, i) => runNode(step, plan[i], arms[i], `${at}[${i}]`)),
+        steps.map((step, i) => runNode(step, plan[i], arms[i]!, `${at}[${i}]`)),
       );
       for (const arm of arms) {
         for (const event of arm.events) record(run, event);

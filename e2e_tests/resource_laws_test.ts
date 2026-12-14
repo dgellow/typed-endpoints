@@ -111,7 +111,7 @@ Deno.test("laws: a resource that does not exist is refused, not violated", async
     for (const law of Object.values(report.laws)) {
       assertEquals(law.violations, []);
       assertEquals(law.refusals.length, 2);
-      const last = law.refusals[0].exchanges.at(-1)!;
+      const last = law.refusals[0]!.exchanges.at(-1)!;
       assertEquals(last.status, 404);
       assertEquals(last.response, { error: "not_found" });
     }

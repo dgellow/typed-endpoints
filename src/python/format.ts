@@ -110,13 +110,15 @@ function bracketed(text: string): Bracketed | undefined {
     }
   }
   if (opened < 0) return undefined;
+  const openChar = text[opened];
+  if (openChar === undefined) return undefined;
   const head = text.slice(0, opened);
   // `a | b[c]` ends in brackets and is a union.
   if (splitTop(head, " | ").length > 1) return undefined;
   const inner = text.slice(opened + 1, -1);
   return {
     head,
-    open: text[opened],
+    open: openChar,
     close,
     items: inner === "" ? [] : splitTop(inner, ", "),
   };
@@ -274,7 +276,9 @@ export function assignment(
   if (flat.length <= WIDTH) return [flat];
   // The value is broken first; the annotation when that is not enough.
   const broken = fit(indent, `${left} = `, value);
-  if (annotation === undefined || broken[0].length <= WIDTH) return broken;
+  if (annotation === undefined || (broken[0]?.length ?? 0) <= WIDTH) {
+    return broken;
+  }
   return fit(indent, `${target}: `, annotation, ` = ${value}`);
 }
 
@@ -359,7 +363,7 @@ export function docstring(
   const end = (line: string) => options.verbatim ? line : ended(line);
 
   // A quote at the end would be read with the closing quotes.
-  const one = end(lines[0]);
+  const one = end(lines[0] ?? "");
   if (lines.length === 1 && one.length + 6 <= width && !one.endsWith('"')) {
     return [`${pad}"""${one}"""`];
   }
@@ -368,9 +372,11 @@ export function docstring(
   let rest = lines.slice(1);
   if (options.verbatim) {
     // The text, broken where it has to be.
-    [head, ...rest] = lines.flatMap((line) =>
+    const wrapped = lines.flatMap((line) =>
       line === "" ? [""] : wrap(line, width - 3)
     );
+    head = wrapped[0] ?? "";
+    rest = wrapped.slice(1);
   } else if (one.length + 3 > width || (rest.length > 0 && rest[0] !== "")) {
     // No line of the text can be the summary: it gets one.
     head = ended(options.summary ?? "See below");

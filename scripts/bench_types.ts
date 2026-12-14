@@ -195,7 +195,7 @@ async function measure(tsc: string, file: string): Promise<Measure> {
   const errors = [
     ...new Set(
       [...text.matchAll(/^bench\/[^(]+\(\d+,\d+\): error (TS\d+)/gm)]
-        .map((match) => match[1]),
+        .map((match) => match[1]!),
     ),
   ];
   return {
@@ -229,6 +229,7 @@ for (const shape of shapes) {
 // name=path of the compiler's tsc
 const compilers = values.compilers.split(",").map((entry) => {
   const [name, path] = entry.split("=");
+  if (!name || !path) throw new Error(`invalid compiler entry: ${entry}`);
   return { name, path };
 });
 

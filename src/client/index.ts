@@ -841,8 +841,12 @@ export function createClient<Api extends ApiSchema>(
       delete: "DELETE",
       subscribe: "GET",
     };
+    const legacyMethod = legacyMethods[methodName];
+    if (!legacyMethod) {
+      throw new TypeError(`${call}(): unknown method "${methodName}"`);
+    }
     return {
-      method: legacyMethods[methodName],
+      method: legacyMethod,
       path: basePath + "/" + pathSegments.join("/") +
         (id === undefined
           ? ""

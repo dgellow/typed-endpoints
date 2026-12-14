@@ -75,7 +75,7 @@ function operation(
   parts: Partial<ContractOperation> = {},
 ): ContractOperation {
   const pathParams = [...path.matchAll(/\{(\+?)(\w+)\}/g)].map((match) => ({
-    name: match[2],
+    name: match[2]!,
     catchAll: match[1] === "+",
   }));
   return { operationId, method: "POST", path, pathParams, ...parts };

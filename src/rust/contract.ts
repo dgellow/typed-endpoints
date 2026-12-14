@@ -54,7 +54,7 @@ export function rustString(text: string): string {
   // As few `#` as it takes for the text not to end the literal.
   let hashes = text.includes('"') ? 1 : 0;
   for (const match of text.matchAll(/"(#+)/g)) {
-    hashes = Math.max(hashes, match[1].length + 1);
+    hashes = Math.max(hashes, (match[1]?.length ?? 0) + 1);
   }
   const fence = "#".repeat(hashes);
   return `r${fence}"${text}"${fence}`;
@@ -212,7 +212,8 @@ export class RustContract {
 
     this.write(unique, root, target, tag);
     for (const [key, definition] of definitions) {
-      this.write(definition, $defs![key], target, tag);
+      const defSchema = $defs?.[key];
+      if (defSchema) this.write(definition, defSchema, target, tag);
     }
     return unique;
   }
@@ -374,7 +375,8 @@ export class RustContract {
     };
     const fields: [string, string][] = [];
     const set = (name: string, values: string[]) => {
-      if (values.length > 0) fields.push([name, values[0]]);
+      const first = values[0];
+      if (first !== undefined) fields.push([name, first]);
     };
 
     if (typeof rules.$ref === "string") {

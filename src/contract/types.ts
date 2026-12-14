@@ -147,7 +147,7 @@ export function pascalCase(name: string): string {
     .split(/[^A-Za-z0-9]+/)
     .filter((word) => word !== "");
   const joined = words
-    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .map((word) => word.slice(0, 1).toUpperCase() + word.slice(1))
     .join("");
   return /^[0-9]/.test(joined) ? `_${joined}` : joined || "_";
 }
@@ -161,7 +161,7 @@ export function withoutNull(
   const rest = type.variants.filter((variant) => variant.kind !== "null");
   if (rest.length === type.variants.length) return { type, nullable: false };
   return {
-    type: rest.length === 1 ? rest[0] : { ...type, variants: rest },
+    type: rest.length === 1 ? rest[0]! : { ...type, variants: rest },
     nullable: true,
   };
 }
@@ -367,15 +367,15 @@ export class TypeGraph {
   components(): ReadonlyMap<string, number> {
     // Edges by index: what each definition holds by value.
     const index = new Map<string, number>();
-    for (let i = 0; i < this.list.length; i++) {
-      index.set(this.list[i].name, i);
+    for (const [i, definition] of this.list.entries()) {
+      index.set(definition.name, i);
     }
     const edges: number[][] = this.list.map(() => []);
     const held = (from: number, node: TypeNode): void => {
       switch (node.kind) {
         case "ref": {
           const to = index.get(node.name);
-          if (to !== undefined) edges[from].push(to);
+          if (to !== undefined) edges[from]!.push(to);
           return;
         }
         case "union":
@@ -389,15 +389,14 @@ export class TypeGraph {
           return;
       }
     };
-    for (let i = 0; i < this.list.length; i++) {
-      const definition = this.list[i];
+    for (const [i, definition] of this.list.entries()) {
       if (definition.kind === "object") {
         for (const field of definition.fields) held(i, field.type);
       } else if (definition.kind === "named") {
         held(i, definition.type);
       } else {
         const to = index.get(definition.target);
-        if (to !== undefined) edges[i].push(to);
+        if (to !== undefined) edges[i]!.push(to);
       }
     }
 
@@ -418,24 +417,24 @@ export class TypeGraph {
       stack.push(root);
       onStack[root] = 1;
       while (frames.length > 0) {
-        const frame = frames[frames.length - 1];
-        const out = edges[frame.node];
+        const frame = frames[frames.length - 1]!;
+        const out = edges[frame.node]!;
         if (frame.edge < out.length) {
-          const next = out[frame.edge++];
+          const next = out[frame.edge++]!;
           if (order[next] === -1) {
             order[next] = low[next] = visited++;
             stack.push(next);
             onStack[next] = 1;
             frames.push({ node: next, edge: 0 });
           } else if (onStack[next]) {
-            low[frame.node] = Math.min(low[frame.node], order[next]);
+            low[frame.node] = Math.min(low[frame.node]!, order[next]!);
           }
           continue;
         }
         frames.pop();
         if (frames.length > 0) {
-          const parent = frames[frames.length - 1].node;
-          low[parent] = Math.min(low[parent], low[frame.node]);
+          const parent = frames[frames.length - 1]!.node;
+          low[parent] = Math.min(low[parent]!, low[frame.node]!);
         }
         if (low[frame.node] === order[frame.node]) {
           let member: number;
@@ -451,11 +450,15 @@ export class TypeGraph {
 
     // In a cycle: a component of more than one, or one that holds itself.
     const size = new Int32Array(components);
-    for (let i = 0; i < count; i++) size[component[i]]++;
-    const cyclic = new Map<string, number>();
     for (let i = 0; i < count; i++) {
-      if (size[component[i]] > 1 || edges[i].includes(i)) {
-        cyclic.set(this.list[i].name, component[i]);
+      const comp = component[i]!;
+      size[comp] = (size[comp] ?? 0) + 1;
+    }
+    const cyclic = new Map<string, number>();
+    for (const [i, definition] of this.list.entries()) {
+      const comp = component[i]!;
+      if ((size[comp] ?? 0) > 1 || edges[i]!.includes(i)) {
+        cyclic.set(definition.name, comp);
       }
     }
     return cyclic;
@@ -573,7 +576,9 @@ export class TypeGraph {
       if (input.size !== 1 || output.size !== 1) continue;
       const [inside] = input;
       const [outside] = output;
-      if (inside === outside) continue;
+      if (inside === undefined || outside === undefined || inside === outside) {
+        continue;
+      }
       const id = this.idName(key);
       this.sides.set(
         key,
@@ -632,7 +637,7 @@ export class TypeGraph {
     if (Array.isArray(schema.allOf)) {
       const members = schema.allOf as Schema[];
       if (members.length === 1) {
-        return this.typeOf(members[0], name, document, text);
+        return this.typeOf(members[0]!, name, document, text);
       }
       const merged = mergeObjects(members);
       return merged
@@ -722,7 +727,7 @@ export class TypeGraph {
       });
       return this.typeOf(member, `${name}${suffix}`, document, text);
     });
-    if (variants.length === 1) return variants[0];
+    if (variants.length === 1) return variants[0]!;
     return {
       kind: "union",
       name,
@@ -1025,9 +1030,10 @@ function tagOf(
   const members = alternatives.map((member) => resolve(member, document));
   const objects = members.filter((member) => member.type === "object");
   const decides = objects.length === members.length && members.length > 1;
-  if (objects.length === 0) return { decides: false };
+  const firstObj = objects[0];
+  if (!firstObj) return { decides: false };
 
-  const first = (objects[0].properties ?? {}) as Record<string, Schema>;
+  const first = (firstObj.properties ?? {}) as Record<string, Schema>;
   for (const key of Object.keys(first)) {
     const values = objects.map((member) => {
       const property = (member.properties as Record<string, Schema> | undefined)

@@ -146,7 +146,7 @@ _threeSeg.meta.pagination.cursor satisfies string;
 // Test 9: PathToObject - with complex value type
 type ComplexValue = PathToObject<"data.users", Array<{ id: string }>>;
 const _complex: ComplexValue = { data: { users: [{ id: "1" }] } };
-_complex.data.users[0].id satisfies string;
+_complex.data.users[0]!.id satisfies string;
 
 // Test 10: MergeDeep - merge flat objects
 type MergedFlat = MergeDeep<{ a: string }, { b: number }>;
@@ -257,5 +257,5 @@ const _urlDeep: UrlDeepResponse = {
     },
   },
 };
-_urlDeep.response.body.items[0].id satisfies string;
+_urlDeep.response.body.items[0]!.id satisfies string;
 _urlDeep.response.pagination.next satisfies string | undefined;

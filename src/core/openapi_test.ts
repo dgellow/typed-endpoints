@@ -138,9 +138,9 @@ Deno.test("generateOpenApiSpec emits operationIds and URL paths", async () => {
     "/api/items/{id}/copy",
   ]);
 
-  const items = spec.paths!["/api/items"];
-  const item = spec.paths!["/api/items/{id}"];
-  const copy = spec.paths!["/api/items/{id}/copy"];
+  const items = spec.paths!["/api/items"]!;
+  const item = spec.paths!["/api/items/{id}"]!;
+  const copy = spec.paths!["/api/items/{id}/copy"]!;
   // Derived: the same id that `--format routes` uses as the route key.
   assertEquals(items.get?.operationId, "itemsList");
   assertEquals(item.get?.operationId, "itemsRetrieve");
@@ -230,7 +230,7 @@ Deno.test("generateOpenApiSpec describes query parameters, metadata and paginati
     strict: true,
   });
   // deno-lint-ignore no-explicit-any
-  const list = spec.paths!["/api/reports"].get as any;
+  const list = spec.paths!["/api/reports"]!.get as any;
 
   assertEquals(list.summary, "List reports");
   assertEquals(list.description, "Reports, newest first.");
@@ -276,7 +276,7 @@ Deno.test("generateOpenApiSpec registers named bodies and responses as component
     strict: true,
   });
   // deno-lint-ignore no-explicit-any
-  const create = spec.paths!["/api/reports"].post as any;
+  const create = spec.paths!["/api/reports"]!.post as any;
 
   assertEquals(Object.keys(spec.components?.schemas ?? {}).sort(), [
     "InvalidRequest",

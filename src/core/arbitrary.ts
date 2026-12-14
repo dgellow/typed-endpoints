@@ -99,7 +99,7 @@ export function arbitrary<T extends z.ZodType>(
     const parsed = schema.safeParse(value);
     if (parsed.success) return value as z.input<T>;
     const issue = parsed.error.issues[0];
-    lastIssue = `${issue.path.join(".")}: ${issue.message}`;
+    lastIssue = issue ? `${issue.path.join(".")}: ${issue.message}` : "invalid";
   }
   throw new ArbitraryError(
     `no accepted value in ${attempts} attempts (last rejection: ${lastIssue})`,
@@ -137,7 +137,7 @@ class Generator {
   }
 
   private pick<T>(items: readonly T[]): T {
-    return items[this.int(0, items.length - 1)];
+    return items[this.int(0, items.length - 1)] as T;
   }
 
   private chars(alphabet: string, length: number): string {

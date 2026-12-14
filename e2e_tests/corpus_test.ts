@@ -68,7 +68,7 @@ function members(target: Target, text: string): Record<string, string> {
     const member = target === "axum" || target === "rust-client"
       ? /^ {4}pub (\w+): (.*),$/.exec(line)
       : /^ {4}(\w+): ([^=]*?)(?: = .*)?$/.exec(line);
-    if (member) {
+    if (member?.[1] && member[2] !== undefined) {
       found[`${owner}.${member[1]}`] = member[2].replaceAll('"', "");
     }
   }
@@ -201,7 +201,7 @@ function typeNames(target: Target, text: string): string[] {
   const pattern = target === "axum" || target === "rust-client"
     ? /^pub (?:struct|enum|type) (\w+)/gm
     : /^(?:class|type) (\w+)/gm;
-  return [...text.matchAll(pattern)].map((match) => match[1]);
+  return [...text.matchAll(pattern)].map((match) => match[1]!);
 }
 
 Deno.test("corpus: a schema keeps its id; what a generator makes up yields to it", () => {

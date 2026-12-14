@@ -99,7 +99,7 @@ Deno.test("abandon: leaving the block after open sends close, once", async () =>
 
   assertEquals(fs.steps(), ["open", "close"]);
   // With the handle `open` returned: the session filled the request in.
-  assertEquals(fs.calls[1].request, { handle: "h1" });
+  assertEquals(fs.calls[1]!.request, { handle: "h1" });
   assertEquals(fs.handles.size, 0);
 });
 

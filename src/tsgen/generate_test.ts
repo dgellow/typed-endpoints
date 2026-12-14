@@ -164,7 +164,7 @@ Deno.test("generateTypes: a route that cannot be imported beside others fails wi
     const [broken, words] of [
       ['throw new Error("boom");\n', "boom"],
       ["export const = 1;\n", "broken.ts"],
-    ]
+    ] as const
   ) {
     const dir = await Deno.makeTempDir({
       dir: new URL("./fixtures", import.meta.url).pathname,

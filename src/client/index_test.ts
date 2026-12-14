@@ -55,8 +55,8 @@ Deno.test("createClient.list makes GET request to resource path", async () => {
   const result = await client.users.list();
 
   assertEquals(requests.length, 1);
-  assertEquals(requests[0].url, "http://localhost:3000/api/users");
-  assertEquals(requests[0].method, "GET");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/users");
+  assertEquals(requests[0]!.method, "GET");
   assertEquals(result, mockUsers);
 });
 
@@ -78,8 +78,8 @@ Deno.test("createClient.retrieve makes GET request with id", async () => {
 
   const result = await client.users.retrieve("123");
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/users/123");
-  assertEquals(requests[0].method, "GET");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/users/123");
+  assertEquals(requests[0]!.method, "GET");
   assertEquals(result, mockUser);
 });
 
@@ -103,9 +103,9 @@ Deno.test("createClient.create makes POST request with body", async () => {
 
   const result = await client.users.create({ name: "Charlie" });
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/users");
-  assertEquals(requests[0].method, "POST");
-  assertEquals(requests[0].body, '{"name":"Charlie"}');
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/users");
+  assertEquals(requests[0]!.method, "POST");
+  assertEquals(requests[0]!.body, '{"name":"Charlie"}');
   assertEquals(result, mockUser);
 });
 
@@ -124,8 +124,8 @@ Deno.test("createClient.delete makes DELETE request with id", async () => {
 
   await client.users.delete("123");
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/users/123");
-  assertEquals(requests[0].method, "DELETE");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/users/123");
+  assertEquals(requests[0]!.method, "DELETE");
 });
 
 Deno.test("createClient handles nested resources", async () => {
@@ -145,8 +145,8 @@ Deno.test("createClient handles nested resources", async () => {
 
   const result = await client.webhooks.stripe.create({ type: "payment" });
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/webhooks/stripe");
-  assertEquals(requests[0].method, "POST");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/webhooks/stripe");
+  assertEquals(requests[0]!.method, "POST");
   assertEquals(result, { received: true });
 });
 
@@ -224,7 +224,7 @@ Deno.test("createClient uses custom basePath", async () => {
 
   await client.users.list();
 
-  assertEquals(requests[0].url, "http://localhost:3000/v1/users");
+  assertEquals(requests[0]!.url, "http://localhost:3000/v1/users");
 });
 
 Deno.test("createClient passes query params", async () => {
@@ -245,7 +245,7 @@ Deno.test("createClient passes query params", async () => {
   await client.users.list({ query: { limit: 10, offset: 20 } });
 
   assertEquals(
-    requests[0].url,
+    requests[0]!.url,
     "http://localhost:3000/api/users?limit=10&offset=20",
   );
 });
@@ -269,7 +269,7 @@ Deno.test("createClient with string config uses it as baseUrl", async () => {
 
   await client.users.list();
 
-  assertEquals(requests[0].url, "https://api.example.com/api/users");
+  assertEquals(requests[0]!.url, "https://api.example.com/api/users");
 });
 
 Deno.test("createClient.subscribe creates SSE connection", async () => {
@@ -305,8 +305,8 @@ Deno.test("createClient.subscribe creates SSE connection", async () => {
     events.push({ event: event.event as string, data: event.data });
   }
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/tasks/task-123");
-  assertEquals(requests[0].headers["Accept"], "text/event-stream");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/tasks/task-123");
+  assertEquals(requests[0]!.headers["Accept"], "text/event-stream");
   assertEquals(events.length, 2);
   assertEquals(events[0], { event: "progress", data: { percent: 50 } });
   assertEquals(events[1], { event: "complete", data: { result: "done" } });
@@ -343,7 +343,7 @@ Deno.test("createClient.subscribe without id", async () => {
     events.push({ event: event.event as string, data: event.data });
   }
 
-  assertEquals(requests[0].url, "http://localhost:3000/api/metrics");
+  assertEquals(requests[0]!.url, "http://localhost:3000/api/metrics");
   assertEquals(events.length, 1);
   assertEquals(events[0], { event: "update", data: { count: 1 } });
 });
@@ -379,8 +379,8 @@ Deno.test("createClient.subscribe parses event IDs", async () => {
     });
   }
 
-  assertEquals(events[0].id, "msg-001");
-  assertEquals(events[0].data, { value: 1 });
+  assertEquals(events[0]!.id, "msg-001");
+  assertEquals(events[0]!.data, { value: 1 });
 });
 
 Deno.test("createClient.subscribe handles default event type", async () => {
@@ -409,8 +409,8 @@ Deno.test("createClient.subscribe handles default event type", async () => {
     events.push({ event: event.event as string, data: event.data });
   }
 
-  assertEquals(events[0].event, "message");
-  assertEquals(events[0].data, { test: true });
+  assertEquals(events[0]!.event, "message");
+  assertEquals(events[0]!.data, { test: true });
 });
 
 Deno.test("createClient.subscribe handles multiple events in one chunk", async () => {
@@ -542,7 +542,7 @@ Deno.test("createClient.subscribe passes query params", async () => {
   }
 
   assertEquals(
-    requests[0].url,
+    requests[0]!.url,
     "http://localhost:3000/api/stream?filter=active&limit=10",
   );
 });
@@ -1123,7 +1123,7 @@ Deno.test("paging: the options of the call go with every page", async () => {
       signal: controller.signal,
     })
   ) {
-    urls.push(String(page.items[0].id));
+    urls.push(String(page.items[0]!.id));
   }
   assertEquals(urls, ["i0", "i1", "i2"]);
   assertEquals(signals, [

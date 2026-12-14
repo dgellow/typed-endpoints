@@ -224,9 +224,9 @@ Deno.test("addProtocolsToSpec adds multiple protocols", () => {
   ]);
 
   assertEquals(result["x-protocols"].length, 3);
-  assertEquals(result["x-protocols"][0].name, "SimpleProtocol");
-  assertEquals(result["x-protocols"][1].name, "BranchingProtocol");
-  assertEquals(result["x-protocols"][2].name, "OAuth2AuthorizationCode");
+  assertEquals(result["x-protocols"][0]!.name, "SimpleProtocol");
+  assertEquals(result["x-protocols"][1]!.name, "BranchingProtocol");
+  assertEquals(result["x-protocols"][2]!.name, "OAuth2AuthorizationCode");
 });
 
 Deno.test("addProtocolsToSpec handles empty array", () => {

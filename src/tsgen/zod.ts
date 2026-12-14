@@ -177,10 +177,9 @@ function unionOf(nodes: Node[]): Node {
     ),
   ];
   if (members.length === 1) {
-    return nodes.find((n) =>
-      !n.members && wrap(n, Prec.Union) === members[0]
-    ) ??
-      atom(members[0]);
+    const only = members[0]!;
+    return nodes.find((n) => !n.members && wrap(n, Prec.Union) === only) ??
+      atom(only);
   }
   return { text: members.join(" | "), prec: Prec.Union, members };
 }

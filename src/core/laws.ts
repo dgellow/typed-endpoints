@@ -401,11 +401,11 @@ export async function checkResourceLaws(
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
-      const at = issue.path.join(".");
+      const at = issue ? issue.path.join(".") : "";
       throw new Skipped(
-        `the view is not a ${method} body (${
-          at ? `${at}: ` : ""
-        }${issue.message})`,
+        `the view is not a ${method} body (${at ? `${at}: ` : ""}${
+          issue?.message ?? "invalid view"
+        })`,
       );
     }
     return body;
@@ -459,7 +459,7 @@ export async function checkResourceLaws(
       const get = () => exchange("GET");
       const update = (body: unknown) => exchange(method, body);
 
-      const result = results[law];
+      const result = results[law]!;
       try {
         let found: LawDifference[];
         switch (law) {
@@ -508,7 +508,7 @@ export async function checkResourceLaws(
     seed,
     runs,
     laws: results,
-    ok: laws.every((law) => results[law].held === runs),
+    ok: laws.every((law) => results[law]?.held === runs),
   };
 }
 
@@ -584,11 +584,13 @@ export function formatResourceLawsReport(report: ResourceLawsReport): string {
     const refusal = result.refusals[0];
     if (refusal) {
       const last = refusal.exchanges[refusal.exchanges.length - 1];
-      lines.push(
-        `    run ${refusal.run}: ${
-          showExchanges(refusal.exchanges)
-        }: answered ${last.status} ${show(last.response)}`,
-      );
+      if (last) {
+        lines.push(
+          `    run ${refusal.run}: ${
+            showExchanges(refusal.exchanges)
+          }: answered ${last.status} ${show(last.response)}`,
+        );
+      }
     }
     const skip = result.skips[0];
     if (skip) lines.push(`    run ${skip.run}: ${skip.reason}`);

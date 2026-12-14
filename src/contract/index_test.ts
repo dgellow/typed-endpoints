@@ -11,10 +11,13 @@ import { type ContractOperation, generateContract } from "./index.ts";
 const CONFORMANCE_FIXTURE = "e2e_tests/fixtures/conformance/routes";
 const TSGEN_FIXTURE = "src/tsgen/fixtures/routes/api";
 
-function byId(
+function opById(
   operations: readonly ContractOperation[],
-): Record<string, ContractOperation> {
-  return Object.fromEntries(operations.map((op) => [op.operationId, op]));
+  id: string,
+): ContractOperation {
+  const found = operations.find((op) => op.operationId === id);
+  if (!found) throw new Error(`Missing operation "${id}"`);
+  return found;
 }
 
 Deno.test("contract: every operation, ordered by path and method, with its template", async () => {
@@ -45,30 +48,30 @@ Deno.test("contract: every operation, ordered by path and method, with its templ
     ],
   );
 
-  const operations = byId(contract.operations);
-  assertEquals(operations.notesRetrieve.pathParams, [
+  const getOp = (id: string) => opById(contract.operations, id);
+  assertEquals(getOp("notesRetrieve").pathParams, [
     { name: "id", catchAll: false },
   ]);
   // A catch-all takes the rest of the path.
-  assertEquals(operations.echoRetrieve.pathParams, [
+  assertEquals(getOp("echoRetrieve").pathParams, [
     { name: "path", catchAll: true },
   ]);
-  assertEquals(operations.notesList.pathParams, []);
+  assertEquals(getOp("notesList").pathParams, []);
 
   // The headers each answer declares, under its status.
-  assertEquals(Object.keys(operations.notesCreate.headers ?? {}), ["201"]);
+  assertEquals(Object.keys(getOp("notesCreate").headers ?? {}), ["201"]);
   assertEquals(
-    (operations.notesCreate.headers?.["201"] as { required?: unknown })
+    (getOp("notesCreate").headers?.["201"] as { required?: unknown })
       .required,
     ["location"],
   );
-  assertEquals(Object.keys(operations.notesRetrieve.headers ?? {}), ["200"]);
-  assertEquals("headers" in operations.notesList, false);
+  assertEquals(Object.keys(getOp("notesRetrieve").headers ?? {}), ["200"]);
+  assertEquals("headers" in getOp("notesList"), false);
 
   // The status of a success, where the endpoint sets one.
-  assertEquals(operations.notesCreate.status, 201);
-  assertEquals("status" in operations.notesList, false);
-  assertEquals("status" in operations.notesLikesCreate, false);
+  assertEquals(getOp("notesCreate").status, 201);
+  assertEquals("status" in getOp("notesList"), false);
+  assertEquals("status" in getOp("notesLikesCreate"), false);
 });
 
 Deno.test("contract: operation ids are the ones the route table uses", async () => {
@@ -85,9 +88,10 @@ Deno.test("contract: operation ids are the ones the route table uses", async () 
 });
 
 Deno.test("contract: request parts are the input side, responses the output side", async () => {
-  const { shapesCreate, notesUpdate } = byId(
-    (await generateContract({ routesDirs: [CONFORMANCE_FIXTURE] })).operations,
-  );
+  const ops = (await generateContract({ routesDirs: [CONFORMANCE_FIXTURE] }))
+    .operations;
+  const shapesCreate = opById(ops, "shapesCreate");
+  const notesUpdate = opById(ops, "notesUpdate");
 
   // `unit` has a default: a client may leave it out, a response has it.
   const required = (schema: unknown) =>
@@ -111,7 +115,7 @@ Deno.test("contract: request parts are the input side, responses the output side
     $defs: Record<string, Record<string, unknown>>;
   };
   assertEquals(document.$ref, "#/$defs/Note");
-  const response = document.$defs.Note;
+  const response = document.$defs.Note!;
   assertEquals("additionalProperties" in body, false);
   assertEquals(response.additionalProperties, false);
   // Checks the keywords state are not stated again.
@@ -122,9 +126,12 @@ Deno.test("contract: request parts are the input side, responses the output side
 });
 
 Deno.test("contract: declared errors, named schemas, pagination", async () => {
-  const { notesRetrieve, notesCreate, notesList, notesUpdate } = byId(
-    (await generateContract({ routesDirs: [CONFORMANCE_FIXTURE] })).operations,
-  );
+  const ops = (await generateContract({ routesDirs: [CONFORMANCE_FIXTURE] }))
+    .operations;
+  const notesRetrieve = opById(ops, "notesRetrieve");
+  const notesCreate = opById(ops, "notesCreate");
+  const notesList = opById(ops, "notesList");
+  const notesUpdate = opById(ops, "notesUpdate");
 
   // Statuses of 400 and above, by status.
   assertEquals(Object.keys(notesRetrieve.errors ?? {}), ["404"]);
@@ -159,8 +166,9 @@ Deno.test("contract: an event stream lists its events; what JSON Schema cannot s
   }
 
   // The data schema of each event, and the keep-alive interval.
-  const { ticksList } = byId(
+  const ticksList = opById(
     (await generateContract({ routesDirs: [CONFORMANCE_FIXTURE] })).operations,
+    "ticksList",
   );
   assertEquals(Object.keys(ticksList.events!), ["tick", "done"]);
   assertEquals(
@@ -188,16 +196,17 @@ Deno.test("contract: the headers of a wrapped or piped schema are the object the
   const contract = await generateContract({
     routesDirs: ["src/core/fixtures/headers/routes"],
   });
-  const operations = byId(contract.operations);
+  const thingsList = opById(contract.operations, "thingsList");
+  const thingsCreate = opById(contract.operations, "thingsCreate");
   // `.transform(...).pipe(z.object({ "x-count": z.number() }))`
-  const piped = operations.thingsList.headers?.["200"] as {
+  const piped = thingsList.headers?.["200"] as {
     type?: unknown;
     properties?: Record<string, unknown>;
   };
   assertEquals(piped.type, "object");
   assertEquals(Object.keys(piped.properties ?? {}), ["x-count"]);
   // `.readonly()`: the object, without the wrapper's `readOnly`.
-  assertEquals(operations.thingsCreate.headers?.["503"], {
+  assertEquals(thingsCreate.headers?.["503"], {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     type: "object",
     properties: { "retry-after": { type: "string" } },
@@ -205,7 +214,7 @@ Deno.test("contract: the headers of a wrapped or piped schema are the object the
   });
 
   // The request headers, input side.
-  const requested = operations.thingsCreate.requestHeaders as {
+  const requested = thingsCreate.requestHeaders as {
     properties?: Record<string, unknown>;
     required?: unknown;
   };

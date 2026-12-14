@@ -659,8 +659,8 @@ Deno.test("sseEndpoint: a handler error ends the stream as a failure after the e
     text: 'event: tick\ndata: {"n":0}\n\n: error\n\n',
   });
   assertEquals(errors.length, 1);
-  assertEquals(errors[0][0], "GET /api/test: SSE stream error:");
-  assertEquals((errors[0][1] as Error).message, "boom");
+  assertEquals(errors[0]![0], "GET /api/test: SSE stream error:");
+  assertEquals((errors[0]![1] as Error).message, "boom");
 });
 
 Deno.test("sseEndpoint: a handler that returns ends the stream normally", async () => {
@@ -724,7 +724,7 @@ Deno.test("sseEndpoint: an event its schema rejects is not sent and fails the st
   });
   assertEquals(errors.length, 1);
   assertEquals(
-    (errors[0][1] as Error).message.startsWith(
+    (errors[0]![1] as Error).message.startsWith(
       'the handler yielded an event "tick" whose data does not match its schema',
     ),
     true,
@@ -751,7 +751,7 @@ Deno.test("sseEndpoint: an event the endpoint does not declare fails the stream"
   assertEquals(result, { text: ": error\n\n" });
   assertEquals(errors.length, 1);
   assertEquals(
-    (errors[0][1] as Error).message,
+    (errors[0]![1] as Error).message,
     'the handler yielded the event "tock", which the endpoint does not declare',
   );
 });
