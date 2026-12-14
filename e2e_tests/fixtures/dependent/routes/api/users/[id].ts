@@ -14,7 +14,7 @@ export const handler = createApiHandlers({
       const user = USERS.find((u) => u.id === params.id);
       if (!user) return Response.json({ error: "not found" }, { status: 404 });
       // Everything loaded: the response schema drops what was not asked for.
-      return { ...user, team: TEAM, manager: USERS[0] };
+      return { ...user, team: TEAM, manager: USERS[0]! };
     },
   }),
 });

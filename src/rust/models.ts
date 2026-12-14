@@ -225,7 +225,7 @@ const VARIANT_RULES: readonly [string, (variant: string) => string][] = [
   ["lowercase", (v) => v.toLowerCase()],
   ["snake_case", snakeVariant],
   ["kebab-case", (v) => snakeVariant(v).replaceAll("_", "-")],
-  ["camelCase", (v) => v[0].toLowerCase() + v.slice(1)],
+  ["camelCase", (v) => v.slice(0, 1).toLowerCase() + v.slice(1)],
   ["UPPERCASE", (v) => v.toUpperCase()],
   ["SCREAMING_SNAKE_CASE", (v) => snakeVariant(v).toUpperCase()],
   [
@@ -516,7 +516,9 @@ function constraints(node: TypeNode, unsigned = false): string[] {
 /** A sentence from phrases: a capital first, a full stop last. */
 function sentence(phrases: readonly string[]): string {
   const text = phrases.join(", ");
-  return text === "" ? "" : `${text[0].toUpperCase()}${text.slice(1)}.`;
+  return text === ""
+    ? ""
+    : `${text.slice(0, 1).toUpperCase()}${text.slice(1)}.`;
 }
 
 type UnionNode = TypeNode & { readonly kind: "union" };
@@ -616,7 +618,7 @@ export class RustModels {
     }
     // Writing an enum can define another.
     for (let i = 0; i < this.enums.length; i++) {
-      lines.push(...this.enums[i].lines(), "");
+      lines.push(...this.enums[i]!.lines(), "");
     }
     return lines;
   }
@@ -860,7 +862,7 @@ export class RustModels {
       : [];
     const { rule, renamed } = tag
       ? renameRule(
-        variants.map((variant, i) => [variant, values[i]] as const),
+        variants.map((variant, i) => [variant, values[i]!] as const),
         VARIANT_RULES,
       )
       : { rule: undefined, renamed: new Set<string>() };
@@ -891,16 +893,19 @@ export class RustModels {
       `#[derive(${derives.join(", ")})]`,
       ...serdeAttribute(0, attributes),
       `pub enum ${name} {`,
-      ...node.variants.flatMap((variant, i) => [
-        ...(tag && renamed.has(variants[i])
-          ? [`    #[serde(rename = ${rustString(values[i])})]`]
-          : []),
-        // Null carries nothing: a variant without a value is written
-        // `null`.
-        variant.kind === "null"
-          ? `    ${variants[i]},`
-          : `    ${variants[i]}(${types[i]}),`,
-      ]),
+      ...node.variants.flatMap((variant, i) => {
+        const variantIdent = variants[i]!;
+        return [
+          ...(tag && renamed.has(variantIdent)
+            ? [`    #[serde(rename = ${rustString(values[i]!)})]`]
+            : []),
+          // Null carries nothing: a variant without a value is written
+          // `null`.
+          variant.kind === "null"
+            ? `    ${variantIdent},`
+            : `    ${variantIdent}(${types[i]!}),`,
+        ];
+      }),
       "}",
     ];
   }
@@ -1131,20 +1136,21 @@ export class RustModels {
     const serdeName = (name: string) =>
       NEVER_RAW.has(name) ? `\0${name}` : name;
     const { rule, renamed } = renameRule(
-      names.map((name, i) => [serdeName(name), fields[i].name] as const),
+      names.map((name, i) => [serdeName(name), fields[i]!.name] as const),
       FIELD_RULES,
     );
 
     const defaults: string[] = [];
-    const rendered = fields.map((field, i) =>
-      this.field(
+    const rendered = fields.map((field, i) => {
+      const name = names[i]!;
+      return this.field(
         definition,
         field,
-        names[i],
-        renamed.has(serdeName(names[i])),
+        name,
+        renamed.has(serdeName(name)),
         defaults,
-      )
-    );
+      );
+    });
     // With no member that has to be given, the type has a default: every
     // member absent, or at the default the contract gives it. `Default`
     // is derived when those are the defaults of the members' types.

@@ -200,7 +200,7 @@ function contract(...operations: ContractOperation[]): Contract {
 }
 
 /** The APIs, by a name that is also the name of their modules. */
-export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
+export const PARTIAL_APIS = {
   nothing_read: contract(LIST),
   query_only: contract(SEARCH),
   params_only: contract(RETRIEVE),
@@ -235,7 +235,7 @@ export const PARTIAL_APIS: Readonly<Record<string, Contract>> = {
     WATCH,
     AUTHORIZED,
   ),
-};
+} satisfies Readonly<Record<string, Contract>>;
 
 // What the tests of the generators ask of the text of a module. A type
 // checker asks the same of the module itself, in `./scripts/test-python`.
@@ -249,7 +249,7 @@ export function unused(source: string): string[] {
     ...source.matchAll(
       /^(?:(?:async )?def |class |type )?(_[A-Za-z0-9][A-Za-z0-9_]*)(?=[ (:[=])/gm,
     ),
-  ].map((match) => match[1]);
+  ].map((match) => match[1]!);
   return [...new Set(defined)].filter((name) =>
     source.match(new RegExp(`(?<![\\w.])${name}\\b`, "g"))!.length < 2
   );
@@ -283,9 +283,9 @@ export function unusedImports(source: string): string[] {
     .replace(/^from \S+ import \([^)]*\)$/gm, "");
   const imported = [
     ...source.matchAll(/^from \S+ import \(?([^)]*?)\)?$/gm),
-  ].flatMap((match) => match[1].split(",").map((name) => name.trim()))
+  ].flatMap((match) => (match[1] ?? "").split(",").map((name) => name.trim()))
     .concat(
-      [...source.matchAll(/^import (\S+)$/gm)].map((match) => match[1]),
+      [...source.matchAll(/^import (\S+)$/gm)].map((match) => match[1]!),
     )
     .filter((name) => name !== "");
   return imported.filter((name) =>

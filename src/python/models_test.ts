@@ -563,7 +563,7 @@ Deno.test("python models: every class has a docstring: its description, or where
       ["NotesDelete", "DELETE /api/notes/{id}"],
       ["NotesRetrieve", "GET /api/notes/{id}"],
       ["NotesUpdate", "PUT /api/notes/{id}"],
-    ]
+    ] as const
   ) {
     const type = models.define(`${name}Params`, schema, false);
     models.describe(type, "path parameters", operation);
@@ -669,7 +669,7 @@ Deno.test("python models: the objects of a union are named by the member that te
       ]),
     }),
   ).source;
-  const named = [...source.matchAll(/^class (\w+)/gm)].map((match) => match[1])
+  const named = [...source.matchAll(/^class (\w+)/gm)].map((match) => match[1]!)
     .filter((name) => !name.startsWith("_"));
   assertEquals(named, [
     "ThingValueNeg",

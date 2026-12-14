@@ -26,13 +26,13 @@ function forbidden(file: string, text: string): Forbidden[] {
   const found: Forbidden[] = [];
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    const fence = FENCE.exec(lines[i]);
-    if (!fence) continue;
+    const fence = FENCE.exec(lines[i]!);
+    if (!fence?.[1]) continue;
     const body: string[] = [];
     let j = i + 1;
-    for (; j < lines.length && !/^\/\/[\/!] ```$/.test(lines[j]); j++) {
+    for (; j < lines.length && !/^\/\/[\/!] ```$/.test(lines[j]!); j++) {
       // Without the comment marker and the space after it.
-      body.push(lines[j].replace(/^\/\/[\/!] ?/, ""));
+      body.push(lines[j]!.replace(/^\/\/[\/!] ?/, ""));
     }
     found.push({
       file,
@@ -66,8 +66,8 @@ try {
     const output = new TextDecoder().decode(stderr);
     const errors = [...output.matchAll(/^error(?:\[(E\d{4})\])?: (.*)$/gm)]
       // The last line counts the errors; it is not one.
-      .filter((match) => !match[2].startsWith("could not compile"))
-      .map((match) => match[1] ?? match[2]);
+      .filter((match) => !(match[2] ?? "").startsWith("could not compile"))
+      .map((match) => match[1] ?? match[2]!);
     const where = `${example.file}:${example.line}`;
     const codes = [...new Set(errors)];
     if (success) {

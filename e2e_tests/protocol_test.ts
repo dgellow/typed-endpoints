@@ -386,12 +386,13 @@ Deno.test("E2E: OpenAPI spec integration", () => {
   };
 
   // Verify structure
-  assertEquals(fullSpec["x-protocols"][0].name, "FileUpload");
-  assertEquals(fullSpec["x-protocols"][0].initial, "initiate");
-  assertEquals(fullSpec["x-protocols"][0].terminal, ["complete", "abort"]);
+  const firstProto = fullSpec["x-protocols"][0]!;
+  assertEquals(firstProto.name, "FileUpload");
+  assertEquals(firstProto.initial, "initiate");
+  assertEquals(firstProto.terminal, ["complete", "abort"]);
 
   // Verify step transitions
-  const initiateStep = fullSpec["x-protocols"][0].steps.find(
+  const initiateStep = firstProto.steps.find(
     (s) => s.name === "initiate",
   );
   assertEquals([...(initiateStep?.next ?? [])].sort(), [
@@ -400,7 +401,7 @@ Deno.test("E2E: OpenAPI spec integration", () => {
     "upload",
   ]);
 
-  const uploadStep = fullSpec["x-protocols"][0].steps.find(
+  const uploadStep = firstProto.steps.find(
     (s) => s.name === "upload",
   );
   assertEquals(uploadStep?.dependsOn, "initiate");

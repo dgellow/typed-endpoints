@@ -15,7 +15,6 @@ import {
 import { pathToTypeName } from "./path.ts";
 import { isIdentifier } from "./zod.ts";
 import {
-  type ExtractedMethod,
   type Extraction,
   type ExtractOptions,
   extractRoutes,
@@ -208,7 +207,8 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
     const defined = HTTP_METHODS.filter((m) => methods[m]);
 
     for (const method of defined) {
-      const def: ExtractedMethod = methods[method];
+      const def = methods[method];
+      if (!def) continue;
       // Disambiguate if multiple methods on same endpoint
       const name = methodsOfPath.get(apiPath)!.length > 1
         ? `${baseName}${capitalize(method.toLowerCase())}`

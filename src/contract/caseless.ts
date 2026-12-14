@@ -63,12 +63,12 @@ function rangesText(units: ReadonlySet<number>): string {
   let text = "";
   for (let start = 0; start < sorted.length;) {
     let end = start;
-    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1) {
+    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end]! + 1) {
       end++;
     }
-    text += unitText(sorted[start]);
+    text += unitText(sorted[start]!);
     if (end > start) {
-      text += `${end > start + 1 ? "-" : ""}${unitText(sorted[end])}`;
+      text += `${end > start + 1 ? "-" : ""}${unitText(sorted[end]!)}`;
     }
     start = end + 1;
   }
@@ -109,8 +109,11 @@ function escapeAt(
       ? { kind: "unit", unit: 8, end: at + 1 }
       : { kind: "kept", text: `\\${letter}`, end: at + 1 };
   }
-  if (letter in CONTROLS) {
-    return { kind: "unit", unit: CONTROLS[letter], end: at + 1 };
+  const control = Object.hasOwn(CONTROLS, letter)
+    ? CONTROLS[letter]
+    : undefined;
+  if (control !== undefined) {
+    return { kind: "unit", unit: control, end: at + 1 };
   }
   if (
     /[1-9]/.test(letter) ||

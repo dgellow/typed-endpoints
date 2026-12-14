@@ -481,7 +481,7 @@ function routing(
 
   const path = apiPathToTemplate(options.path);
   for (const [, param] of path.matchAll(/\{(\w+)\}/g)) {
-    if (!locations[param]?.includes("path")) {
+    if (!param || !locations[param]?.includes("path")) {
       throw new Error(
         `Cannot create step "${options.name}": the path ${path} has the parameter "${param}", which the ${method} endpoint does not declare in its params schema`,
       );

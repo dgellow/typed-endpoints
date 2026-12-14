@@ -153,7 +153,7 @@ export async function generateContract(
       method: endpoint.method,
       path,
       pathParams: [...path.matchAll(/\{(\+?)(\w+)\}/g)].map((match) => ({
-        name: match[2],
+        name: match[2]!,
         catchAll: match[1] === "+",
       })),
       ...(schemas.params && { params: schemas.params }),

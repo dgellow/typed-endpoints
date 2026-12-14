@@ -791,23 +791,29 @@ export class ProtocolSession<
     if (open.length === 0) return [];
 
     const name = this.protocol.onAbandon as string | undefined;
-    const released = name === undefined ? [] : await releaseEach(
-      this.protocol.name,
-      name,
-      this.protocol.steps[name],
-      open.map((value) => ({
-        state: value,
-        responses: value.responses as Record<string, unknown>,
-      })),
-      line.sent,
-      async (value, request) =>
-        (await value.#perform(name as never, request)).response,
-    );
+    const abandonStep = name !== undefined
+      ? this.protocol.steps[name]
+      : undefined;
+    const released = name === undefined || abandonStep === undefined
+      ? []
+      : await releaseEach(
+        this.protocol.name,
+        name,
+        abandonStep,
+        open.map((value) => ({
+          state: value,
+          responses: value.responses as Record<string, unknown>,
+        })),
+        line.sent,
+        async (value, request) =>
+          (await value.#perform(name as never, request)).response,
+      );
 
     if (this.options.linear) {
+      const lastOpen = open[open.length - 1];
       throw new SessionAbandonedError(
         this.protocol.name,
-        open[open.length - 1].history,
+        lastOpen ? lastOpen.history : [],
         released.length > 0 ? name : undefined,
       );
     }

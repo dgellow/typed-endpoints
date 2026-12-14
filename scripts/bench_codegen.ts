@@ -113,7 +113,7 @@ async function child(dir: string, reps: number): Promise<Report> {
 
 const median = (values: readonly number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)];
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
 
 function print(resources: number, report: Report): void {
@@ -176,7 +176,7 @@ if (values.child !== undefined) {
       }).output();
       if (!output.success) throw new Error(`the run of ${resources} failed`);
       const lines = new TextDecoder().decode(output.stdout).trim().split("\n");
-      print(resources, JSON.parse(lines[lines.length - 1]) as Report);
+      print(resources, JSON.parse(lines.at(-1) ?? "{}") as Report);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

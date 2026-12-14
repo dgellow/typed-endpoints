@@ -166,7 +166,7 @@ Deno.test("type graph: a strict object is closed; the output side of a default i
   });
   const [definition] = output.definitions;
   assertEquals(
-    definition.kind === "object" && definition.fields[0].required,
+    definition?.kind === "object" && definition.fields[0]?.required,
     true,
   );
 });
@@ -296,7 +296,7 @@ Deno.test("type graph: a schema that holds itself by value is in a cycle", () =>
   assertEquals(type, { kind: "ref", name: "Tree" });
   assertEquals(definitions.length, 1);
   const [tree] = definitions;
-  assertEquals(tree.kind === "object" && tree.fields.slice(1), [
+  assertEquals(tree?.kind === "object" && tree.fields.slice(1), [
     {
       name: "children",
       type: {
@@ -400,7 +400,7 @@ Deno.test("type graph: a type that refers to itself and is not an object is a de
   ]);
   // The other side of the same schema is the same type.
   graph.define("DocResponse", jsonSchema(schema, "output"), false);
-  assertEquals(graph.object("DocResponse")?.fields[0].type, data);
+  assertEquals(graph.object("DocResponse")?.fields[0]?.type, data);
 
   // Null is one of its values, which a reference does not show.
   assertEquals(graph.nullable(data), true);
@@ -437,13 +437,13 @@ Deno.test("type graph: a union that refers to itself through an object", () => {
   // union apart; with a number beside them it does not decide the member.
   const named = definitions[1];
   assertEquals(
-    named.kind === "named" && named.type.kind === "union" &&
+    named?.kind === "named" && named.type.kind === "union" &&
       [named.type.tag, named.type.discriminator],
     ["op", undefined],
   );
   // The object is inside the union it refers to: the cycle closes there.
   const [inner] = definitions;
-  assertEquals(inner.kind === "object" && inner.fields[1], {
+  assertEquals(inner?.kind === "object" && inner.fields[1], {
     name: "of",
     type: { kind: "ref", name: "SumExpr" },
     required: true,
@@ -506,8 +506,8 @@ Deno.test("type graph: mergeSides makes the two sides of a schema one type", () 
     "object ResponseOwner",
     "object Response",
   ]);
-  assertEquals(sides.object("Body")?.fields[0].required, false);
-  assertEquals(sides.object("Response")?.fields[0].required, true);
+  assertEquals(sides.object("Body")?.fields[0]?.required, false);
+  assertEquals(sides.object("Response")?.fields[0]?.required, true);
   assertEquals(sides.object("Response")?.closed, true);
 
   // Merged: one definition, whichever side is read first.

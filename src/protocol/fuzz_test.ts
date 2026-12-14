@@ -204,7 +204,7 @@ Deno.test("fuzz: finds a server that exchanges one code twice", async () => {
     );
   }
   // The history shows the first exchange of that code.
-  const first = found[0];
+  const first = found[0]!;
   const earlier = first.history.findLast((call) => call.step === "exchange");
   assertEquals(earlier?.request, first.request);
 
@@ -243,8 +243,8 @@ Deno.test("fuzz: reports a response that does not fit its schema", async () => {
   const invalid = report.findings.filter((f) => f.kind === "invalid-response");
 
   assertEquals(invalid.length > 0, true);
-  assertEquals(invalid[0].step, "exchange");
-  assertStringIncludes(invalid[0].issue, "token_type");
+  assertEquals(invalid[0]!.step, "exchange");
+  assertStringIncludes(invalid[0]!.issue, "token_type");
   // No walk got past the exchange.
   assertEquals(report.covered.includes("refresh"), false);
   assertEquals(report.covered.includes("revoke"), false);
@@ -318,7 +318,11 @@ Deno.test("fuzz: without renewing, a rotating server declines the second refresh
   // server answers `invalid_grant`. That is a valid response of the step,
   // so it is no finding. It is counted: an allowed `refresh` was declined.
   assertEquals(report.findings, [], formatFuzzReport(report));
-  assertEquals(report.declined.refresh > 0, true, formatFuzzReport(report));
+  assertEquals(
+    (report.declined.refresh ?? 0) > 0,
+    true,
+    formatFuzzReport(report),
+  );
 
   // With `refresh` renewing `exchange`, the same server declines none.
   const following = await fuzzOAuth({ rotatesRefreshTokens: true }, 1);

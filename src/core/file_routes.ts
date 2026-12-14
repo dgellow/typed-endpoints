@@ -61,9 +61,9 @@ export type PathSegment =
 export function parseApiPath(apiPath: string): PathSegment[] {
   return apiPath.split("/").filter((s) => s !== "").map((segment) => {
     const rest = /^\[\.\.\.(\w+)\]$/.exec(segment);
-    if (rest) return { kind: "rest", name: rest[1] };
+    if (rest?.[1]) return { kind: "rest", name: rest[1] };
     const param = /^\[(\w+)\]$/.exec(segment);
-    if (param) return { kind: "param", name: param[1] };
+    if (param?.[1]) return { kind: "param", name: param[1] };
     return { kind: "static", value: segment };
   });
 }

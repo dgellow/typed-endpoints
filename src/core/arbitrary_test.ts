@@ -40,7 +40,7 @@ const TreeSchema: z.ZodType<Tree> = z.object({
   },
 });
 
-const SCHEMAS: Record<string, z.ZodType> = {
+const SCHEMAS = {
   string: z.string(),
   "string min/max": z.string().min(2).max(5),
   "string length": z.string().length(4),
@@ -149,7 +149,7 @@ const SCHEMAS: Record<string, z.ZodType> = {
     item: z.object({ id: z.uuid() }),
   }).response,
   "page pagination query": page.paginated({ item: z.string() }).query,
-};
+} satisfies Record<string, z.ZodType>;
 
 for (const [name, schema] of Object.entries(SCHEMAS)) {
   Deno.test(`arbitrary: ${name}`, () => {

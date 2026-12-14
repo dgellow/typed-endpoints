@@ -81,12 +81,13 @@ Deno.test("a returned value that the schema rejects is a 500, logged, not leaked
   assertEquals(await response.json(), { error: "Internal Server Error" });
   assertEquals(errors.length, 1);
   assertEquals(
-    errors[0][0],
+    errors[0]![0],
     "GET /users/1: the handler returned a value that does not match the response schema:",
   );
   // The issues name the fields; they stay in the log.
   assertEquals(
-    (errors[0][1] as { path: string[] }[]).map((issue) => issue.path[0]).sort(),
+    (errors[0]![1] as { path: string[] }[]).map((issue) => issue.path[0])
+      .sort(),
     ["email", "id"],
   );
 });
@@ -468,7 +469,7 @@ Deno.test("fail(): a body the declared schema rejects is a 500, logged, not sent
   assertEquals(await response.json(), { error: "Internal Server Error" });
   assertEquals(errors.length, 1);
   assertEquals(
-    errors[0][0],
+    errors[0]![0],
     "GET /users/7: the handler failed with a body that does not match the schema declared for 404:",
   );
 });

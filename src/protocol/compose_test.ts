@@ -634,7 +634,7 @@ Deno.test("fromEndpoint infers the merged request and the response type", async 
     userId: "u1",
     limit: 5,
   });
-  const firstId: string = posts[0].id;
+  const firstId: string = posts[0]!.id;
   assertEquals(firstId, "p1");
 
   await assertRejects(() =>

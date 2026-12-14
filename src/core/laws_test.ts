@@ -109,7 +109,7 @@ function paths(report: ResourceLawsReport, name: ResourceLaw): string[] {
   const all = law(report, name).violations.flatMap((violation) =>
     violation.differences.map((difference) => difference.path)
   );
-  return [...new Set(all.map((path) => path.split(".")[0]))].sort();
+  return [...new Set(all.map((path) => path.split(".")[0]!))].sort();
 }
 
 // =============================================================================
@@ -146,9 +146,9 @@ Deno.test("laws: a PUT that drops a field fails put-get, and only it", async () 
 
   // The first violation says what was put and what was read.
   const [violation] = law(report, "put-get").violations;
-  assertEquals(violation.exchanges.map((e) => e.method), ["PUT", "GET"]);
-  const put = violation.exchanges[0].body as Body;
-  for (const difference of violation.differences) {
+  assertEquals(violation!.exchanges.map((e) => e.method), ["PUT", "GET"]);
+  const put = violation!.exchanges[0]!.body as Body;
+  for (const difference of violation!.differences) {
     const key = difference.path.split(".")[0] as keyof Body;
     assert(key in put, `${key} is a field of the body that was put`);
   }
@@ -163,11 +163,11 @@ Deno.test("laws: a PUT that merges fails put-put, and only it", async () => {
 
   const [violation] = law(report, "put-put").violations;
   assertEquals(
-    violation.exchanges.map((e) => e.method),
+    violation!.exchanges.map((e) => e.method),
     ["PUT", "GET", "PUT", "PUT", "GET"],
   );
   // The first and the last PUT carry the same body.
-  assertEquals(violation.exchanges[0].body, violation.exchanges[3].body);
+  assertEquals(violation!.exchanges[0]!.body, violation!.exchanges[3]!.body);
 });
 
 Deno.test("laws: a PUT that is not idempotent fails every law that puts", async () => {
@@ -195,8 +195,8 @@ Deno.test("laws: a PUT that resets what the body does not speak about fails get-
   const result = law(report, "get-put");
   assertEquals(result.held, 19);
   assertEquals(result.violations.length, 1);
-  assertEquals(result.violations[0].run, 0);
-  assertEquals(result.violations[0].differences, [
+  assertEquals(result.violations[0]!.run, 0);
+  assertEquals(result.violations[0]!.differences, [
     { path: "likes", expected: 3, actual: 0 },
   ]);
 });
@@ -358,8 +358,8 @@ Deno.test("laws: a view that is not a body leaves get-put unstated", async () =>
   assertEquals(result.violations, []);
   assertEquals(result.skips.length, 2);
   assert(
-    result.skips[0].reason.startsWith("the view is not a PUT body (author: "),
-    result.skips[0].reason,
+    result.skips[0]!.reason.startsWith("the view is not a PUT body (author: "),
+    result.skips[0]!.reason,
   );
 });
 
@@ -378,11 +378,11 @@ Deno.test("laws: a request the server refuses is reported, not compared", async 
   const result = law(report, "put-get");
   assertEquals(result.violations, []);
   assertEquals(result.refusals.length, 20);
-  const exchanges = result.refusals[0].exchanges;
+  const exchanges = result.refusals[0]!.exchanges;
   assertEquals(exchanges.length, 1);
-  assertEquals(exchanges[0].method, "PUT");
-  assertEquals(exchanges[0].status, 409);
-  assertEquals(exchanges[0].response, { error: "title is taken" });
+  assertEquals(exchanges[0]!.method, "PUT");
+  assertEquals(exchanges[0]!.status, 409);
+  assertEquals(exchanges[0]!.response, { error: "title is taken" });
 });
 
 // =============================================================================
@@ -524,7 +524,7 @@ Deno.test("laws: lists are compared by position and length; `*` ignores every me
   } as const;
 
   const report = await checkResourceLaws(handler, options);
-  assertEquals(law(report, "get-get").violations[0].differences, [
+  assertEquals(law(report, "get-get").violations[0]!.differences, [
     { path: "items.0.etag", expected: "e1", actual: "e2" },
     { path: "items.1", actual: { name: "b", etag: "f2" } },
   ]);
@@ -549,11 +549,11 @@ Deno.test("laws: the report names the law, the requests and the places", async (
   );
   assertEquals(lines[1], "  get-get: held in 20 of 20 runs");
   assert(
-    /^ {2}put-get: held in \d+ of 20 runs, violated in \d+$/.test(lines[2]),
+    /^ {2}put-get: held in \d+ of 20 runs, violated in \d+$/.test(lines[2]!),
   );
-  assert(/^ {4}run \d+: PUT \{.*\}, GET$/.test(lines[3]), lines[3]);
+  assert(/^ {4}run \d+: PUT \{.*\}, GET$/.test(lines[3]!), lines[3]);
   assert(
-    /^ {6}(tags|pinned)(\.\d+)?: put .*, read .*$/.test(lines[4]),
+    /^ {6}(tags|pinned)(\.\d+)?: put .*, read .*$/.test(lines[4]!),
     lines[4],
   );
 });

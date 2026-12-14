@@ -23,8 +23,9 @@ import {
 } from "../corpus/answers.ts";
 import { renderFastApi } from "../../src/python/index.ts";
 
-const [project] = Deno.args;
-if (!project) throw new Error("usage: corpus.ts <uv project>");
+const [rawProject] = Deno.args;
+if (!rawProject) throw new Error("usage: corpus.ts <uv project>");
+const project: string = rawProject;
 
 const PYTHON_TARGETS = ["fastapi", "python-client"] as const;
 const moduleOf = (name: string, target: Target) =>
@@ -68,7 +69,7 @@ try {
   for (
     const match of (await uv("ruff", "format", "--check", ...files))
       .matchAll(/^Would reformat: (.*)$/gm)
-  ) add(moduleOfFile(match[1]), "ruff-format");
+  ) add(moduleOfFile(match[1]!), "ruff-format");
 
   // Every rule of ruff.
   const lint = JSON.parse(

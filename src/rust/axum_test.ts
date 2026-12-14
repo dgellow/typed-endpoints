@@ -892,7 +892,7 @@ Deno.test("rust axum: a default function that is always Some says why it returns
   );
   // Not an `Option`: nothing to say.
   assertEquals(
-    lines[at("fn default_defaults_nullable_body_size()") - 1].startsWith(
+    lines[at("fn default_defaults_nullable_body_size()") - 1]?.startsWith(
       "#[allow",
     ),
     false,

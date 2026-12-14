@@ -141,10 +141,10 @@ Deno.test("selection: a nested select string types and shapes the response", asy
 
     // What was not selected is not there, for the compiler and the server.
     // @ts-expect-error `title` was not selected
-    void page.data[0].title;
+    void page.data[0]!.title;
     // @ts-expect-error `author.email` was not selected
-    void page.data[0].author.email;
-    assertEquals("title" in page.data[0], false);
+    void page.data[0]!.author.email;
+    assertEquals("title" in page.data[0]!, false);
   } finally {
     await close();
   }
@@ -193,9 +193,9 @@ Deno.test("selection: `*` is every property of its level", async () => {
         (Omit<Post, "author"> & { author: { name: string } })[]
       >
     >();
-    assertEquals(page.data[0].author, { name: "Ada" });
-    assertEquals(page.data[0].title, "Notes on the Analytical Engine");
-    assertEquals(page.data[0].comments.length, 2);
+    assertEquals(page.data[0]!.author, { name: "Ada" });
+    assertEquals(page.data[0]!.title, "Notes on the Analytical Engine");
+    assertEquals(page.data[0]!.comments.length, 2);
   } finally {
     await close();
   }
@@ -206,7 +206,7 @@ Deno.test("selection: without the parameter the response is complete", async () 
   try {
     const page = await client.posts.list();
     assertType<Equal<typeof page, { data: Post[]; total: number }>>();
-    assertEquals(page.data[1].title, "Compilers");
+    assertEquals(page.data[1]!.title, "Compilers");
 
     const limited = await client.posts.list({ query: { limit: 1 } });
     assertType<Equal<typeof limited, { data: Post[]; total: number }>>();
@@ -223,7 +223,7 @@ Deno.test("selection: a string the types do not pin down may select anything", a
     const page = await client.posts.list({ query: { select: chosen } });
 
     // Every property is optional, at every depth.
-    const first = page.data[0];
+    const first = page.data[0]!;
     assertType<Equal<typeof first.id, string | undefined>>();
     assertType<
       Equal<
@@ -309,7 +309,7 @@ Deno.test("selection: the server refuses what the types refuse", async () => {
         ["title(length)", '"title" has no fields to select'],
         ["id,author(name", 'missing ")" after "author("'],
         ["id,,title", "expected a field name"],
-      ]
+      ] as const
     ) {
       const error = await assertRejects(
         () => client.posts.list({ query: { select: select as string } }),

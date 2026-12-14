@@ -214,7 +214,7 @@ export const RESERVED_NAMES: readonly string[] = [
 export function importedNames(table: readonly ImportTable[]): string[] {
   return table.flatMap((section) =>
     section.flatMap(([module, names]) =>
-      names.length > 0 ? names : [module.split(".")[0]]
+      names.length > 0 ? names : [module.split(".")[0] ?? module]
     )
   );
 }
@@ -226,7 +226,7 @@ export function pascalCase(name: string): string {
     .split(/[^A-Za-z0-9]+/)
     .filter((word) => word !== "");
   const joined = words
-    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .map((word) => word.slice(0, 1).toUpperCase() + word.slice(1))
     .join("");
   return /^[0-9]/.test(joined) ? `_${joined}` : joined || "_";
 }
@@ -472,7 +472,7 @@ export class PythonModels {
       }
       const of = this.origins.get(origin.of);
       const text = of
-        ? `${of[0].toLowerCase()}${of.slice(1)}`
+        ? `${of.slice(0, 1).toLowerCase()}${of.slice(1)}`
         : `\`${origin.of}\``;
       this.originate(
         hint,
@@ -722,7 +722,7 @@ export class PythonModels {
       `the ${listed(named)} of ${of}`
     );
     const text = parts.join("; ");
-    const sentence = `${text[0].toUpperCase()}${text.slice(1)}.`;
+    const sentence = `${text.slice(0, 1).toUpperCase()}${text.slice(1)}.`;
     return {
       text: sentence,
       // For a list that does not fit on the first line: what it is, then
@@ -1042,7 +1042,7 @@ export class PythonModels {
   private originate(name: string, origin: string): void {
     if (this.origins.has(name)) return;
     this.origins.set(name, origin);
-    const inner = `${origin[0].toLowerCase()}${origin.slice(1)}`;
+    const inner = `${origin.slice(0, 1).toLowerCase()}${origin.slice(1)}`;
     this.origins.set(itemName(name), `An item of ${inner}`);
     this.origins.set(`${name}Value`, `A value of ${inner}`);
   }
@@ -1099,8 +1099,12 @@ function hoist(type: string): { type: string; constraints: string[] } {
   const members = splitTop(type, " | ");
   const others = members.filter((member) => member !== "None");
   if (others.length !== 1) return { type, constraints: [] };
-  const [only] = others;
-  if (!only.startsWith("Annotated[") || !only.endsWith("]")) {
+  const only = others[0];
+  if (
+    only === undefined ||
+    !only.startsWith("Annotated[") ||
+    !only.endsWith("]")
+  ) {
     return { type, constraints: [] };
   }
   const parts = splitTop(only.slice("Annotated[".length, -1), ", ");
@@ -1108,8 +1112,9 @@ function hoist(type: string): { type: string; constraints: string[] } {
   if (parts.length !== 2 || !/^Field\(.*\)$/.test(field)) {
     return { type, constraints: [] };
   }
+  const baseType = parts[0] ?? only;
   return {
-    type: members.map((member) => member === only ? parts[0] : member).join(
+    type: members.map((member) => member === only ? baseType : member).join(
       " | ",
     ),
     constraints: splitTop(field.slice("Field(".length, -1), ", "),

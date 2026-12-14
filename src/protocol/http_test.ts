@@ -157,9 +157,9 @@ Deno.test("createHttpExecutor makes HTTP request with correct method and path", 
   await session.execute("login", { username: "alice", password: "secret" });
 
   assertEquals(requestLog.length, 1);
-  assertEquals(requestLog[0].url, "https://api.example.com/api/auth/login");
-  assertEquals(requestLog[0].method, "POST");
-  assertEquals(requestLog[0].body, { username: "alice", password: "secret" });
+  assertEquals(requestLog[0]!.url, "https://api.example.com/api/auth/login");
+  assertEquals(requestLog[0]!.method, "POST");
+  assertEquals(requestLog[0]!.body, { username: "alice", password: "secret" });
 });
 
 Deno.test("createHttpExecutor uses operationId to find route", async () => {
@@ -383,12 +383,12 @@ Deno.test("createHttpExecutor auto-injects auth token from previous step", async
   });
 
   // First request (login) shouldn't have auth
-  assertEquals(headerLog[0].authorization, null);
+  assertEquals(headerLog[0]!.authorization, null);
 
   await s1.execute("getProfile", {});
 
   // Second request should have auth token from login response
-  assertEquals(headerLog[1].authorization, "Bearer my-secret-token");
+  assertEquals(headerLog[1]!.authorization, "Bearer my-secret-token");
 });
 
 Deno.test("createHttpExecutor supports custom auth header name and prefix", async () => {
@@ -443,7 +443,7 @@ Deno.test("createHttpExecutor supports custom auth header name and prefix", asyn
 
   await s1.execute("getProfile", {});
 
-  assertEquals(headerLog[1]["x-api-key"], "api-key-12345");
+  assertEquals(headerLog[1]!["x-api-key"], "api-key-12345");
 });
 
 Deno.test("createHttpExecutor supports nested token path", async () => {
@@ -810,9 +810,9 @@ Deno.test("createHttpExecutor includes default headers", async () => {
   const session = createSession(authProtocol, executor);
   await session.execute("login", { username: "x", password: "y" });
 
-  assertEquals(headerLog[0]["X-Client-Version"], "1.0.0");
-  assertEquals(headerLog[0]["X-Request-ID"], "req-123");
-  assertEquals(headerLog[0]["Content-Type"], "application/json");
+  assertEquals(headerLog[0]!["X-Client-Version"], "1.0.0");
+  assertEquals(headerLog[0]!["X-Request-ID"], "req-123");
+  assertEquals(headerLog[0]!["Content-Type"], "application/json");
 });
 
 // =============================================================================
@@ -1148,7 +1148,7 @@ Deno.test("createHttpExecutor answers a declared error status as a response", as
   const executor = createHttpExecutor(proto, {
     baseUrl: "https://api.example.com",
     fetch: (input) =>
-      Promise.resolve(answers[String(input).split("/").at(-1)!]()),
+      Promise.resolve(answers[String(input).split("/").at(-1)!]!()),
   });
   const context = { protocol: "Items", history: [], responses: {} };
   const get = (id: string) => executor.execute("get", { id }, context);

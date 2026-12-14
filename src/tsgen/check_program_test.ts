@@ -108,7 +108,7 @@ Deno.test("check program: rows in Zod's order, with what they stop", () => {
   );
   // A flag that changes nothing for `test()` is not kept.
   const [regex] = checkProgram(z.string().regex(/a/gi)) ?? [];
-  assertEquals(regex.check === "pattern" && regex.flags, "i");
+  assertEquals(regex?.check === "pattern" && regex.flags, "i");
   assertEquals(checkProgram(z.string()), undefined);
 });
 
