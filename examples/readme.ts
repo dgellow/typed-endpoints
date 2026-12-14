@@ -8,6 +8,10 @@
  */
 
 import { z } from "zod";
+import type {
+  ProtocolRecord,
+  ServerProtocolStore,
+} from "@dgellow/typed-endpoints/protocol/server";
 
 // =============================================================================
 // Users and posts
@@ -187,4 +191,64 @@ export function create(body: z.output<typeof NoteBody>): Note {
 /** Whether the server has too much to do to take a note. */
 export function overloaded(): boolean {
   return false;
+}
+
+// =============================================================================
+// Project ownership and in-memory server protocol store
+// =============================================================================
+
+const projectOwners = new Map<string, string>([["p1", "1"]]);
+
+/** Owner user id of a project, if the project exists. */
+export function getProjectOwner(projectId: string): string | undefined {
+  return projectOwners.get(projectId);
+}
+
+/** Per-key serialized in-memory store for server protocol examples. */
+export function memoryProtocolStore<
+  TKey extends string,
+  TPhase extends string,
+  TBasis,
+  TFacts extends object,
+>(): ServerProtocolStore<TKey, TPhase, TBasis, TFacts> {
+  const records = new Map<TKey, ProtocolRecord<TPhase, TBasis, TFacts>>();
+  const tails = new Map<TKey, Promise<void>>();
+
+  return {
+    async transact<TResult>(
+      key: TKey,
+      fn: (
+        current: ProtocolRecord<TPhase, TBasis, TFacts> | null,
+      ) =>
+        | {
+          readonly record: ProtocolRecord<TPhase, TBasis, TFacts> | null;
+          readonly result: TResult;
+        }
+        | Promise<{
+          readonly record: ProtocolRecord<TPhase, TBasis, TFacts> | null;
+          readonly result: TResult;
+        }>,
+    ): Promise<TResult> {
+      const prior = tails.get(key) ?? Promise.resolve();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const currentTail = prior.then(() => gate);
+      tails.set(key, currentTail);
+      await prior;
+      try {
+        const outcome = await fn(records.get(key) ?? null);
+        if (outcome.record === null) {
+          records.delete(key);
+        } else {
+          records.set(key, outcome.record);
+        }
+        return outcome.result;
+      } finally {
+        if (tails.get(key) === currentTail) tails.delete(key);
+        release();
+      }
+    },
+  };
 }

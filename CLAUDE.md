@@ -94,7 +94,8 @@ src/
 ├── core/           # Shared types, request validation, OpenAPI generation
 │   ├── routes.ts   # Route discovery (routeSources()), path conversion, operationId derivation
 │   ├── path_segment.ts # pathSegment(), pathRest(): a path parameter in a URL; refuses "", "." and ".."
-│   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + SSE for any framework
+│   ├── policy.ts   # EndpointPolicy, definePolicy(), scopePolicy(), evaluatePolicy(), createCapabilityMint()
+│   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + policies + SSE for any framework
 │   ├── file_routes.ts # loadFileRoutes(), path formatting for routers
 │   ├── generated_file.ts # writeGenerated(): a generated file replaced whole, written only when it changes
 │   ├── module_api.ts # readModuleApi(): handler object, per-method exports, default export; importRouteApi(), the one importer of the generators
@@ -115,7 +116,8 @@ src/
 │   ├── mapping.ts  # Declarative field mappings: fromStep()
 │   ├── client.ts   # Type-safe session execution
 │   ├── plan.ts     # PlanOf/ResultOf, runPlan(): runs sequence/repeat/choice/branch/parallel
-│   ├── fuzz.ts     # fuzzProtocol(): sends the calls a protocol forbids to an executor
+│   ├── fuzz.ts     # fuzzProtocol(): forbidden probes, invariants, faults, YieldController interleaving
+│   ├── server.ts   # serverProtocol(), createServerProtocolEngine(): concurrent, basis-fenced server state machines
 │   ├── errors.ts   # ProtocolError hierarchy thrown by sessions
 │   ├── introspect.ts # Zod schema path lookup used by validateProtocol()
 │   ├── http.ts     # HTTP executor for real endpoints
@@ -162,10 +164,12 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   that a caller under `exactOptionalPropertyTypes` can forward a value it may
   not have. `deno.json` turns that option on for every check;
   `src/exact_optional_test.ts` scans the published sources for the rule
-- `deno.json` also sets `noImplicitReturns`. `ok()` and `fail()` return
-  `Answer<…>` (`& void`) so that a handler may fall off its end after one; an
-  endpoint without `response` then checks its answers through the rest parameter
-  of `endpoint()` (`CheckAnswers`), since `void` would admit any
+- `deno.json` also sets `noImplicitReturns` and `noUncheckedIndexedAccess` (and
+  `scripts/check-framework-types` enables `exactOptionalPropertyTypes` and
+  `noUncheckedIndexedAccess` too). `ok()` and `fail()` return `Answer<…>`
+  (`& void`) so that a handler may fall off its end after one; an endpoint
+  without `response` then checks its answers through the rest parameter of
+  `endpoint()` (`CheckAnswers`), since `void` would admit any
 - Step types use `__kind` discriminant for tagged unions
 - Type parameters preserve literal types (use `const` generic modifier)
 - `// deno-lint-ignore no-explicit-any` where variance compatibility requires it
@@ -184,8 +188,9 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   never sent
 - A framework integration is a thin wrapper around `core/handlers.ts`
   (`defineIntegration()`). It describes the framework's handler argument by the
-  members it reads (no dependency on the framework) and offers a `with…<T>()`
-  factory for the framework's real type
+  members it reads (no dependency on the framework), offers a `with…<T>()`
+  factory for the framework's real type, and exposes `.withPolicy()` (making
+  `policy` required on every endpoint at compile time and checked at build time)
 - Route modules expose definitions in one of three shapes
   (`core/module_api.ts`): a `handler` object with `__apiDef`, per-method exports
   carrying `__methodDef`, or a default export whose method is in the file name
@@ -202,6 +207,22 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   and states the responses it can follow with `when`, not with `z.never()`
 - Type-level guarantees are tested with `@ts-expect-error`; an unused directive
   fails the type-check
+
+## Key Concepts (Endpoint Policies and Capabilities)
+
+`src/core/policy.ts` splits endpoint authorization around Zod request parsing:
+Stage 1 (`policy.authenticate(context)`) runs before reading or validating the
+body so unauthenticated requests never reach Zod; Stage 2 parses `params`,
+`query`, `headers` and `body` once; Stage 3 (`scopePolicy()` or inline
+`authorize` on `endpoint()`) runs against the typed, defaulted values and hands
+its non-refusal return value to `handler(ctx, validated, capability)`.
+`EndpointPolicy` keeps post-Zod authorizers behind `[POLICY_AUTHORIZE]` so
+`TCapability` remains covariant (`out TCapability`). `createCapabilityMint()`
+combines a phantom brand symbol (`Capability<TTag, TValue>`) with a `WeakSet`
+provenance check (`mint.is()` / `mint.verify()`). Named policies surface as
+`x-policy` in OpenAPI, `policy` on `ContractOperation`, and `policy` in
+generated `Api` types; `evaluatePolicy()` runs the same pipeline on non-HTTP
+transports.
 
 ## Key Concepts (Typed Client)
 
@@ -438,7 +459,22 @@ N. TypeScript can't express dependent types, so:
   sends, at every state, the calls forbidden there (`before-dependency`,
   `wrong-variant`, `revoked`, `forged`) to the executor. A forbidden call the
   server accepts is a finding; so is an allowed call it refuses, which usually
-  means the protocol under-declares (a missing `revoking`)
+  means the protocol under-declares (a missing `revoking`). `invariant` checks
+  domain state after every call (`invariant-violated`), `faults` injects seeded
+  out-of-band events (`revokes` invalidates walk steps), and `interleave`
+  (`YieldController`) parks an async step mid-`await` to fire concurrent calls,
+  probes or faults for TOCTOU discovery
+- **Server protocols**: `serverProtocol()` and `createServerProtocolEngine()`
+  (`src/protocol/server.ts`) run persisted, concurrent entity lifecycles keyed
+  by `TKey` against a serialized `ServerProtocolStore`. Facts (`defineFact()`)
+  are stamped with the `basisId` on which they were established and become
+  inactive when `basisId` moves unless renewed via `allowFactRenewal` +
+  `renewOnBasisChange`. Transitions execute in three stages
+  (`capture -> async
+  effect -> fenced apply`), stamping facts with the
+  captured basis by default and minting an unforgeable `TransitionProof`
+  capability (with structural fact entailment via `verifiedFactSet`) only inside
+  the exclusive apply fence
 - **Revocation**: `revoking(step, names)` removes steps from `TDone`/`TSeen` and
   their responses from the session. The types follow the returned session;
   `createSession(..., { singleUse: true })` refuses the earlier value at runtime
