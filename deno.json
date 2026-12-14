@@ -32,6 +32,7 @@
     "./nitro": "./src/integrations/nitro.ts",
     "./vite": "./src/integrations/vite.ts",
     "./client": "./src/client/index.ts",
+    "./policy": "./src/core/policy.ts",
     "./protocol": "./src/protocol/index.ts",
     "./contract": "./src/contract/index.ts",
     "./python": "./src/python/index.ts",

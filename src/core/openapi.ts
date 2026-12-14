@@ -23,7 +23,7 @@ import {
   routeSources,
 } from "./routes.ts";
 
-/** Extended method def that may include pagination metadata */
+/** Extended method def that may include pagination or policy metadata */
 interface MethodDefWithPagination extends
   ApiMethodDef<
     z.ZodType | undefined,
@@ -31,6 +31,7 @@ interface MethodDefWithPagination extends
     z.ZodType | undefined
   > {
   readonly __pagination?: AnyPaginationMeta | undefined;
+  readonly policy?: { readonly name: string } | undefined;
 }
 
 extendZodWithOpenApi(z);
@@ -547,6 +548,11 @@ function registerEndpoint(
   // Add pagination extension if present
   if (def.__pagination) {
     pathDef["x-pagination"] = def.__pagination;
+  }
+
+  // Add endpoint policy name extension if present
+  if (def.policy?.name) {
+    pathDef["x-policy"] = def.policy.name;
   }
 
   registry.registerPath(pathDef);

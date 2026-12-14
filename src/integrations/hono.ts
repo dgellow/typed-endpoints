@@ -30,7 +30,11 @@
  * @module
  */
 
-import { defineIntegration, type Integration } from "../core/handlers.ts";
+import {
+  defineIntegration,
+  type Integration,
+  type ProtectedIntegration,
+} from "../core/handlers.ts";
 import { formatApiPath, loadFileRoutes } from "../core/file_routes.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
@@ -41,7 +45,24 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -92,6 +113,16 @@ export const sseEndpoint: HonoIntegration["sseEndpoint"] =
 /** Create Hono handlers with automatic validation, one per method. */
 export const createApiHandlers: HonoIntegration["createApiHandlers"] =
   integration.createApiHandlers;
+
+/**
+ * Like `withContext<TContext>()`, except every endpoint must declare a
+ * `policy`.
+ */
+export function withPolicy<
+  TContext extends HonoContext = HonoContext,
+>(): ProtectedIntegration<TContext> {
+  return withContext<TContext>().withPolicy();
+}
 
 /**
  * Hono's path for a file-route path: `/users/[id]` is `/users/:id`, and a

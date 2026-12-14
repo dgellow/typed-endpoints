@@ -35,8 +35,10 @@
 import {
   defineIntegration,
   type Integration,
+  type ProtectedIntegration,
   type RouteHandler,
 } from "../core/handlers.ts";
+import type { EndpointPolicy } from "../core/policy.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
 export type {
@@ -46,8 +48,25 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
   RouteHandler,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -70,6 +89,24 @@ export interface H3EventLike {
   };
 }
 
+/** The policy-enforcing helpers of the Nitro integration. */
+export interface ProtectedNitroIntegration<TEvent extends H3EventLike>
+  extends ProtectedIntegration<TEvent> {
+  /**
+   * Create the event handler of a route file whose name states the method,
+   * requiring an explicit `policy` on the endpoint definition.
+   */
+  createHandler<
+    TDef extends {
+      // deno-lint-ignore no-explicit-any
+      readonly policy: EndpointPolicy<TEvent, any, any>;
+      readonly handler: unknown;
+    },
+  >(
+    def: TDef,
+  ): RouteHandler<TEvent, [], TDef>;
+}
+
 /** The helpers of the Nitro integration. */
 export interface NitroIntegration<TEvent extends H3EventLike>
   extends Integration<TEvent> {
@@ -81,6 +118,12 @@ export interface NitroIntegration<TEvent extends H3EventLike>
   createHandler<TDef extends { readonly handler: unknown }>(
     def: TDef,
   ): RouteHandler<TEvent, [], TDef>;
+
+  /**
+   * The same helpers, where every `endpoint()`, `sseEndpoint()`,
+   * `createHandler()`, and `createApiHandlers()` entry must declare a `policy`.
+   */
+  withPolicy(): ProtectedNitroIntegration<TEvent>;
 }
 
 /**
@@ -95,24 +138,49 @@ export function withEvent<
     params: (event) => event.context.params,
   }, { hiddenApiDef: true });
 
+  const makeHandler = <TDef extends { readonly handler: unknown }>(
+    def: TDef,
+  ): RouteHandler<TEvent, [], TDef> => {
+    // The definition does not say the method; the request does.
+    const byMethod = new Map<string, (event: TEvent) => Promise<Response>>();
+    const handler = (event: TEvent): Promise<Response> => {
+      const method = event.req.method.toUpperCase();
+      let handle = byMethod.get(method);
+      if (!handle) {
+        const built = base.createApiHandlers({ [method]: def })[method];
+        if (!built) {
+          throw new Error(`Failed to build handler for method ${method}`);
+        }
+        handle = built;
+        byMethod.set(method, handle);
+      }
+      return handle(event);
+    };
+
+    const { handler: _, authorize: __, ...methodDef } = def as Record<
+      string,
+      unknown
+    >;
+    Object.defineProperty(handler, "__methodDef", { value: methodDef });
+    return handler as RouteHandler<TEvent, [], TDef>;
+  };
+
   return {
     ...base,
-    createHandler<TDef extends { readonly handler: unknown }>(def: TDef) {
-      // The definition does not say the method; the request does.
-      const byMethod = new Map<string, (event: TEvent) => Promise<Response>>();
-      const handler = (event: TEvent): Promise<Response> => {
-        const method = event.req.method.toUpperCase();
-        let handle = byMethod.get(method);
-        if (!handle) {
-          handle = base.createApiHandlers({ [method]: def })[method];
-          byMethod.set(method, handle);
-        }
-        return handle(event);
+    createHandler: makeHandler,
+    withPolicy(): ProtectedNitroIntegration<TEvent> {
+      const protectedBase = base.withPolicy();
+      return {
+        ...protectedBase,
+        createHandler(def) {
+          if (!("policy" in def) || !def.policy) {
+            throw new Error(
+              "createHandler: protected integration requires a `policy` on every endpoint",
+            );
+          }
+          return makeHandler(def);
+        },
       };
-
-      const { handler: _, ...methodDef } = def;
-      Object.defineProperty(handler, "__methodDef", { value: methodDef });
-      return handler as RouteHandler<TEvent, [], TDef>;
     },
   };
 }
@@ -137,3 +205,12 @@ export const createHandler: DefaultNitroIntegration["createHandler"] =
 /** Create event handlers with automatic validation, one per method. */
 export const createApiHandlers: DefaultNitroIntegration["createApiHandlers"] =
   integration.createApiHandlers;
+
+/**
+ * Like `withEvent<TEvent>()`, except every endpoint must declare a `policy`.
+ */
+export function withPolicy<
+  TEvent extends H3EventLike = H3EventLike,
+>(): ProtectedNitroIntegration<TEvent> {
+  return withEvent<TEvent>().withPolicy();
+}

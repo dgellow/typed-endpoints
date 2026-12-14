@@ -173,6 +173,7 @@ export {
   type DeclaredFailure,
   type DeclaredSuccess,
   defineIntegration,
+  defineProtectedIntegration,
   fail,
   Failure,
   type HandlerMethodDef,
@@ -181,6 +182,7 @@ export {
   type HandlerSseMethodDef,
   type Integration,
   ok,
+  type ProtectedIntegration,
   type RawParams,
   Reply,
   type RequestAccess,
@@ -188,6 +190,24 @@ export {
   Success,
   withHeaders,
 } from "./core/handlers.ts";
+
+// Endpoint policies and capability witnesses
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "./core/policy.ts";
 
 // Route file layouts
 export {
@@ -206,6 +226,7 @@ export {
   type FreshApiMethodDef,
   type FreshSseMethodDef,
   sseEndpoint,
+  withPolicy,
   withState,
 } from "./integrations/fresh.ts";
 

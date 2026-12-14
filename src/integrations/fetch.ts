@@ -50,7 +50,24 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -89,6 +106,12 @@ export const sseEndpoint: FetchIntegration["sseEndpoint"] =
  */
 export const createApiHandlers: FetchIntegration["createApiHandlers"] =
   integration.createApiHandlers;
+
+/**
+ * The fetch integration helpers, where every endpoint must declare a `policy`.
+ */
+export const withPolicy: FetchIntegration["withPolicy"] =
+  integration.withPolicy;
 
 /** A handler of the router: the request and the path parameters. */
 export type RouteHandler = (
@@ -152,8 +175,7 @@ function match(
   parts: readonly string[],
 ): Record<string, string> | undefined {
   const params: Record<string, string> = {};
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i];
+  for (const [i, segment] of segments.entries()) {
     if (segment.kind === "rest") {
       params[segment.name] = parts.slice(i).join("/");
       return params;

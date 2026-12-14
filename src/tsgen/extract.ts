@@ -78,6 +78,8 @@ export interface ExtractedMethod {
   readonly keepAlive?: number | undefined;
   /** The status of a success, when the endpoint sets one. */
   readonly status?: number | undefined;
+  /** Name of the `EndpointPolicy` declared on the endpoint, if any. */
+  readonly policy?: string | undefined;
 }
 
 /** A JSON Schema document (draft 2020-12). */
@@ -162,6 +164,7 @@ interface MethodDefLike {
   readonly tags?: readonly string[] | undefined;
   readonly keepAlive?: number | undefined;
   readonly status?: number | undefined;
+  readonly policy?: { readonly name?: string | undefined } | undefined;
 }
 
 /**
@@ -455,6 +458,7 @@ export async function extractRoutes(
           { keepAlive: def.keepAlive }),
         ...(!def.events && def.status !== undefined &&
           { status: def.status }),
+        ...(def.policy?.name && { policy: def.policy.name }),
       };
     }
 

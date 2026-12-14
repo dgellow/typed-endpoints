@@ -99,6 +99,8 @@ export interface ContractOperation {
   readonly description?: string | undefined;
   /** Tags. */
   readonly tags?: readonly string[] | undefined;
+  /** Name of the `EndpointPolicy` declared on the operation, if any. */
+  readonly policy?: string | undefined;
 }
 
 /** Every operation of a set of routes. */
@@ -171,6 +173,7 @@ export async function generateContract(
       ...(endpoint.summary && { summary: endpoint.summary }),
       ...(endpoint.description && { description: endpoint.description }),
       ...(endpoint.tags && { tags: endpoint.tags }),
+      ...(endpoint.policy && { policy: endpoint.policy }),
     });
   }
 

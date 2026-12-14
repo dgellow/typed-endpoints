@@ -46,6 +46,24 @@ export const nextTypedGet: NextRouteHandler = nextTyped.createApiHandlers({
   }),
 }).GET;
 
+const nextProtected = nextTyped.withPolicy();
+const nextPolicy = next.definePolicy({
+  name: "next-auth",
+  authenticate: (request: NextRequest) => ({ host: request.nextUrl.host }),
+});
+export const nextProtectedGet: NextRouteHandler = nextProtected
+  .createApiHandlers({
+    GET: nextProtected.endpoint({
+      policy: nextPolicy,
+      handler: (_request, _v, cap) => Response.json({ host: cap.host }),
+    }),
+  }).GET;
+const _nextMissingPolicy = () => {
+  // @ts-expect-error Protected integration requires a policy
+  nextProtected.endpoint({ handler: () => new Response() });
+};
+void _nextMissingPolicy;
+
 // -----------------------------------------------------------------------------
 // SvelteKit: RequestHandler = (event: RequestEvent) => Response
 // -----------------------------------------------------------------------------
@@ -63,6 +81,19 @@ export const svelteTypedGet: RequestHandler = svelteTyped.createApiHandlers({
     handler: (event) => Response.json({ route: event.route.id }),
   }),
 }).GET;
+
+const svelteProtected = sveltekit.withPolicy<RequestEvent>();
+const sveltePolicy = sveltekit.definePolicy({
+  name: "svelte-auth",
+  authenticate: (event: RequestEvent) => ({ route: event.route.id }),
+});
+export const svelteProtectedGet: RequestHandler = svelteProtected
+  .createApiHandlers({
+    GET: svelteProtected.endpoint({
+      policy: sveltePolicy,
+      handler: (_event, _v, cap) => Response.json(cap),
+    }),
+  }).GET;
 
 // -----------------------------------------------------------------------------
 // Astro: APIRoute = (context: APIContext) => Response
@@ -82,6 +113,18 @@ export const astroTypedGet: APIRoute = astroTyped.createApiHandlers({
   }),
 }).GET;
 
+const astroProtected = astro.withPolicy<APIContext>();
+const astroPolicy = astro.definePolicy({
+  name: "astro-auth",
+  authenticate: (context: APIContext) => ({ site: String(context.site) }),
+});
+export const astroProtectedGet: APIRoute = astroProtected.createApiHandlers({
+  GET: astroProtected.endpoint({
+    policy: astroPolicy,
+    handler: (_context, _v, cap) => Response.json(cap),
+  }),
+}).GET;
+
 // -----------------------------------------------------------------------------
 // Hono: Handler = (c: Context) => Response
 // -----------------------------------------------------------------------------
@@ -97,6 +140,18 @@ const honoTyped = hono.withContext<Context>();
 export const honoTypedGet: Handler = honoTyped.createApiHandlers({
   GET: honoTyped.endpoint({
     handler: (c) => c.json({ path: c.req.path }),
+  }),
+}).GET;
+
+const honoProtected = hono.withPolicy<Context>();
+const honoPolicy = hono.definePolicy({
+  name: "hono-auth",
+  authenticate: (c: Context) => ({ path: c.req.path }),
+});
+export const honoProtectedGet: Handler = honoProtected.createApiHandlers({
+  GET: honoProtected.endpoint({
+    policy: honoPolicy,
+    handler: (c, _v, cap) => c.json(cap),
   }),
 }).GET;
 
@@ -122,3 +177,23 @@ export const h3TypedGet: EventHandler = h3Typed.createApiHandlers({
     handler: (event) => Response.json({ path: event.url.pathname }),
   }),
 }).GET;
+
+const h3Protected = nitro.withPolicy<H3Event>();
+const h3Policy = nitro.definePolicy({
+  name: "nitro-auth",
+  authenticate: (event: H3Event) => ({ path: event.url.pathname }),
+});
+export const h3ProtectedDefault: EventHandler = h3Protected.createHandler(
+  h3Protected.endpoint({
+    policy: h3Policy,
+    params,
+    handler: (_event, v, cap) => Response.json({ id: v.params.id, ...cap }),
+  }),
+);
+const _h3MissingPolicy = () => {
+  // @ts-expect-error Protected Nitro createHandler requires a policy
+  h3Protected.createHandler(nitro.endpoint({
+    handler: () => new Response(),
+  }));
+};
+void _h3MissingPolicy;

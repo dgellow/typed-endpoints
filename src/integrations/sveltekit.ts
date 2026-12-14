@@ -29,7 +29,11 @@
  * @module
  */
 
-import { defineIntegration, type Integration } from "../core/handlers.ts";
+import {
+  defineIntegration,
+  type Integration,
+  type ProtectedIntegration,
+} from "../core/handlers.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
 export type {
@@ -39,7 +43,24 @@ export type {
   Handlers,
   HandlerSseMethodDef,
   Integration,
+  ProtectedIntegration,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -90,3 +111,12 @@ export const sseEndpoint: SvelteKitIntegration["sseEndpoint"] =
  */
 export const createApiHandlers: SvelteKitIntegration["createApiHandlers"] =
   integration.createApiHandlers;
+
+/**
+ * Like `withEvent<TEvent>()`, except every endpoint must declare a `policy`.
+ */
+export function withPolicy<
+  TEvent extends SvelteKitEvent = SvelteKitEvent,
+>(): ProtectedIntegration<TEvent> {
+  return withEvent<TEvent>().withPolicy();
+}

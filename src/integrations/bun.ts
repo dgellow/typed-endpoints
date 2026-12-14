@@ -39,12 +39,13 @@
 import type { z } from "zod";
 import type { ResponsesDef, SseEventDef } from "../core/types.ts";
 import {
-  buildHandlers,
-  type CheckAnswers,
+  defineIntegration,
   type HandlerMethodDef,
   type Handlers,
   type HandlerSseMethodDef,
+  type Integration,
 } from "../core/handlers.ts";
+import type { EndpointPolicy } from "../core/policy.ts";
 import { formatApiPath, loadFileRoutes } from "../core/file_routes.ts";
 
 export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
@@ -54,7 +55,25 @@ export type {
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  Integration,
+  ProtectedIntegration,
 } from "../core/handlers.ts";
+export {
+  type AnyPolicyRefusal,
+  type Capability,
+  type CapabilityMint,
+  createCapabilityMint,
+  definePolicy,
+  type EndpointPolicy,
+  evaluatePolicy,
+  isPolicyRefusal,
+  PolicyRefusal,
+  policyRefusalResponse,
+  type PostZodAuthorizer,
+  refusePolicy,
+  type ResolvedCapability,
+  scopePolicy,
+} from "../core/policy.ts";
 export {
   type DeclaredFailure,
   type DeclaredSuccess,
@@ -87,6 +106,12 @@ export type BunApiMethodDef<
   TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
   TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<BunRequest, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<BunRequest, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > = HandlerMethodDef<
   BunRequest,
   TBodySchema,
@@ -95,53 +120,10 @@ export type BunApiMethodDef<
   TResponseSchema,
   TResponses,
   TResponseHeaders,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 >;
-
-/**
- * Define an API endpoint with full type inference for the handler.
- *
- * Zero runtime cost: returns its argument. It exists so that the schemas
- * type the `validated` argument of the handler.
- */
-export function endpoint<
-  TBodySchema extends z.ZodType | undefined = undefined,
-  TQuerySchema extends z.ZodType | undefined = undefined,
-  TParamsSchema extends z.ZodType | undefined = undefined,
-  TResponseSchema extends z.ZodType | undefined = undefined,
-  const TResponses extends ResponsesDef | undefined = undefined,
-  TResponseHeaders extends z.ZodType | undefined = undefined,
-  THeadersSchema extends z.ZodType | undefined = undefined,
-  THandler = unknown,
->(
-  def:
-    & BunApiMethodDef<
-      TBodySchema,
-      TQuerySchema,
-      TParamsSchema,
-      TResponseSchema,
-      TResponses,
-      TResponseHeaders,
-      THeadersSchema
-    >
-    & { readonly handler: THandler },
-  ...answerTheEndpointDoesNotDeclare: CheckAnswers<
-    THandler,
-    TResponseSchema,
-    TResponses
-  >
-): BunApiMethodDef<
-  TBodySchema,
-  TQuerySchema,
-  TParamsSchema,
-  TResponseSchema,
-  TResponses,
-  TResponseHeaders,
-  THeadersSchema
->;
-export function endpoint(def: unknown): unknown {
-  return def;
-}
 
 /** SSE method definition whose generator receives Bun's request. */
 export type BunSseMethodDef<
@@ -149,32 +131,48 @@ export type BunSseMethodDef<
   TParamsSchema extends z.ZodType | undefined = undefined,
   TEvents extends SseEventDef = SseEventDef,
   THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<BunRequest, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<BunRequest, any, any>
+    | undefined,
+  TAuthorized = undefined,
 > = HandlerSseMethodDef<
   BunRequest,
   TQuerySchema,
   TParamsSchema,
   TEvents,
-  THeadersSchema
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
 >;
+
+/** What `createApiHandlers()` returns: one handler per defined method. */
+export type BunHandlers<TDef> = Handlers<BunRequest, TDef>;
+
+/** The helpers of the Bun integration. */
+export type BunIntegration = Integration<BunRequest>;
+
+const integration: BunIntegration = defineIntegration<BunRequest>({
+  request: (req) => req,
+  params: (req) => ({ ...req.params }),
+}, { hiddenApiDef: true });
+
+/**
+ * Define an API endpoint with full type inference for the handler.
+ *
+ * Zero runtime cost: returns its argument. It exists so that the schemas
+ * type the `validated` argument of the handler.
+ */
+export const endpoint: BunIntegration["endpoint"] = integration.endpoint;
 
 /**
  * Define an SSE endpoint with full type inference.
  *
  * Zero runtime cost: returns its argument.
  */
-export function sseEndpoint<
-  TQuerySchema extends z.ZodType | undefined = undefined,
-  TParamsSchema extends z.ZodType | undefined = undefined,
-  TEvents extends SseEventDef = SseEventDef,
-  THeadersSchema extends z.ZodType | undefined = undefined,
->(
-  def: BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema>,
-): BunSseMethodDef<TQuerySchema, TParamsSchema, TEvents, THeadersSchema> {
-  return def;
-}
-
-/** What `createApiHandlers()` returns: one handler per defined method. */
-export type BunHandlers<TDef> = Handlers<BunRequest, TDef>;
+export const sseEndpoint: BunIntegration["sseEndpoint"] =
+  integration.sseEndpoint;
 
 /**
  * Create a route object for `Bun.serve({ routes })` with automatic
@@ -183,14 +181,13 @@ export type BunHandlers<TDef> = Handlers<BunRequest, TDef>;
  * The definitions are attached as `__apiDef` for the generators. The
  * property is not enumerable, so the object has only method keys.
  */
-export function createApiHandlers<TDef extends Record<string, unknown>>(
-  apiDef: TDef,
-): BunHandlers<TDef> {
-  return buildHandlers<BunRequest, TDef>(apiDef, {
-    request: (req) => req,
-    params: (req) => ({ ...req.params }),
-  }, { hiddenApiDef: true });
-}
+export const createApiHandlers: BunIntegration["createApiHandlers"] =
+  integration.createApiHandlers;
+
+/**
+ * The Bun integration helpers, where every endpoint must declare a `policy`.
+ */
+export const withPolicy: BunIntegration["withPolicy"] = integration.withPolicy;
 
 /** A route object: handlers by HTTP method. */
 export type BunRouteHandlers = Readonly<
