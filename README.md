@@ -1925,10 +1925,23 @@ the method name cannot say it).
 
 - `delete(id, options?)` - DELETE resource; `delete(id, body, options?)` when
   the endpoint declares a body (needs the generated route table)
-- `subscribe(id?, options?)` - SSE subscription (returns AsyncIterable)
+- `head(id?, options?)` - HEAD probe (headers available via `head.result()` or
+  `head.raw()`)
+- `subscribe(id?, options?)` - SSE subscription (returns AsyncIterable; supports
+  `reconnectOnClose`, `maxReconnectDelay`, `onOpen`, `onDisconnect`)
+
+Every REST method also carries `.result(...)` (returning declared error statuses
+as typed values) and `.raw(...)` (returning
+`{ ok, status, headers,
+body, response }` without buffering `response.body` or
+throwing on non-2xx / `304` statuses). Raw `FormData`, `ReadableStream`
+(`duplex: "half"`), `Blob`, `ArrayBuffer`, `ArrayBufferView`, and
+`URLSearchParams` bodies are sent without JSON encoding, and binary responses
+decode to `Uint8Array`.
 
 The `id` argument exists when the route's path ends with a parameter. Options:
-`query`, `params` (path parameters other than the id), `signal`.
+`query`, `params` (path parameters other than the id), `headers`, `signal`,
+`credentials`, `redirect`, `timeoutMs`.
 
 A path parameter is one segment of the URL: a slash in it is encoded. A value
 that is empty, `.` or `..` is refused with a `TypeError` before any request is

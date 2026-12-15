@@ -179,6 +179,23 @@ export interface ServerProtocolStore<
   ): Promise<TResult>;
 
   /**
+   * Optional synchronous transaction entrypoint (for example wrapping
+   * `node:sqlite` `BEGIN IMMEDIATE`) enabling `engine.executeSync(...)` for
+   * pure-database zero-IO leaf transitions.
+   */
+  transactSync?:
+    | (<TResult>(
+      key: TKey,
+      fn: (
+        current: ProtocolRecord<TPhase, TBasis, TFacts> | null,
+      ) => {
+        readonly record: ProtocolRecord<TPhase, TBasis, TFacts> | null;
+        readonly result: TResult;
+      },
+    ) => TResult)
+    | undefined;
+
+  /**
    * Optional live-world observer (for example reading actual Git `HEAD` / tree
    * hashes on disk) called inside `transact` to detect out-of-band mutations
    * that bypassed protocol transitions.
@@ -188,6 +205,47 @@ export interface ServerProtocolStore<
       key: TKey,
       current: ProtocolRecord<TPhase, TBasis, TFacts>,
     ) => TBasis | Promise<TBasis>)
+    | undefined;
+
+  /**
+   * Optional synchronous live-world observer called inside `transactSync`
+   * during `engine.executeSync(...)`.
+   */
+  observeLiveBasisSync?:
+    | ((
+      key: TKey,
+      current: ProtocolRecord<TPhase, TBasis, TFacts>,
+    ) => TBasis)
+    | undefined;
+}
+
+/**
+ * Synchronous atomic store backing `createSyncServerProtocolEngine` /
+ * `engine.executeSync(...)` (for example `node:sqlite` `BEGIN IMMEDIATE`).
+ */
+export interface SyncServerProtocolStore<
+  TKey extends string,
+  TPhase extends string,
+  TBasis,
+  TFacts extends object,
+> {
+  /** Execute `fn` synchronously in one atomic transaction and persist `record`. */
+  transactSync<TResult>(
+    key: TKey,
+    fn: (
+      current: ProtocolRecord<TPhase, TBasis, TFacts> | null,
+    ) => {
+      readonly record: ProtocolRecord<TPhase, TBasis, TFacts> | null;
+      readonly result: TResult;
+    },
+  ): TResult;
+
+  /** Optional synchronous live-world observer called inside `transactSync`. */
+  observeLiveBasisSync?:
+    | ((
+      key: TKey,
+      current: ProtocolRecord<TPhase, TBasis, TFacts>,
+    ) => TBasis)
     | undefined;
 }
 
@@ -857,6 +915,24 @@ export interface ServerProtocolEngine<
       : [capability: TransitionCapability<TTransitions[K]>]
   ): Promise<TransitionOutput<TTransitions[K]>>;
 
+  /**
+   * Execute an effect-free transition `step` synchronously inside a single
+   * `store.transactSync(...)` transaction (e.g. `node:sqlite` `BEGIN IMMEDIATE`).
+   *
+   * Throws `TypeError` if the backing store does not implement `transactSync`
+   * or if `step` declares an `effect` / returns a `Promise` from `create`/`apply`.
+   */
+  executeSync<K extends keyof TTransitions & string>(
+    step: K,
+    key: TKey,
+    input: TransitionInput<TTransitions[K]>,
+    ...capability: [TransitionCapability<TTransitions[K]>] extends [undefined]
+      ? [capability?: undefined]
+      : undefined extends TransitionCapability<TTransitions[K]>
+        ? [capability?: TransitionCapability<TTransitions[K]>]
+      : [capability: TransitionCapability<TTransitions[K]>]
+  ): TransitionOutput<TTransitions[K]>;
+
   /** Compute currently active facts for a record on its basis. */
   activeFactsOf(
     record: ProtocolRecord<TPhase, TBasis, TFacts>,
@@ -1005,10 +1081,49 @@ export function createServerProtocolEngine<
     record: ProtocolRecord<TPhase, TBasis, TFacts>;
     drifted: boolean;
   }> => {
-    if (!store.observeLiveBasis) {
+    const observer = store.observeLiveBasis ?? store.observeLiveBasisSync;
+    if (!observer) {
       return { record: current, drifted: false };
     }
-    const observed = await store.observeLiveBasis(key, current);
+    const observed = await observer(key, current);
+    const observedId = protocol.basisId(observed);
+    if (observedId === current.basisId) {
+      return { record: current, drifted: false };
+    }
+    return {
+      drifted: true,
+      record: {
+        ...current,
+        revision: current.revision + 1,
+        basis: observed,
+        basisId: observedId,
+      },
+    };
+  };
+
+  const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function";
+
+  const synchronizeLiveBasisSync = (
+    key: TKey,
+    current: ProtocolRecord<TPhase, TBasis, TFacts>,
+    stepName: string,
+  ): {
+    record: ProtocolRecord<TPhase, TBasis, TFacts>;
+    drifted: boolean;
+  } => {
+    const observer = store.observeLiveBasisSync ?? store.observeLiveBasis;
+    if (!observer) {
+      return { record: current, drifted: false };
+    }
+    const observed = observer(key, current);
+    if (isPromiseLike(observed)) {
+      throw new TypeError(
+        `Protocol "${protocol.name}" observeLiveBasis returned a Promise during synchronous executeSync("${stepName}")`,
+      );
+    }
     const observedId = protocol.basisId(observed);
     if (observedId === current.basisId) {
       return { record: current, drifted: false };
@@ -1656,5 +1771,380 @@ export function createServerProtocolEngine<
       }
       return parsedRes.data as TransitionOutput<TTransitions[typeof stepName]>;
     },
+
+    executeSync(stepName, key, rawInput, ...capArgs) {
+      if (!store.transactSync) {
+        throw new TypeError(
+          `Protocol "${protocol.name}" store does not support synchronous executeSync (missing transactSync)`,
+        );
+      }
+      const rawTransition = protocol.transitions[stepName];
+      if (!rawTransition) {
+        throw new UnknownStepError(protocol.name, stepName);
+      }
+      const transition = rawTransition as unknown as RuntimeTransition<
+        TPhase,
+        TBasis,
+        TFacts
+      >;
+      if (transition.effect) {
+        throw new TypeError(
+          `Transition "${stepName}" of protocol "${protocol.name}" declares an effect and cannot be run via executeSync(); use await engine.execute()`,
+        );
+      }
+      const parsedInputRes = transition.request.safeParse(rawInput);
+      if (!parsedInputRes.success) {
+        throw new InvalidRequestError(
+          `Invalid input for "${stepName}": ${parsedInputRes.error.message}`,
+          protocol.name,
+          stepName,
+          parsedInputRes.error.issues,
+        );
+      }
+      const parsedInput = parsedInputRes.data;
+      const capability = capArgs[0];
+      const mint = proofMints.get(stepName)!;
+
+      if (transition.kind === "create") {
+        return store.transactSync(key, (existing) => {
+          if (existing !== null) {
+            throw new ProtocolConflictError(
+              `Entity "${key}" already exists in protocol "${protocol.name}"`,
+              protocol.name,
+              stepName,
+              "entity_exists",
+            );
+          }
+          if (transition.when) {
+            const refusal = transition.when({
+              key,
+              input: parsedInput,
+              capability,
+            });
+            if (refusal !== null) {
+              throw new StepRefusedError(
+                `Transition "${stepName}" refused: ${refusal}`,
+                protocol.name,
+                stepName,
+                stepName,
+              );
+            }
+          }
+          let mintedBasisId: string | null = null;
+          const created = transition.create!({
+            key,
+            input: parsedInput,
+            capability,
+            effectResult: undefined,
+            mintProof: (basis: TBasis) => {
+              const bId = protocol.basisId(basis);
+              mintedBasisId = bId;
+              return mint.mint({
+                protocol: protocol.name,
+                step: stepName,
+                key,
+                basis,
+                basisId: bId,
+                verifiedFacts: [],
+                verifiedFactSet: {},
+              });
+            },
+          });
+          if (isPromiseLike(created)) {
+            throw new TypeError(
+              `Transition "${stepName}" of protocol "${protocol.name}" returned a Promise from create() during executeSync()`,
+            );
+          }
+          const createdBasisId = protocol.basisId(created.basis);
+          if (mintedBasisId !== null && mintedBasisId !== createdBasisId) {
+            throw new ProtocolConflictError(
+              `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
+              protocol.name,
+              stepName,
+              "basis_changed",
+            );
+          }
+          const ts = now();
+          const initialFacts: Record<
+            string,
+            StampedFact<unknown, TBasis> | undefined
+          > = {};
+          for (
+            const [fk, fv] of Object.entries(created.facts ?? {}) as [
+              keyof TFacts & string,
+              unknown,
+            ][]
+          ) {
+            if (fv === undefined) continue;
+            const spec = protocol.facts[fk];
+            if (!spec) continue;
+            initialFacts[fk] = {
+              value: spec.schema.parse(fv),
+              basis: created.basis,
+              basisId: createdBasisId,
+              establishedAt: ts,
+            };
+          }
+          const parsedRes = transition.response.safeParse(created.response);
+          if (!parsedRes.success) {
+            throw new InvalidResponseError(
+              `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+              protocol.name,
+              stepName,
+              parsedRes.error.issues,
+            );
+          }
+          const newRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
+            revision: 1,
+            phase: created.phase,
+            basis: created.basis,
+            basisId: createdBasisId,
+            facts: initialFacts as StoredFacts<TFacts, TBasis>,
+          };
+          return {
+            record: newRecord,
+            result: parsedRes.data as TransitionOutput<
+              TTransitions[typeof stepName]
+            >,
+          };
+        });
+      }
+
+      type SyncOutcome =
+        | {
+          readonly ok: true;
+          readonly data: TransitionOutput<TTransitions[typeof stepName]>;
+        }
+        | { readonly ok: false; readonly error: unknown };
+
+      const outcome = store.transactSync<SyncOutcome>(key, (existing) => {
+        if (existing === null) {
+          throw new StepNotAvailableError(
+            `Cannot execute "${stepName}": entity "${key}" has not been created`,
+            protocol.name,
+            stepName,
+            "create",
+          );
+        }
+        const { record: synced, drifted } = synchronizeLiveBasisSync(
+          key,
+          existing,
+          stepName,
+        );
+        if (drifted && transition.abortOnExternalBasisDrift) {
+          return {
+            record: synced,
+            result: {
+              ok: false,
+              error: new ProtocolConflictError(
+                `Basis of "${key}" drifted out-of-band before "${stepName}" (now "${synced.basisId}")`,
+                protocol.name,
+                stepName,
+                "basis_changed",
+              ),
+            },
+          };
+        }
+        let snap: CapturedSnapshot<TKey, TPhase, TBasis, TFacts, never>;
+        try {
+          snap = checkStepPreconditions(
+            stepName,
+            key,
+            synced,
+            transition,
+            parsedInput,
+            capability,
+          );
+        } catch (precondErr) {
+          return {
+            record: drifted ? synced : existing,
+            result: { ok: false, error: precondErr },
+          };
+        }
+
+        const reqFacts = [...(transition.requires ?? [])];
+        const proof = mint.mint({
+          protocol: protocol.name,
+          step: stepName,
+          key,
+          basis: synced.basis,
+          basisId: synced.basisId,
+          verifiedFacts: reqFacts,
+          verifiedFactSet: Object.fromEntries(
+            reqFacts.map((f) => [f, true as const]),
+          ),
+        });
+
+        const mutation = transition.apply!({
+          captured: snap,
+          live: snap,
+          input: parsedInput,
+          capability,
+          effectResult: undefined,
+          proof,
+        });
+        if (isPromiseLike(mutation)) {
+          throw new TypeError(
+            `Transition "${stepName}" of protocol "${protocol.name}" returned a Promise from apply() during executeSync()`,
+          );
+        }
+
+        const nextPhase = mutation.nextPhase ?? synced.phase;
+        const nextBasis = mutation.nextBasis ?? synced.basis;
+        const nextBasisId = protocol.basisId(nextBasis);
+
+        let nextFacts = applyBasisAdvanceToFacts(
+          synced,
+          nextBasis,
+          new Set(mutation.allowFactRenewal ?? []),
+        );
+
+        if (mutation.revokeFacts && mutation.revokeFacts.length > 0) {
+          const copy: Record<
+            string,
+            StampedFact<unknown, TBasis> | undefined
+          > = {
+            ...(nextFacts as Record<
+              string,
+              StampedFact<unknown, TBasis> | undefined
+            >),
+          };
+          for (const fk of mutation.revokeFacts) {
+            delete copy[fk as string];
+          }
+          nextFacts = copy as StoredFacts<TFacts, TBasis>;
+        }
+
+        if (mutation.setFacts) {
+          const stampMode = mutation.stampFactsWith ?? "captured";
+          const targetBasis = stampMode === "next" ? nextBasis : snap.basis;
+          const targetBasisId = stampMode === "next"
+            ? nextBasisId
+            : snap.basisId;
+          const ts = now();
+          const copy: Record<
+            string,
+            StampedFact<unknown, TBasis> | undefined
+          > = {
+            ...(nextFacts as Record<
+              string,
+              StampedFact<unknown, TBasis> | undefined
+            >),
+          };
+          for (
+            const [fk, fv] of Object.entries(mutation.setFacts) as [
+              keyof TFacts & string,
+              unknown,
+            ][]
+          ) {
+            if (fv === undefined) continue;
+            const spec = protocol.facts[fk];
+            if (!spec) continue;
+            copy[fk] = {
+              value: spec.schema.parse(fv),
+              basis: targetBasis,
+              basisId: targetBasisId,
+              establishedAt: ts,
+            };
+          }
+          nextFacts = copy as StoredFacts<TFacts, TBasis>;
+        }
+
+        const parsedRes = transition.response.safeParse(mutation.response);
+        if (!parsedRes.success) {
+          throw new InvalidResponseError(
+            `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+            protocol.name,
+            stepName,
+            parsedRes.error.issues,
+          );
+        }
+
+        const committedRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
+          revision: synced.revision + 1,
+          phase: nextPhase,
+          basis: nextBasis,
+          basisId: nextBasisId,
+          facts: nextFacts,
+        };
+
+        return {
+          record: committedRecord,
+          result: {
+            ok: true,
+            data: parsedRes.data as TransitionOutput<
+              TTransitions[typeof stepName]
+            >,
+          },
+        };
+      });
+
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      return outcome.data;
+    },
   };
+}
+
+/**
+ * Create a server protocol engine backed by a synchronous `SyncServerProtocolStore`
+ * (for example `node:sqlite` `BEGIN IMMEDIATE`), supporting both `executeSync`
+ * and `execute`.
+ */
+export function createSyncServerProtocolEngine<
+  TProtocolName extends string,
+  TKey extends string,
+  TPhase extends string,
+  TBasis,
+  TFacts extends object,
+  TTransitions extends Record<
+    string,
+    { readonly kind: "create" | "transition" }
+  >,
+>(
+  protocol: ServerProtocolDef<
+    TProtocolName,
+    TKey,
+    TPhase,
+    TBasis,
+    TFacts,
+    TTransitions
+  >,
+  syncStore: SyncServerProtocolStore<TKey, TPhase, TBasis, TFacts>,
+  options: { readonly now?: (() => string) | undefined } = {},
+): ServerProtocolEngine<
+  TProtocolName,
+  TKey,
+  TPhase,
+  TBasis,
+  TFacts,
+  TTransitions
+> {
+  const adapted: ServerProtocolStore<TKey, TPhase, TBasis, TFacts> = {
+    transactSync: (key, fn) => syncStore.transactSync(key, fn),
+    observeLiveBasisSync: syncStore.observeLiveBasisSync,
+    observeLiveBasis: syncStore.observeLiveBasisSync,
+    transact(key, fn) {
+      return Promise.resolve(
+        syncStore.transactSync(key, (current) => {
+          const out = fn(current);
+          if (
+            (typeof out === "object" || typeof out === "function") &&
+            out !== null &&
+            typeof (out as { then?: unknown }).then === "function"
+          ) {
+            throw new TypeError(
+              `SyncServerProtocolStore cannot await an asynchronous transact() callback in protocol "${protocol.name}"`,
+            );
+          }
+          return out as {
+            readonly record: ProtocolRecord<TPhase, TBasis, TFacts> | null;
+            readonly result: never;
+          };
+        }),
+      );
+    },
+  };
+  return createServerProtocolEngine(protocol, adapted, options);
 }

@@ -2,6 +2,7 @@
 export type {
   ApiDef,
   ApiMethodDef,
+  ClientResourceMethod,
   DeclaredHeaders,
   DeclaredResponse,
   DeclaredSuccessStatus,
@@ -15,6 +16,7 @@ export type {
   SseEvent,
   SseEventDef,
   SseMethodDef,
+  StreamMethodDef,
   SuccessStatus,
   ValidatedRequest,
 } from "./core/types.ts";
@@ -180,7 +182,9 @@ export {
   type HandlerResult,
   type Handlers,
   type HandlerSseMethodDef,
+  type HandlerStreamMethodDef,
   type Integration,
+  isStreamEndpoint,
   ok,
   type ProtectedIntegration,
   type RawParams,
@@ -225,7 +229,9 @@ export {
   endpoint,
   type FreshApiMethodDef,
   type FreshSseMethodDef,
+  type FreshStreamMethodDef,
   sseEndpoint,
+  streamEndpoint,
   withPolicy,
   withState,
 } from "./integrations/fresh.ts";
@@ -238,6 +244,7 @@ export {
 export {
   capabilityType,
   createServerProtocolEngine,
+  createSyncServerProtocolEngine,
   defineFact,
   ProtocolConflictError,
   serverProtocol,
@@ -261,6 +268,7 @@ export type {
   StepTransitionDef,
   StepTransitionInput,
   StoredFacts,
+  SyncServerProtocolStore,
   TransitionMutation,
   TransitionProof,
 } from "./protocol/server.ts";
