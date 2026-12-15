@@ -152,6 +152,16 @@ export interface EndpointType {
   readonly status?: number | undefined;
   /** Name of the `EndpointPolicy` declared on the endpoint, if any. */
   readonly policy?: string | undefined;
+  /** True when defined with `streamEndpoint()`. */
+  readonly stream?: true | undefined;
+  /** Request media types accepted by a `streamEndpoint()`. */
+  readonly accept?: readonly string[] | undefined;
+  /** Non-JSON response media type produced by a `streamEndpoint()`. */
+  readonly contentType?: string | undefined;
+  /** Explicit resource path segments for `format: "client"`. */
+  readonly resourcePath?: readonly string[] | undefined;
+  /** Explicit resource method name for `format: "client"`. */
+  readonly clientMethod?: string | undefined;
 }
 
 function describe(endpoint: EndpointType): string {
@@ -239,6 +249,11 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         keepAlive: def.keepAlive,
         status: def.status,
         policy: def.policy,
+        stream: def.stream,
+        accept: def.accept,
+        contentType: def.contentType,
+        resourcePath: def.resourcePath,
+        clientMethod: def.clientMethod,
       });
     }
   }
@@ -550,15 +565,17 @@ function generateClientFormat(
 ): string {
   // Each endpoint becomes `<segments>.<method>` in the interface.
   const placed = endpoints.map((endpoint) => {
-    const segments = pathToResourceSegments(endpoint.path);
-    // SSE endpoints use "subscribe" method
-    const methodName = endpoint.events
-      ? "subscribe"
-      : httpMethodToResourceMethod(
+    const segments = endpoint.resourcePath
+      ? [...endpoint.resourcePath]
+      : pathToResourceSegments(endpoint.path);
+    // SSE endpoints use "subscribe" method unless explicitly overridden
+    const methodName = endpoint.clientMethod ?? (
+      endpoint.events ? "subscribe" : httpMethodToResourceMethod(
         endpoint.method,
         endpoint.path,
         endpoint.siblings,
-      );
+      )
+    );
     return { endpoint, segments, methodName };
   });
 
@@ -655,7 +672,8 @@ function generateClientFormat(
         // finds the headers of.
         lines.push(
           `${indent}  status: ${
-            endpoint.status ?? (endpoint.response ? 200 : 204)
+            endpoint.status ??
+              (endpoint.method === "HEAD" || endpoint.response ? 200 : 204)
           };`,
         );
       }
@@ -733,9 +751,9 @@ function generateClientFormat(
     // so: a `delete` that carries one, a `create`, `update` or `replace`
     // that carries none.
     const takesBody = endpoint.request !== undefined;
-    const body = methodName === "delete"
+    const body = !BODY_METHOD_NAMES.has(methodName)
       ? takesBody ? ", body: true" : ""
-      : BODY_METHOD_NAMES.has(methodName) && !takesBody
+      : !takesBody
       ? ", body: false"
       : "";
     lines.push(

@@ -35,13 +35,19 @@ import {
   type ProtectedIntegration,
 } from "../core/handlers.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -104,6 +110,10 @@ export const endpoint: SvelteKitIntegration["endpoint"] = integration.endpoint;
 /** Define an SSE endpoint; the generator receives the request event. */
 export const sseEndpoint: SvelteKitIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `event.request.body`. */
+export const streamEndpoint: SvelteKitIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /**
  * Create request handlers with automatic validation. Destructure the

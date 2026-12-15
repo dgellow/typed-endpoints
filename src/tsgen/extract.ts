@@ -80,6 +80,16 @@ export interface ExtractedMethod {
   readonly status?: number | undefined;
   /** Name of the `EndpointPolicy` declared on the endpoint, if any. */
   readonly policy?: string | undefined;
+  /** True when defined with `streamEndpoint()`. */
+  readonly stream?: true | undefined;
+  /** Request media types accepted by a `streamEndpoint()`. */
+  readonly accept?: readonly string[] | undefined;
+  /** Non-JSON response media type produced by a `streamEndpoint()`. */
+  readonly contentType?: string | undefined;
+  /** Explicit resource path segments for `format: "client"`. */
+  readonly resourcePath?: readonly string[] | undefined;
+  /** Explicit resource method name for `format: "client"`. */
+  readonly clientMethod?: string | undefined;
 }
 
 /** A JSON Schema document (draft 2020-12). */
@@ -165,6 +175,69 @@ interface MethodDefLike {
   readonly keepAlive?: number | undefined;
   readonly status?: number | undefined;
   readonly policy?: { readonly name?: string | undefined } | undefined;
+  readonly stream?: true | undefined;
+  readonly accept?: readonly string[] | undefined;
+  readonly contentType?: string | undefined;
+  readonly resourcePath?: readonly string[] | undefined;
+  readonly clientMethod?: string | undefined;
+}
+
+function requestBodyTypeForAccept(
+  accept: readonly string[] | undefined,
+  renderedBody: string | undefined,
+): string | undefined {
+  const branches: string[] = [];
+  const pushUnique = (branch: string) => {
+    if (!branches.includes(branch)) branches.push(branch);
+  };
+  if (renderedBody !== undefined) {
+    pushUnique(renderedBody);
+  }
+  for (const media of accept ?? []) {
+    const base = media.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!base) continue;
+    if (base === "application/json" || base.endsWith("+json")) {
+      if (renderedBody === undefined) pushUnique("unknown");
+    } else if (base === "multipart/form-data") {
+      pushUnique("FormData");
+    } else if (base === "application/x-www-form-urlencoded") {
+      pushUnique("URLSearchParams");
+    } else if (base.startsWith("text/")) {
+      pushUnique("string | Blob | ReadableStream<Uint8Array>");
+    } else {
+      pushUnique(
+        "Blob | ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array>",
+      );
+    }
+  }
+  if (branches.length === 0) return undefined;
+  if (branches.length === 1) return branches[0];
+  return branches.map((b) => `(${b})`).join(" | ");
+}
+
+function responseTypeForContentType(
+  method: string,
+  contentType: string | undefined,
+  renderedResponse: string | undefined,
+): string | undefined {
+  if (method === "HEAD" && renderedResponse === undefined) {
+    return undefined;
+  }
+  const base = contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!base) return renderedResponse;
+  let mediaBranch: string;
+  if (base === "application/json" || base.endsWith("+json")) {
+    mediaBranch = renderedResponse ?? "unknown";
+    return mediaBranch;
+  } else if (base.startsWith("text/")) {
+    mediaBranch = "string";
+  } else {
+    mediaBranch = "Uint8Array";
+  }
+  if (renderedResponse !== undefined) {
+    return `(${renderedResponse}) | ${mediaBranch}`;
+  }
+  return mediaBranch;
 }
 
 /**
@@ -328,7 +401,10 @@ export async function extractRoutes(
 
       // The headers of each answer that declares some, by status: the
       // success of `response` has `responseHeaders`.
-      const ownStatus = def.status ?? (def.response ? 200 : 204);
+      const hasSuccessBody = Boolean(def.response) ||
+        (Boolean(def.contentType) && method !== "HEAD");
+      const ownStatus = def.status ??
+        (method === "HEAD" || hasSuccessBody ? 200 : 204);
       const headerSchemas: [string, ZodType][] = [
         ...(def.responseHeaders && !def.events
           ? [[String(ownStatus), def.responseHeaders] as [string, ZodType]]
@@ -424,17 +500,29 @@ export async function extractRoutes(
         }
         : undefined;
 
+      const renderedBody = def.body
+        ? render("body", def.body, "input", "json")
+        : undefined;
+      const bodyType = requestBodyTypeForAccept(def.accept, renderedBody);
+      const renderedResponse = def.response
+        ? render("response", def.response, "output", "json")
+        : undefined;
+      const responseType = responseTypeForContentType(
+        method,
+        def.contentType,
+        renderedResponse,
+      );
+
       methods[method] = {
-        ...(def.body && { body: render("body", def.body, "input", "json") }),
+        ...(bodyType !== undefined && { body: bodyType }),
         ...withFields(def.query && render("query", def.query, "input")),
         ...(def.params && { params: render("params", def.params, "input") }),
         ...(def.headers && {
           requestHeaders: render("headers", def.headers, "input"),
         }),
-        ...(def.response && {
-          response: render("response", def.response, "output", "json"),
-        }),
-        ...(dependentResponse !== undefined && { dependentResponse }),
+        ...(responseType !== undefined && { response: responseType }),
+        ...(dependentResponse !== undefined &&
+          def.contentType === undefined && { dependentResponse }),
         ...(def.events && {
           events: Object.fromEntries(
             Object.entries(def.events).map(([name, schema]) => [
@@ -459,6 +547,11 @@ export async function extractRoutes(
         ...(!def.events && def.status !== undefined &&
           { status: def.status }),
         ...(def.policy?.name && { policy: def.policy.name }),
+        ...(def.stream && { stream: true as const }),
+        ...(def.accept && { accept: def.accept }),
+        ...(def.contentType && { contentType: def.contentType }),
+        ...(def.resourcePath && { resourcePath: def.resourcePath }),
+        ...(def.clientMethod && { clientMethod: def.clientMethod }),
       };
     }
 

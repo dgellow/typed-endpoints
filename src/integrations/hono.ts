@@ -37,13 +37,19 @@ import {
 } from "../core/handlers.ts";
 import { formatApiPath, loadFileRoutes } from "../core/file_routes.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -109,6 +115,10 @@ export const endpoint: HonoIntegration["endpoint"] = integration.endpoint;
 /** Define an SSE endpoint; the generator receives Hono's context. */
 export const sseEndpoint: HonoIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `c.req.raw.body`. */
+export const streamEndpoint: HonoIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /** Create Hono handlers with automatic validation, one per method. */
 export const createApiHandlers: HonoIntegration["createApiHandlers"] =

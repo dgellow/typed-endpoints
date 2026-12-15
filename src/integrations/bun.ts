@@ -43,18 +43,25 @@ import {
   type HandlerMethodDef,
   type Handlers,
   type HandlerSseMethodDef,
+  type HandlerStreamMethodDef,
   type Integration,
 } from "../core/handlers.ts";
 import type { EndpointPolicy } from "../core/policy.ts";
 import { formatApiPath, loadFileRoutes } from "../core/file_routes.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -147,6 +154,34 @@ export type BunSseMethodDef<
   TAuthorized
 >;
 
+/** Streaming method definition whose handler receives Bun's request. */
+export type BunStreamMethodDef<
+  TBodySchema extends z.ZodType | undefined = undefined,
+  TQuerySchema extends z.ZodType | undefined = undefined,
+  TParamsSchema extends z.ZodType | undefined = undefined,
+  TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<BunRequest, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<BunRequest, any, any>
+    | undefined,
+  TAuthorized = undefined,
+> = HandlerStreamMethodDef<
+  BunRequest,
+  TBodySchema,
+  TQuerySchema,
+  TParamsSchema,
+  TResponseSchema,
+  TResponses,
+  TResponseHeaders,
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
+>;
+
 /** What `createApiHandlers()` returns: one handler per defined method. */
 export type BunHandlers<TDef> = Handlers<BunRequest, TDef>;
 
@@ -173,6 +208,12 @@ export const endpoint: BunIntegration["endpoint"] = integration.endpoint;
  */
 export const sseEndpoint: BunIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/**
+ * Define a streaming / multipart endpoint without consuming `request.body`.
+ */
+export const streamEndpoint: BunIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /**
  * Create a route object for `Bun.serve({ routes })` with automatic

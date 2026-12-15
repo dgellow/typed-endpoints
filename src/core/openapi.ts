@@ -32,6 +32,9 @@ interface MethodDefWithPagination extends
   > {
   readonly __pagination?: AnyPaginationMeta | undefined;
   readonly policy?: { readonly name: string } | undefined;
+  readonly stream?: true | undefined;
+  readonly accept?: readonly string[] | undefined;
+  readonly contentType?: string | undefined;
 }
 
 extendZodWithOpenApi(z);
@@ -401,21 +404,41 @@ function registerEndpoint(
   // Schema, with its definitions as components; it is named after the
   // operation when it has no name of its own.
   const base = pascalCase(operationId ?? `${method} ${path}`);
-  if (def.body && method !== "GET" && method !== "HEAD") {
-    const bodySchema = describedSchema(
-      registry,
-      def.body,
-      "input",
-      def.bodyName,
-      `${base}Body`,
-    );
-    request.body = {
-      content: {
-        "application/json": {
-          schema: bodySchema,
-        },
-      },
-    };
+  if ((def.body || def.accept) && method !== "GET" && method !== "HEAD") {
+    const content: Record<string, { schema: z.ZodType | JsonSchema }> = {};
+    const jsonSchema = def.body
+      ? describedSchema(
+        registry,
+        def.body,
+        "input",
+        def.bodyName,
+        `${base}Body`,
+      )
+      : undefined;
+    if (def.accept && def.accept.length > 0) {
+      for (const media of def.accept) {
+        const clean = media.trim();
+        if (!clean) continue;
+        if (
+          (clean === "application/json" || clean.endsWith("+json")) &&
+          jsonSchema
+        ) {
+          content[clean] = { schema: jsonSchema };
+        } else if (clean === "multipart/form-data") {
+          content[clean] = { schema: { type: "object" } };
+        } else {
+          content[clean] = { schema: { type: "string", format: "binary" } };
+        }
+      }
+      if (jsonSchema && !("application/json" in content)) {
+        content["application/json"] = { schema: jsonSchema };
+      }
+    } else if (jsonSchema) {
+      content["application/json"] = { schema: jsonSchema };
+    }
+    if (Object.keys(content).length > 0) {
+      request.body = { content };
+    }
   }
 
   const responses: Record<
@@ -450,21 +473,29 @@ function registerEndpoint(
           : { schema: { type: "array", items: event } },
       },
     };
-  } else if (def.response) {
-    const responseSchema = describedSchema(
-      registry,
-      def.response,
-      "output",
-      def.responseName,
-      `${base}Response`,
-    );
+  } else if (def.response || def.contentType) {
+    const content: Record<string, { schema: z.ZodType | JsonSchema }> = {};
+    if (def.response) {
+      const responseSchema = describedSchema(
+        registry,
+        def.response,
+        "output",
+        def.responseName,
+        `${base}Response`,
+      );
+      content["application/json"] = { schema: responseSchema };
+    }
+    if (def.contentType && method !== "HEAD") {
+      const clean = def.contentType.trim();
+      if (clean && !(clean in content)) {
+        content[clean] = clean.startsWith("text/")
+          ? { schema: { type: "string" } }
+          : { schema: { type: "string", format: "binary" } };
+      }
+    }
     responses[String(def.status ?? 200)] = {
       description: "Success",
-      content: {
-        "application/json": {
-          schema: responseSchema,
-        },
-      },
+      ...(Object.keys(content).length > 0 && { content }),
       ...headersOf(def.responseHeaders),
     };
   } else if (def.status !== undefined || def.responseHeaders) {

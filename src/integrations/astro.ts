@@ -37,13 +37,19 @@ import {
   type ProtectedIntegration,
 } from "../core/handlers.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -106,6 +112,10 @@ export const endpoint: AstroIntegration["endpoint"] = integration.endpoint;
 /** Define an SSE endpoint; the generator receives Astro's context. */
 export const sseEndpoint: AstroIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `context.request.body`. */
+export const streamEndpoint: AstroIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /**
  * Create API routes with automatic validation. Destructure the result

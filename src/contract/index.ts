@@ -101,6 +101,12 @@ export interface ContractOperation {
   readonly tags?: readonly string[] | undefined;
   /** Name of the `EndpointPolicy` declared on the operation, if any. */
   readonly policy?: string | undefined;
+  /** True when defined with `streamEndpoint()`. */
+  readonly stream?: true | undefined;
+  /** Request media types accepted by a `streamEndpoint()`. */
+  readonly accept?: readonly string[] | undefined;
+  /** Non-JSON response media type produced by a `streamEndpoint()`. */
+  readonly contentType?: string | undefined;
 }
 
 /** Every operation of a set of routes. */
@@ -174,6 +180,9 @@ export async function generateContract(
       ...(endpoint.description && { description: endpoint.description }),
       ...(endpoint.tags && { tags: endpoint.tags }),
       ...(endpoint.policy && { policy: endpoint.policy }),
+      ...(endpoint.stream && { stream: true as const }),
+      ...(endpoint.accept && { accept: endpoint.accept }),
+      ...(endpoint.contentType && { contentType: endpoint.contentType }),
     });
   }
 
