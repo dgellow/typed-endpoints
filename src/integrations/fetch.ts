@@ -42,13 +42,19 @@ import {
 
 import type { HttpMethod } from "../core/types.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -99,6 +105,10 @@ export const endpoint: FetchIntegration["endpoint"] = integration.endpoint;
 /** Define an SSE endpoint; the generator receives the `Request`. */
 export const sseEndpoint: FetchIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `request.body`. */
+export const streamEndpoint: FetchIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /**
  * Create handlers `(request, params) => Promise<Response>` with automatic

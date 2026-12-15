@@ -40,13 +40,19 @@ import {
 } from "../core/handlers.ts";
 import type { EndpointPolicy } from "../core/policy.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
   RouteHandler,
@@ -197,6 +203,10 @@ export const endpoint: DefaultNitroIntegration["endpoint"] =
 /** Define an SSE endpoint; the generator receives the h3 event. */
 export const sseEndpoint: DefaultNitroIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `event.req.body`. */
+export const streamEndpoint: DefaultNitroIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /** Create the event handler of a route file whose name states the method. */
 export const createHandler: DefaultNitroIntegration["createHandler"] =

@@ -26,19 +26,26 @@ import {
   type HandlerMethodDef,
   type Handlers,
   type HandlerSseMethodDef,
+  type HandlerStreamMethodDef,
   type Integration,
   type ProtectedIntegration,
   type RequestAccess,
 } from "../core/handlers.ts";
 import type { EndpointPolicy } from "../core/policy.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
 } from "../core/handlers.ts";
@@ -237,6 +244,95 @@ export function sseEndpoint<
   TAuthorized
 > {
   return def;
+}
+
+// =============================================================================
+// Stream / Multipart / Raw-Response Support
+// =============================================================================
+
+/** Fresh-specific streaming method definition */
+export type FreshStreamMethodDef<
+  TState,
+  TBodySchema extends z.ZodType | undefined = undefined,
+  TQuerySchema extends z.ZodType | undefined = undefined,
+  TParamsSchema extends z.ZodType | undefined = undefined,
+  TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<Context<TState>, any, any>
+    | undefined,
+  TAuthorized = undefined,
+> = HandlerStreamMethodDef<
+  Context<TState>,
+  TBodySchema,
+  TQuerySchema,
+  TParamsSchema,
+  TResponseSchema,
+  TResponses,
+  TResponseHeaders,
+  THeadersSchema,
+  TPolicy,
+  TAuthorized
+>;
+
+/**
+ * Define a streaming, multipart, or raw-response Fresh endpoint whose
+ * `ctx.req.body` is never consumed before the handler runs.
+ */
+export function streamEndpoint<
+  TState,
+  TBodySchema extends z.ZodType | undefined = undefined,
+  TQuerySchema extends z.ZodType | undefined = undefined,
+  TParamsSchema extends z.ZodType | undefined = undefined,
+  TResponseSchema extends z.ZodType | undefined = undefined,
+  const TResponses extends ResponsesDef | undefined = undefined,
+  TResponseHeaders extends z.ZodType | undefined = undefined,
+  THeadersSchema extends z.ZodType | undefined = undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<Context<TState>, any, any> | undefined =
+    undefined,
+  TAuthorized = undefined,
+  THandler = unknown,
+>(
+  def:
+    & FreshStreamMethodDef<
+      TState,
+      TBodySchema,
+      TQuerySchema,
+      TParamsSchema,
+      TResponseSchema,
+      TResponses,
+      TResponseHeaders,
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
+    >
+    & { readonly handler: THandler },
+  ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+    THandler,
+    TResponseSchema,
+    TResponses
+  >
+):
+  & FreshStreamMethodDef<
+    TState,
+    TBodySchema,
+    TQuerySchema,
+    TParamsSchema,
+    TResponseSchema,
+    TResponses,
+    TResponseHeaders,
+    THeadersSchema,
+    TPolicy,
+    TAuthorized
+  >
+  & { readonly stream: true };
+export function streamEndpoint(def: unknown): unknown {
+  return { ...(def as Record<string, unknown>), stream: true as const };
 }
 
 /** What `createApiHandlers()` returns: one handler per defined method. */

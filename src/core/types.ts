@@ -22,6 +22,16 @@ export type HttpMethod =
   | "HEAD"
   | "OPTIONS";
 
+/** Standard resource client method names in generated `Api` interfaces. */
+export type ClientResourceMethod =
+  | "list"
+  | "retrieve"
+  | "create"
+  | "update"
+  | "replace"
+  | "delete"
+  | "head";
+
 /** The parsed parts of a request, as a handler receives them. */
 export interface ValidatedRequest<
   TBody = unknown,
@@ -190,8 +200,97 @@ export interface ApiMethodDef<
   readonly tags?: readonly string[] | undefined;
   /** Operation ID for protocol step mapping and route generation */
   readonly operationId?: string | undefined;
+  /**
+   * Explicit resource path segments in the generated `Api` client tree,
+   * overriding `pathToResourceSegments(path)` when two routes would collide.
+   */
+  readonly resourcePath?: readonly string[] | undefined;
+  /**
+   * Explicit method name on the resource node in the generated `Api` client,
+   * overriding `httpMethodToResourceMethod(method, path)`.
+   */
+  readonly clientMethod?: ClientResourceMethod | undefined;
   /** Pagination metadata (set by pagination helpers) */
   readonly __pagination?: AnyPaginationMeta | undefined;
+}
+
+/**
+ * Schemas and metadata of a streaming, multipart, or raw-response HTTP method.
+ *
+ * Unlike `ApiMethodDef`, the framework never reads or parses `request.body`
+ * before calling `authorize` and `handler`: `request.body` arrives unconsumed
+ * (`ReadableStream<Uint8Array> | null`) for `request.formData()`, streaming
+ * uploads, or zero-copy passthrough.
+ *
+ * When the endpoint accepts *either* multipart/binary *or* JSON (for example
+ * `accept: ["multipart/form-data", "application/json"]`), `body` may still
+ * declare the JSON branch's Zod schema so generated TypeScript clients type
+ * `body` as the union of both representations.
+ */
+export interface StreamMethodDef<
+  TBodySchema extends z.ZodType | undefined = undefined,
+  TQuerySchema extends z.ZodType | undefined = undefined,
+  TParamsSchema extends z.ZodType | undefined = undefined,
+  TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+> {
+  /** Marker set by `streamEndpoint()` to skip pre-handler body consumption. */
+  readonly stream?: true | undefined;
+  /**
+   * Request body media types accepted by the handler (e.g.
+   * `["multipart/form-data"]`, `["application/octet-stream"]`, or
+   * `["multipart/form-data", "application/json"]`). Used by client type
+   * generation and OpenAPI / contract descriptors.
+   */
+  readonly accept?: readonly string[] | undefined;
+  /**
+   * Primary non-JSON response media type (e.g. `"application/octet-stream"`,
+   * `"application/vnd.sqlite3"`, `"application/gzip"`, `"image/png"`). Used by
+   * client type generation (`Uint8Array` / `string`) and OpenAPI descriptors.
+   */
+  readonly contentType?: string | undefined;
+  /**
+   * Optional JSON request body schema when the endpoint also accepts
+   * `application/json` (parsed by the handler itself when `Content-Type` is JSON).
+   */
+  readonly body?: TBodySchema | undefined;
+  /** Schema of the query string. */
+  readonly query?: TQuerySchema | undefined;
+  /** Schema of the path parameters. */
+  readonly params?: TParamsSchema | undefined;
+  /** Schema of the request headers. */
+  readonly headers?: THeadersSchema | undefined;
+  /** Optional JSON response schema (validated if the handler returns a plain value). */
+  readonly response?: TResponseSchema | undefined;
+  /** Default success HTTP status (200 with `response` or `contentType`, 204 otherwise). */
+  readonly status?:
+    | (TResponseSchema extends z.ZodType ? Exclude<SuccessStatus, 204>
+      : SuccessStatus)
+    | undefined;
+  /** Component name of the response schema in the OpenAPI spec. */
+  readonly responseName?: string | undefined;
+  /** Component name of the body schema in the OpenAPI spec. */
+  readonly bodyName?: string | undefined;
+  /** Additional declared response schemas by status code. */
+  readonly responses?: TResponses | undefined;
+  /** Schema of the headers of the primary success response. */
+  readonly responseHeaders?: TResponseHeaders | undefined;
+  /** Include this method in the OpenAPI spec. Default: false. */
+  readonly public?: boolean | undefined;
+  /** Summary of the OpenAPI operation. */
+  readonly summary?: string | undefined;
+  /** Description of the OpenAPI operation. */
+  readonly description?: string | undefined;
+  /** Tags of the OpenAPI operation. */
+  readonly tags?: readonly string[] | undefined;
+  /** Operation ID for protocol step mapping and route generation. */
+  readonly operationId?: string | undefined;
+  /** Explicit resource path segments in the generated `Api` client tree. */
+  readonly resourcePath?: readonly string[] | undefined;
+  /** Explicit method name on the resource node in the generated `Api` client. */
+  readonly clientMethod?: ClientResourceMethod | undefined;
 }
 
 /** The method definitions of one route, by HTTP method. */
@@ -259,6 +358,10 @@ export interface SseMethodDef<
   readonly tags?: readonly string[] | undefined;
   /** Operation ID for protocol step mapping and route generation */
   readonly operationId?: string | undefined;
+  /** Explicit resource path segments in the generated `Api` client tree. */
+  readonly resourcePath?: readonly string[] | undefined;
+  /** Explicit method name on the resource node in the generated `Api` client. */
+  readonly clientMethod?: "subscribe" | undefined;
 }
 
 /** Typed SSE event for handlers - discriminated union of all event types */

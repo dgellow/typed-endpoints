@@ -24,6 +24,7 @@ import type {
   SseEvent,
   SseEventDef,
   SseMethodDef,
+  StreamMethodDef,
   SuccessStatus,
   ValidatedRequest,
 } from "./types.ts";
@@ -550,6 +551,85 @@ export type DeclaredFailure<TResponses> = TResponses extends ResponsesDef ? {
   }[ErrorStatus<TResponses>]
   : never;
 
+/**
+ * A streaming, multipart, or raw-response method definition with its handler,
+ * for context type `TContext`.
+ *
+ * Stage 1 (`policy.authenticate`) runs before touching the request body;
+ * Stage 2 validates `query`, `params`, and `headers` while leaving
+ * `request.body` unconsumed; Stage 3 runs `policy` authorizers and `authorize`,
+ * passing the capability witness as the 3rd handler argument.
+ */
+export interface HandlerStreamMethodDef<
+  TContext,
+  TBodySchema extends z.ZodType | undefined = undefined,
+  TQuerySchema extends z.ZodType | undefined = undefined,
+  TParamsSchema extends z.ZodType | undefined = undefined,
+  TResponseSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  TResponses extends ResponsesDef | undefined = ResponsesDef | undefined,
+  TResponseHeaders extends z.ZodType | undefined = z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = z.ZodType | undefined,
+  // deno-lint-ignore no-explicit-any
+  TPolicy extends EndpointPolicy<TContext, any, any> | undefined =
+    // deno-lint-ignore no-explicit-any
+    | EndpointPolicy<TContext, any, any>
+    | undefined,
+  TAuthorized = undefined,
+> extends
+  StreamMethodDef<
+    TBodySchema,
+    TQuerySchema,
+    TParamsSchema,
+    TResponseSchema,
+    TResponses,
+    TResponseHeaders,
+    THeadersSchema
+  > {
+  /** Optional pre-stream authentication and post-Zod capability policy. */
+  readonly policy?: TPolicy | undefined;
+  /** Optional endpoint-local post-Zod authorization step (receives validated `{ query, params, headers }`). */
+  readonly authorize?:
+    | ((
+      capability: ResolvedCapability<TPolicy, undefined>,
+      validated: {
+        readonly query: TQuerySchema extends z.ZodType ? z.infer<TQuerySchema>
+          : unknown;
+        readonly params: TParamsSchema extends z.ZodType
+          ? z.infer<TParamsSchema>
+          : unknown;
+        readonly headers: THeadersSchema extends z.ZodType
+          ? z.infer<THeadersSchema>
+          : unknown;
+      },
+      context: TContext,
+    ) => TAuthorized)
+    | undefined;
+  /**
+   * Handles the request without pre-consuming `request.body`.
+   * May return a raw `Response` (e.g. streaming bytes, `304`, multipart result),
+   * a typed value when `response` is declared, or `ok()` / `fail()` for
+   * statuses declared in `responses`.
+   */
+  readonly handler: (
+    context: TContext,
+    validated:
+      & {
+        readonly query: TQuerySchema extends z.ZodType ? z.infer<TQuerySchema>
+          : unknown;
+        readonly params: TParamsSchema extends z.ZodType
+          ? z.infer<TParamsSchema>
+          : unknown;
+        readonly headers: THeadersSchema extends z.ZodType
+          ? z.infer<THeadersSchema>
+          : unknown;
+      }
+      & DeclaredAnswers<TResponses>,
+    capability: ResolvedCapability<TPolicy, TAuthorized>,
+  ) =>
+    | HandlerResult<TResponseSchema, TResponses, TResponseHeaders>
+    | Promise<HandlerResult<TResponseSchema, TResponses, TResponseHeaders>>;
+}
+
 /** An SSE method definition with its generator, for context `TContext`. */
 export interface HandlerSseMethodDef<
   TContext,
@@ -999,6 +1079,12 @@ function isSseEndpoint(def: unknown): boolean {
   return typeof def === "object" && def !== null && "events" in def;
 }
 
+/** Check if a definition is a streaming / raw-body endpoint */
+export function isStreamEndpoint(def: unknown): boolean {
+  return typeof def === "object" && def !== null &&
+    (def as { readonly stream?: unknown }).stream === true;
+}
+
 /**
  * The response for a value a handler returned: parsed by the response
  * schema, reduced by its request-dependent rules, as JSON.
@@ -1205,6 +1291,12 @@ export function buildHandlers<
   };
 
   type MethodDef = HandlerMethodDef<TContext, z.ZodType, z.ZodType, z.ZodType>;
+  type StreamDef = HandlerStreamMethodDef<
+    TContext,
+    z.ZodType,
+    z.ZodType,
+    z.ZodType
+  >;
   type SseDef = HandlerSseMethodDef<
     TContext,
     z.ZodType,
@@ -1288,6 +1380,78 @@ export function buildHandlers<
           keepAlive: sseDef.keepAlive,
           where: `${method} ${new URL(request.url).pathname}`,
         });
+      };
+    } else if (isStreamEndpoint(def)) {
+      // Handle streaming / multipart / raw-body endpoints (never touches request.body)
+      const streamDef = def as StreamDef;
+      checkStatus(method, streamDef);
+      handlers[method] = async (context: TContext, ...rest: TRest) => {
+        let capability: unknown = undefined;
+        if (streamDef.policy) {
+          const authed = await streamDef.policy.authenticate(context);
+          if (isPolicyRefusal(authed)) return policyRefusalResponse(authed);
+          capability = authed;
+        }
+
+        const request = access.request(context, ...rest);
+        // Validate query, params, and headers without reading request.body
+        const result = await validateRequest(
+          {
+            json: () => Promise.resolve(undefined),
+            url: request.url,
+            params: await paramsOf(context, rest),
+            headers: request.headers,
+          },
+          {
+            query: streamDef.query,
+            params: streamDef.params,
+            headers: streamDef.headers,
+          },
+          "GET",
+        );
+
+        if (!result.success) return invalidRequest(result);
+
+        const streamValidated = {
+          query: result.data.query,
+          params: result.data.params,
+          headers: result.data.headers,
+        };
+        for (const step of streamDef.policy?.[POLICY_AUTHORIZE] ?? []) {
+          const scoped = await step(capability, streamValidated, context);
+          if (isPolicyRefusal(scoped)) return policyRefusalResponse(scoped);
+          capability = scoped;
+        }
+        if (streamDef.authorize) {
+          const narrowed = await streamDef.authorize(
+            capability as never,
+            streamValidated as never,
+            context,
+          );
+          if (isPolicyRefusal(narrowed)) return policyRefusalResponse(narrowed);
+          capability = narrowed;
+        }
+
+        const returned = await streamDef.handler(
+          context,
+          {
+            ...streamValidated,
+            fail,
+            ok,
+          } as Parameters<StreamDef["handler"]>[1],
+          capability as never,
+        );
+        if (returned instanceof Response) return returned;
+        if (isFailure(returned) || isSuccess(returned)) {
+          return respondWithDeclared(method, request, streamDef, returned);
+        }
+        return respondWith(
+          method,
+          request,
+          streamDef,
+          returned,
+          streamValidated,
+        );
       };
     } else {
       // Handle regular REST endpoints
@@ -1466,6 +1630,57 @@ export interface Integration<TContext, TRest extends unknown[] = []> {
   >;
 
   /**
+   * Define a streaming, multipart, or raw-response endpoint whose
+   * `request.body` is never consumed before the handler runs.
+   */
+  streamEndpoint<
+    TBodySchema extends z.ZodType | undefined = undefined,
+    TQuerySchema extends z.ZodType | undefined = undefined,
+    TParamsSchema extends z.ZodType | undefined = undefined,
+    TResponseSchema extends z.ZodType | undefined = undefined,
+    const TResponses extends ResponsesDef | undefined = undefined,
+    TResponseHeaders extends z.ZodType | undefined = undefined,
+    THeadersSchema extends z.ZodType | undefined = undefined,
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any> | undefined = undefined,
+    TAuthorized = undefined,
+    THandler = unknown,
+  >(
+    def:
+      & HandlerStreamMethodDef<
+        TContext,
+        TBodySchema,
+        TQuerySchema,
+        TParamsSchema,
+        TResponseSchema,
+        TResponses,
+        TResponseHeaders,
+        THeadersSchema,
+        TPolicy,
+        TAuthorized
+      >
+      & { readonly handler: THandler },
+    ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+      THandler,
+      TResponseSchema,
+      TResponses
+    >
+  ):
+    & HandlerStreamMethodDef<
+      TContext,
+      TBodySchema,
+      TQuerySchema,
+      TParamsSchema,
+      TResponseSchema,
+      TResponses,
+      TResponseHeaders,
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
+    >
+    & { readonly stream: true };
+
+  /**
    * Create the framework's handlers, with automatic validation: one
    * function per method, each in the framework's handler signature.
    */
@@ -1568,6 +1783,59 @@ export interface ProtectedIntegration<TContext, TRest extends unknown[] = []> {
     >
     & { readonly policy: TPolicy };
 
+  streamEndpoint<
+    // deno-lint-ignore no-explicit-any
+    TPolicy extends EndpointPolicy<TContext, any, any>,
+    TBodySchema extends z.ZodType | undefined = undefined,
+    TQuerySchema extends z.ZodType | undefined = undefined,
+    TParamsSchema extends z.ZodType | undefined = undefined,
+    TResponseSchema extends z.ZodType | undefined = undefined,
+    const TResponses extends ResponsesDef | undefined = undefined,
+    TResponseHeaders extends z.ZodType | undefined = undefined,
+    THeadersSchema extends z.ZodType | undefined = undefined,
+    TAuthorized = undefined,
+    THandler = unknown,
+  >(
+    def:
+      & HandlerStreamMethodDef<
+        TContext,
+        TBodySchema,
+        TQuerySchema,
+        TParamsSchema,
+        TResponseSchema,
+        TResponses,
+        TResponseHeaders,
+        THeadersSchema,
+        TPolicy,
+        TAuthorized
+      >
+      & {
+        readonly policy: TPolicy;
+        readonly handler: THandler;
+      },
+    ...answerTheEndpointDoesNotDeclare: CheckAnswers<
+      THandler,
+      TResponseSchema,
+      TResponses
+    >
+  ):
+    & HandlerStreamMethodDef<
+      TContext,
+      TBodySchema,
+      TQuerySchema,
+      TParamsSchema,
+      TResponseSchema,
+      TResponses,
+      TResponseHeaders,
+      THeadersSchema,
+      TPolicy,
+      TAuthorized
+    >
+    & {
+      readonly policy: TPolicy;
+      readonly stream: true;
+    };
+
   createApiHandlers<
     TDef extends Readonly<
       Record<
@@ -1604,6 +1872,7 @@ export function defineIntegration<TContext, TRest extends unknown[] = []>(
   return {
     endpoint: (def, ..._answer) => def,
     sseEndpoint: (def) => def,
+    streamEndpoint: (def, ..._answer) => ({ ...def, stream: true as const }),
     createApiHandlers: (apiDef) => buildHandlers(apiDef, access, options),
     withPolicy: () => defineProtectedIntegration(access, options),
   };
@@ -1611,8 +1880,8 @@ export function defineIntegration<TContext, TRest extends unknown[] = []>(
 
 /**
  * Create a policy-enforcing integration where every `endpoint()`,
- * `sseEndpoint()`, and `createApiHandlers()` entry must declare a `policy` at
- * compile time and when handlers are created.
+ * `sseEndpoint()`, `streamEndpoint()`, and `createApiHandlers()` entry must
+ * declare a `policy` at compile time and when handlers are created.
  */
 export function defineProtectedIntegration<
   TContext,
@@ -1624,6 +1893,7 @@ export function defineProtectedIntegration<
   return {
     endpoint: (def, ..._answer) => def,
     sseEndpoint: (def) => def,
+    streamEndpoint: (def, ..._answer) => ({ ...def, stream: true as const }),
     createApiHandlers: (apiDef) => {
       for (const [method, def] of Object.entries(apiDef)) {
         if (!def) continue;

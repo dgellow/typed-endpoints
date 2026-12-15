@@ -42,13 +42,19 @@ import {
   type RawParams,
 } from "../core/handlers.ts";
 
-export type { SseEvent, SseEventDef, SseMethodDef } from "../core/types.ts";
+export type {
+  SseEvent,
+  SseEventDef,
+  SseMethodDef,
+  StreamMethodDef,
+} from "../core/types.ts";
 export type {
   ApiDefOf,
   HandlerMethodDef,
   HandlerResult,
   Handlers,
   HandlerSseMethodDef,
+  HandlerStreamMethodDef,
   Integration,
   ProtectedIntegration,
   RawParams,
@@ -114,6 +120,10 @@ export const endpoint: NextIntegration["endpoint"] = integration.endpoint;
 /** Define an SSE endpoint; the generator receives the request. */
 export const sseEndpoint: NextIntegration["sseEndpoint"] =
   integration.sseEndpoint;
+
+/** Define a streaming / multipart endpoint without consuming `request.body`. */
+export const streamEndpoint: NextIntegration["streamEndpoint"] =
+  integration.streamEndpoint;
 
 /**
  * Create route handlers with automatic validation. Destructure the result
