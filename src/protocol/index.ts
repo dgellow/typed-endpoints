@@ -307,6 +307,7 @@ export {
 export {
   capabilityType,
   createServerProtocolEngine,
+  createSyncServerProtocolEngine,
   defineFact,
   ProtocolConflictError,
   serverProtocol,
@@ -330,6 +331,7 @@ export type {
   StepTransitionDef,
   StepTransitionInput,
   StoredFacts,
+  SyncServerProtocolStore,
   TransitionMutation,
   TransitionProof,
 } from "./server.ts";

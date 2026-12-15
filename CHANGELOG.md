@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+### Features
+
+- **handlers:** add `streamEndpoint()` across all integrations for streaming,\
+  multipart, and raw-response routes (3-stage policy authentication, Zod\
+  `params`/`query`/`headers` validation, and scope authorization without\
+  pre-consuming `request.body`), plus `resourcePath` and `clientMethod`\
+  overrides
+- **client:** add `head()` resource method, `.raw()` unbuffered streaming\
+  responses (including `304 Not Modified`), lossless `Uint8Array` binary\
+  downloads, raw `FormData`/`ReadableStream`/`Blob`/`ArrayBufferView` uploads,\
+  `credentials`/`redirect`/`timeoutMs`/dynamic `headers` options, and\
+  `reconnectOnClose` / `maxReconnectDelay` / `onOpen` / `onDisconnect` SSE\
+  lifecycle support
+- **protocol:** add synchronous `executeSync()` and\
+  `createSyncServerProtocolEngine()` for single-transaction (`BEGIN IMMEDIATE`)\
+  effect-free server protocol transitions
+
 ## 0.4.0
 
 ### Features
