@@ -4,6 +4,16 @@
 
 ### Features
 
+- **protocol:** add synchronous executeSync() and bump version to 0.5.0
+- **client:** add head(), .raw() streaming, lossless binary/FormData transport,\
+  and resilient SSE
+- **handlers,tsgen:** add streamEndpoint, HEAD, and resourcePath/clientMethod\
+  overrides
+
+## 0.5.0
+
+### Features
+
 - **handlers:** add `streamEndpoint()` across all integrations for streaming,\
   multipart, and raw-response routes (3-stage policy authentication, Zod\
   `params`/`query`/`headers` validation, and scope authorization without\
