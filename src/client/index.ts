@@ -27,6 +27,7 @@
 
 import type {
   ApiSchema,
+  RawResponse,
   RequestOptions,
   SseEventsDef,
   SubscribeOptions,
@@ -90,6 +91,7 @@ export type {
   Empty,
   HeadersAt,
   HeadersOption,
+  HeadMethod,
   IdArg,
   ItemOf,
   ListMethod,
@@ -105,6 +107,8 @@ export type {
   ParentParams,
   PathOf,
   PathParamNames,
+  RawCall,
+  RawResponse,
   RequestOptions,
   ResourceClient,
   ResourceDef,
@@ -123,14 +127,25 @@ export type {
   UpdateMethod,
 } from "./types.ts";
 
+/** Static header map or dynamic per-request header resolver. */
+export type ClientHeadersSource =
+  | Record<string, string>
+  | (() => Record<string, string> | Promise<Record<string, string>>);
+
 /** Configuration of `createClient()`. */
 export interface ClientConfig {
-  /** Base URL for all requests (e.g., "http://localhost:3000") */
+  /** Base URL for all requests (e.g., "http://localhost:3000", or "" for same-origin) */
   readonly baseUrl: string;
   /** Base path prefix (e.g., "/api"). Defaults to "/api" */
   readonly basePath?: string | undefined;
-  /** Default headers to include in all requests */
-  readonly headers?: Record<string, string> | undefined;
+  /** Default headers (or per-request header resolver) to include in all requests */
+  readonly headers?: ClientHeadersSource | undefined;
+  /** Default credentials mode forwarded to `fetch` (e.g. `"same-origin"`) */
+  readonly credentials?: RequestCredentials | undefined;
+  /** Default redirect mode forwarded to `fetch` (e.g. `"error"`) */
+  readonly redirect?: RequestRedirect | undefined;
+  /** Default timeout in milliseconds for unary HTTP requests */
+  readonly timeoutMs?: number | undefined;
   /** Custom fetch implementation */
   readonly fetch?: typeof fetch | undefined;
   /**
@@ -322,6 +337,7 @@ const ID_METHODS: ReadonlySet<string> = new Set([
   "update",
   "replace",
   "delete",
+  "head",
   "subscribe",
 ]);
 
@@ -442,6 +458,37 @@ export class SseDataError extends Error {
   }
 }
 
+/** Resolve static or dynamic client headers. */
+async function resolveClientHeaders(
+  source: ClientHeadersSource | undefined,
+): Promise<Record<string, string>> {
+  if (!source) return {};
+  if (typeof source === "function") {
+    return { ...(await source()) };
+  }
+  return { ...source };
+}
+
+/** Case-insensitive check for a header name in a plain object. */
+function hasHeader(
+  headers: Readonly<Record<string, string>>,
+  lowerName: string,
+): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === lowerName);
+}
+
+/** Combine an optional caller `AbortSignal` with an optional `timeoutMs`. */
+function mergeSignalWithTimeout(
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): AbortSignal | undefined {
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  }
+  return signal;
+}
+
 /** Wait `ms` milliseconds. Resolves `false` early if the signal aborts. */
 function delay(ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -484,19 +531,44 @@ function isFatalSseError(error: unknown): boolean {
 async function* createSseSubscription<TEvents extends SseEventsDef>(
   fetchFn: typeof fetch,
   url: string,
-  headers: Record<string, string>,
+  baseHeaders: ClientHeadersSource | undefined,
+  callHeaders: Record<string, string>,
+  defaults: {
+    readonly credentials?: RequestCredentials | undefined;
+    readonly redirect?: RequestRedirect | undefined;
+  },
   options: SubscribeOptions = {},
 ): AsyncIterable<TypedSseEvent<TEvents>> {
-  const { signal, reconnect = true, maxReconnectAttempts = 5 } = options;
+  const {
+    signal,
+    reconnect = true,
+    reconnectOnClose = false,
+    maxReconnectAttempts = 5,
+    maxReconnectDelay,
+    onOpen,
+    onDisconnect,
+  } = options;
+  const credentials = options.credentials ?? defaults.credentials;
+  const redirect = options.redirect ?? defaults.redirect;
   let reconnectDelay = options.reconnectDelay ?? 1000;
 
   let attempts = 0;
   let lastEventId: string | undefined;
 
+  const computeBackoffMs = (attempt: number): number => {
+    const raw = reconnectDelay * Math.max(1, attempt);
+    return maxReconnectDelay !== undefined && maxReconnectDelay > 0
+      ? Math.min(raw, maxReconnectDelay)
+      : raw;
+  };
+
   while (true) {
+    let opened = false;
     try {
+      const resolvedBase = await resolveClientHeaders(baseHeaders);
       const requestHeaders: Record<string, string> = {
-        ...headers,
+        ...resolvedBase,
+        ...callHeaders,
         Accept: "text/event-stream",
         "Cache-Control": "no-cache",
       };
@@ -507,6 +579,8 @@ async function* createSseSubscription<TEvents extends SseEventsDef>(
 
       const response = await fetchFn(url, {
         headers: requestHeaders,
+        ...(credentials && { credentials }),
+        ...(redirect && { redirect }),
         ...(signal && { signal }),
       });
 
@@ -518,9 +592,18 @@ async function* createSseSubscription<TEvents extends SseEventsDef>(
         );
       }
 
+      // Per WHATWG EventSource, HTTP 204 explicitly instructs the client not to reconnect.
+      if (response.status === 204) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+
       if (!response.body) {
         throw new Error("SSE response has no body");
       }
+
+      opened = true;
+      onOpen?.();
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -575,12 +658,26 @@ async function* createSseSubscription<TEvents extends SseEventsDef>(
       // is a failure like a dropped connection, and retried like one.
       if (parser.failed) throw new SseStreamError();
 
+      if (reconnect && reconnectOnClose && !signal?.aborted) {
+        onDisconnect?.();
+        attempts++;
+        if (attempts >= maxReconnectAttempts) {
+          return;
+        }
+        const waited = await delay(computeBackoffMs(attempts), signal);
+        if (!waited) return;
+        continue;
+      }
+
       // Stream ended normally, exit
       return;
     } catch (error) {
       if (signal?.aborted) {
+        if (opened) onDisconnect?.(error);
         return;
       }
+
+      onDisconnect?.(error);
 
       if (isFatalSseError(error)) {
         throw error;
@@ -591,7 +688,7 @@ async function* createSseSubscription<TEvents extends SseEventsDef>(
         throw error;
       }
 
-      const waited = await delay(reconnectDelay * attempts, signal);
+      const waited = await delay(computeBackoffMs(attempts), signal);
       if (!waited) return;
     }
   }
@@ -665,21 +762,102 @@ export function createClient<Api extends ApiSchema>(
     options?: RequestOptions,
   ): Promise<unknown> {
     const url = cfg.baseUrl + path + buildQuery(options?.query);
-    return requestUrl(method, url, body, options?.signal, options?.headers);
+    return requestUrl(method, url, body, options);
   }
 
   async function requestUrl(
     method: string,
     url: string,
     body?: unknown,
-    signal?: AbortSignal,
-    callHeaders?: RequestOptions["headers"],
+    options?: RequestOptions,
   ): Promise<unknown> {
-    const answer = await send(method, url, body, signal, callHeaders);
+    const answer = await send(method, url, body, options);
     if (!answer.ok) {
       throw new ClientError(answer.status, answer.statusText, answer.body);
     }
     return answer.body;
+  }
+
+  /** Send a request without consuming `response.body`. */
+  async function sendRaw(
+    method: string,
+    url: string,
+    body?: unknown,
+    options?: RequestOptions,
+  ): Promise<RawResponse> {
+    const baseHeaders = await resolveClientHeaders(cfg.headers);
+    const headers: Record<string, string> = {
+      ...baseHeaders,
+      ...headerText(options?.headers),
+    };
+
+    let fetchBody: BodyInit | undefined;
+    let needsHalfDuplex = false;
+
+    if (body !== undefined) {
+      if (body instanceof FormData) {
+        fetchBody = body;
+      } else if (body instanceof URLSearchParams) {
+        fetchBody = body;
+      } else if (body instanceof ReadableStream) {
+        if (!hasHeader(headers, "content-type")) {
+          headers["Content-Type"] = "application/octet-stream";
+        }
+        fetchBody = body;
+        needsHalfDuplex = true;
+      } else if (body instanceof Blob) {
+        if (!hasHeader(headers, "content-type") && !body.type) {
+          headers["Content-Type"] = "application/octet-stream";
+        }
+        fetchBody = body;
+      } else if (body instanceof ArrayBuffer) {
+        if (!hasHeader(headers, "content-type")) {
+          headers["Content-Type"] = "application/octet-stream";
+        }
+        fetchBody = body;
+      } else if (ArrayBuffer.isView(body)) {
+        if (!hasHeader(headers, "content-type")) {
+          headers["Content-Type"] = "application/octet-stream";
+        }
+        const bytes = new Uint8Array(body.byteLength);
+        bytes.set(
+          new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+        );
+        fetchBody = bytes;
+      } else {
+        if (!hasHeader(headers, "content-type")) {
+          headers["Content-Type"] = "application/json";
+        }
+        fetchBody = JSON.stringify(body);
+      }
+    }
+
+    const effectiveSignal = mergeSignalWithTimeout(
+      options?.signal,
+      options?.timeoutMs ?? cfg.timeoutMs,
+    );
+    const credentials = options?.credentials ?? cfg.credentials;
+    const redirect = options?.redirect ?? cfg.redirect;
+
+    const init: RequestInit & { duplex?: "half" } = {
+      method,
+      headers,
+      ...(fetchBody !== undefined && { body: fetchBody }),
+      ...(effectiveSignal && { signal: effectiveSignal }),
+      ...(credentials && { credentials }),
+      ...(redirect && { redirect }),
+      ...(needsHalfDuplex && { duplex: "half" }),
+    };
+
+    const response = await fetchFn(url, init);
+    return {
+      ok: response.ok,
+      status: response.status,
+      statusText: response.statusText,
+      headers: Object.fromEntries(response.headers),
+      body: response.body,
+      response,
+    };
   }
 
   /** Send a request and read the answer, whatever its status. */
@@ -687,8 +865,7 @@ export function createClient<Api extends ApiSchema>(
     method: string,
     url: string,
     body?: unknown,
-    signal?: AbortSignal,
-    callHeaders?: RequestOptions["headers"],
+    options?: RequestOptions,
   ): Promise<
     {
       ok: boolean;
@@ -698,35 +875,21 @@ export function createClient<Api extends ApiSchema>(
       body: unknown;
     }
   > {
-    // The headers of the client, then the ones of this call.
-    const headers: Record<string, string> = {
-      ...cfg.headers,
-      ...headerText(callHeaders),
-    };
+    const raw = await sendRaw(method, url, body, options);
+    const { response, ok, status, statusText, headers: answered } = raw;
 
-    let bodyStr: string | undefined;
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      bodyStr = JSON.stringify(body);
-    }
-
-    const response = await fetchFn(url, {
-      method,
-      headers,
-      ...(bodyStr !== undefined && { body: bodyStr }),
-      ...(signal && { signal }),
-    });
-
-    const { ok, status, statusText } = response;
-    const answered = Object.fromEntries(response.headers);
-    // The body can be read once: take the text. An empty one is no body,
-    // whatever the status: a 204 or a 205, and a 201 or a 202 of an
-    // endpoint without a response.
-    const text = await response.text();
-    if (text === "") {
+    if (
+      method === "HEAD" || status === 204 || status === 205 || status === 304
+    ) {
+      await response.body?.cancel().catch(() => {});
       return { ok, status, statusText, headers: answered, body: undefined };
     }
+
     if (!ok) {
+      const text = await response.text();
+      if (text === "") {
+        return { ok, status, statusText, headers: answered, body: undefined };
+      }
       // An error body is JSON if it parses as JSON, else the text.
       let errorBody: unknown = text;
       try {
@@ -738,12 +901,37 @@ export function createClient<Api extends ApiSchema>(
     }
 
     const contentType = response.headers.get("Content-Type") ?? "";
+    if (isJsonMediaType(contentType)) {
+      const text = await response.text();
+      return {
+        ok,
+        status,
+        statusText,
+        headers: answered,
+        body: text === "" ? undefined : JSON.parse(text),
+      };
+    }
+
+    const lowerType = contentType.toLowerCase();
+    if (lowerType === "" || lowerType.startsWith("text/")) {
+      const text = await response.text();
+      return {
+        ok,
+        status,
+        statusText,
+        headers: answered,
+        body: text === "" ? undefined : text,
+      };
+    }
+
+    // Binary payload: return exact lossless bytes without UTF-8 decoding.
+    const bytes = new Uint8Array(await response.arrayBuffer());
     return {
       ok,
       status,
       statusText,
       headers: answered,
-      body: isJsonMediaType(contentType) ? JSON.parse(text) : text,
+      body: bytes,
     };
   }
 
@@ -763,13 +951,7 @@ export function createClient<Api extends ApiSchema>(
       args,
     );
     const url = cfg.baseUrl + path + buildQuery(options.query);
-    const answer = await send(
-      method,
-      url,
-      body,
-      options.signal,
-      options.headers,
-    );
+    const answer = await send(method, url, body, options);
     const { headers } = answer;
     if (answer.ok) {
       return { ok: true, status: answer.status, data: answer.body, headers };
@@ -839,6 +1021,7 @@ export function createClient<Api extends ApiSchema>(
       update: "PUT",
       replace: "PUT",
       delete: "DELETE",
+      head: "HEAD",
       subscribe: "GET",
     };
     const legacyMethod = legacyMethods[methodName];
@@ -882,13 +1065,7 @@ export function createClient<Api extends ApiSchema>(
     while (true) {
       const page = url === undefined
         ? await request(method, path, undefined, { ...options, query })
-        : await requestUrl(
-          method,
-          url,
-          undefined,
-          options.signal,
-          options.headers,
-        );
+        : await requestUrl(method, url, undefined, options);
       if (pageSize === 0) {
         const items = valueAt(page, meta.items);
         pageSize = Array.isArray(items) ? items.length : 0;
@@ -902,18 +1079,34 @@ export function createClient<Api extends ApiSchema>(
       } else {
         // The server names the next page. It is followed on the origin of
         // `baseUrl` only: the request carries the client's headers.
-        const target = new URL(next.url, cfg.baseUrl);
-        if (target.origin !== new URL(cfg.baseUrl).origin) {
-          throw new Error(
-            `${call}: the next page is at ${target.origin}, which is not the origin of baseUrl`,
-          );
+        const baseOrigin = cfg.baseUrl !== ""
+          ? new URL(cfg.baseUrl).origin
+          : globalThis.location?.origin;
+        let nextHref: string;
+        if (baseOrigin) {
+          const target = new URL(next.url, baseOrigin);
+          if (target.origin !== baseOrigin) {
+            throw new Error(
+              `${call}: the next page is at ${target.origin}, which is not the origin of baseUrl`,
+            );
+          }
+          nextHref = cfg.baseUrl === ""
+            ? `${target.pathname}${target.search}`
+            : target.href;
+        } else {
+          if (/^[a-zA-Z][a-zA-Z\d+\-.]*:|^\/\//.test(next.url)) {
+            throw new Error(
+              `${call}: the next page "${next.url}" is not relative to empty baseUrl`,
+            );
+          }
+          nextHref = next.url;
         }
-        if (target.href === url) {
+        if (nextHref === url) {
           throw new Error(
             `${call}: the server answered with the URL it was asked for; there is no next page to ask for`,
           );
         }
-        url = target.href;
+        url = nextHref;
       }
     }
   }
@@ -955,7 +1148,9 @@ export function createClient<Api extends ApiSchema>(
             return createSseSubscription(
               fetchFn,
               url,
-              { ...cfg.headers, ...headerText(options.headers) },
+              cfg.headers,
+              headerText(options.headers),
+              { credentials: cfg.credentials, redirect: cfg.redirect },
               options,
             );
           };
@@ -972,9 +1167,19 @@ export function createClient<Api extends ApiSchema>(
           };
           const result = (...args: unknown[]) =>
             outcome(pathSegments, prop, args);
-          if (prop !== "list") return Object.assign(call, { result });
+          const raw = (...args: unknown[]) => {
+            const { method, path, body, options } = resolveCall(
+              pathSegments,
+              prop,
+              args,
+            );
+            const url = cfg.baseUrl + path + buildQuery(options.query);
+            return sendRaw(method, url, body, options);
+          };
+          if (prop !== "list") return Object.assign(call, { result, raw });
           return Object.assign(call, {
             result,
+            raw,
             pages: (...args: unknown[]) => pagesOf(pathSegments, args),
             items: (...args: unknown[]) => itemsOf(pathSegments, args),
           });

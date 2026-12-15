@@ -27,7 +27,8 @@ export type ResourceMethod =
   | "create"
   | "update"
   | "replace"
-  | "delete";
+  | "delete"
+  | "head";
 
 /** Definition for a single method */
 export interface MethodDef {
@@ -122,6 +123,12 @@ export interface RequestOptions {
    * by the headers the endpoint declares, where it declares some.
    */
   readonly headers?: Readonly<Record<string, unknown>> | undefined;
+  /** Credentials mode forwarded to `fetch` (e.g. `"same-origin"` or `"include"`). */
+  readonly credentials?: RequestCredentials | undefined;
+  /** Redirect mode forwarded to `fetch` (e.g. `"error"` to refuse token forwarding). */
+  readonly redirect?: RequestRedirect | undefined;
+  /** Per-request timeout in milliseconds (combined with `signal` when both are set). */
+  readonly timeoutMs?: number | undefined;
 }
 
 // -----------------------------------------------------------------------------
@@ -354,7 +361,39 @@ export type Call<
   ) => Promise<Returned<M, M["response"], TOutcome>>;
 
 /**
- * A client method: callable, and with `result()`.
+ * Unbuffered HTTP response returned by `method.raw(...)`.
+ *
+ * Unlike calling `method(...)` directly, `raw(...)` never reads or decodes
+ * `response.body` and never throws `ClientError` on non-2xx or `304` statuses,
+ * allowing callers to stream binary payloads to disk or inspect conditional
+ * `304 Not Modified` / `HEAD` headers directly.
+ */
+export interface RawResponse<M = unknown> {
+  /** Whether `status` is in 200..299. */
+  readonly ok: boolean;
+  /** HTTP status code. */
+  readonly status: number;
+  /** HTTP status text. */
+  readonly statusText: string;
+  /** Response headers by lower-case name. */
+  readonly headers: HeadersAt<M, number>;
+  /** Unconsumed response body stream (`null` when the response carries no body). */
+  readonly body: ReadableStream<Uint8Array> | null;
+  /** Underlying Fetch `Response`. */
+  readonly response: Response;
+}
+
+/** Call signature of `method.raw(...)`. */
+export type RawCall<
+  M extends MethodDef,
+  TLead extends unknown[],
+  TNames extends string = never,
+> = (
+  ...args: [...TLead, ...OptionsArg<M, TNames>]
+) => Promise<RawResponse<M>>;
+
+/**
+ * A client method: callable, with `result()` and `raw()`.
  *
  * Called, it resolves with the response and rejects with `ClientError`
  * for any status outside 200 to 299.
@@ -363,6 +402,9 @@ export type Call<
  * error responses the endpoint declares are values there, typed by status.
  * A status the endpoint does not declare is still a `ClientError`: what
  * is declared is a value, what is unexpected is an exception.
+ *
+ * `raw()` takes the same arguments and resolves with a `RawResponse` without
+ * consuming `response.body` or throwing on non-2xx / `304` statuses.
  */
 export type Method<
   M extends MethodDef,
@@ -371,6 +413,8 @@ export type Method<
 > = Call<M, TLead, TNames> & {
   /** The same call, with the declared error responses as values. */
   result: Call<M, TLead, TNames, true>;
+  /** The same call without reading `response.body` or throwing on non-2xx / `304`. */
+  raw: RawCall<M, TLead, TNames>;
 };
 
 /**
@@ -466,6 +510,13 @@ export type DeleteMethod<M extends MethodDef> = "body" extends keyof M
   ? Method<M, [...IdArg<M>, body: M["body"]], ParentParams<M>>
   : Method<M, IdArg<M>, ParentParams<M>>;
 
+/** Head method - the id, if the path ends with a parameter */
+export type HeadMethod<M extends MethodDef> = Method<
+  M,
+  IdArg<M>,
+  ParentParams<M>
+>;
+
 // =============================================================================
 // SSE Types
 // =============================================================================
@@ -516,8 +567,27 @@ export interface SubscribeOptions {
    * A `retry` field sent by the server replaces it.
    */
   readonly reconnectDelay?: number | undefined;
-  /** Max reconnect attempts. Default: 5 */
+  /**
+   * Optional ceiling in ms on `reconnectDelay * attempts` backoff.
+   * Useful with `maxReconnectAttempts: Infinity` on long-lived live streams.
+   */
+  readonly maxReconnectDelay?: number | undefined;
+  /** Max reconnect attempts (may be `Infinity` for live event buses). Default: 5 */
   readonly maxReconnectAttempts?: number | undefined;
+  /**
+   * Reconnect even when the server closes a `200` stream cleanly (matching
+   * WHATWG `EventSource` semantics for continuous live streams; HTTP `204`
+   * still ends the subscription). Default: false.
+   */
+  readonly reconnectOnClose?: boolean | undefined;
+  /** Credentials mode forwarded to `fetch`. */
+  readonly credentials?: RequestCredentials | undefined;
+  /** Redirect mode forwarded to `fetch`. */
+  readonly redirect?: RequestRedirect | undefined;
+  /** Called immediately when an HTTP `200` SSE stream opens. */
+  readonly onOpen?: (() => void) | undefined;
+  /** Called when an SSE stream closes or a connection attempt fails before retry sleep. */
+  readonly onDisconnect?: ((error?: unknown) => void) | undefined;
 }
 
 /** Typed SSE event from subscription */
@@ -583,6 +653,7 @@ export type ResourceClient<R extends ResourceDef> =
     : Empty)
   & (R["delete"] extends MethodDef ? { delete: DeleteMethod<R["delete"]> }
     : Empty)
+  & (R["head"] extends MethodDef ? { head: HeadMethod<R["head"]> } : Empty)
   // SSE Method
   & (R["subscribe"] extends SseMethodDef
     ? { subscribe: SubscribeMethod<R["subscribe"]> }
