@@ -753,7 +753,8 @@ export function createClient<Api extends ApiSchema>(
     ? { baseUrl: config }
     : config;
   const basePath = cfg.basePath ?? "/api";
-  const fetchFn = cfg.fetch ?? fetch;
+  const fetchFn: typeof fetch = cfg.fetch ??
+    ((input, init) => globalThis.fetch(input, init));
 
   function request(
     method: string,

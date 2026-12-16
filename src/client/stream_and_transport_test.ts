@@ -360,3 +360,46 @@ Deno.test("createClient.subscribe: reconnectOnClose survives clean server restar
   assertEquals(authErr.status, 401);
   assertEquals(authCalls, 1);
 });
+
+Deno.test("createClient: default fetch delegates lazily to globalThis.fetch on each request", async () => {
+  interface PingApi {
+    ping: {
+      list: {
+        path: "/api/ping";
+        response: { source: string };
+      };
+    };
+  }
+
+  const client = createClient<PingApi>({
+    baseUrl: "http://localhost:8100",
+    routes: {
+      "ping.list": { method: "GET", path: "/api/ping" },
+    },
+  });
+
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ source: "swapped-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )) as typeof fetch;
+    const first = await client.ping.list();
+    assertEquals(first, { source: "swapped-1" });
+
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ source: "swapped-2" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )) as typeof fetch;
+    const second = await client.ping.list();
+    assertEquals(second, { source: "swapped-2" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
