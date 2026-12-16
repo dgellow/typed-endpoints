@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+### Features
+
+- **contract:** add generateDuplexContract() and bump version to 0.6.0
+- **protocol:** add versioned multiplexed duplex WebSocket protocol engine and\
+  fuzzer
+
+### Bug Fixes
+
+- **client:** delegate default fetch lazily to globalThis.fetch
+
 ## 0.5.0
 
 ### Features
