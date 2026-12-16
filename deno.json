@@ -1,6 +1,6 @@
 {
   "name": "@dgellow/typed-endpoints",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "compilerOptions": {
     "exactOptionalPropertyTypes": true,
     "noImplicitReturns": true,
@@ -38,6 +38,7 @@
     "./protocol/dsl": "./src/protocol/dsl.ts",
     "./protocol/fuzz": "./src/protocol/fuzz.ts",
     "./protocol/server": "./src/protocol/server.ts",
+    "./protocol/duplex": "./src/protocol/duplex.ts",
     "./contract": "./src/contract/index.ts",
     "./python": "./src/python/index.ts",
     "./rust": "./src/rust/index.ts",

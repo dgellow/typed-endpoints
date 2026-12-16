@@ -296,3 +296,12 @@ export function itemsSchema(
   if (!items || typeof items !== "object") return undefined;
   return { ...(items as JsonSchema), $defs: defs };
 }
+
+export { generateDuplexContract } from "./duplex.ts";
+export type {
+  DuplexContract,
+  DuplexContractFieldSummary,
+  DuplexFrameContract,
+  DuplexOperationContract,
+  GenerateDuplexContractOptions,
+} from "./duplex.ts";
