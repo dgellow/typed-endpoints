@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+### Features
+
+- **tsgen:** deduplicate and format generated TypeScript via IR pipeline
+
 ## 0.6.0
 
 ### Features
