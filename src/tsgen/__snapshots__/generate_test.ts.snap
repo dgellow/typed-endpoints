@@ -4,21 +4,28 @@ snapshot[`generateTypes 1`] = `
 "// Auto-generated from API route Zod schemas
 // Do not edit manually
 
+// Named types
+export type User = { id: string; name: string; email: string; };
+
 // GET /api/tasks/[id]/events
 export type TasksByIdEventsParams = { id: string; };
-export type TasksByIdEventsEvents = { progress: { percent: number; }; complete: { result: string; }; error: { message: string; }; };
+export type TasksByIdEventsEvents = {
+  progress: { percent: number; };
+  complete: { result: string; };
+  error: { message: string; };
+};
 
 // GET /api/users
 export type UsersGetQuery = { cursor?: string | undefined; limit?: number | undefined; };
-export type UsersGetResponse = { data: { id: string; name: string; email: string; }[]; nextCursor?: string | undefined; };
+export type UsersGetResponse = { data: User[]; nextCursor?: string | undefined; };
 
 // POST /api/users
 export type UsersPostRequest = { name: string; email: string; };
-export type UsersPostResponse = { id: string; name: string; email: string; };
+export type UsersPostResponse = User;
 
 // GET /api/users/[id]
 export type UsersByIdGetParams = { id: string; };
-export type UsersByIdGetResponse = { id: string; name: string; email: string; };
+export type UsersByIdGetResponse = User;
 
 // DELETE /api/users/[id]
 export type UsersByIdDeleteParams = { id: string; };
@@ -29,21 +36,28 @@ snapshot[`generateTypes with config uses subprocess import 1`] = `
 "// Auto-generated from API route Zod schemas
 // Do not edit manually
 
+// Named types
+export type User = { id: string; name: string; email: string; };
+
 // GET /api/tasks/[id]/events
 export type TasksByIdEventsParams = { id: string; };
-export type TasksByIdEventsEvents = { progress: { percent: number; }; complete: { result: string; }; error: { message: string; }; };
+export type TasksByIdEventsEvents = {
+  progress: { percent: number; };
+  complete: { result: string; };
+  error: { message: string; };
+};
 
 // GET /api/users
 export type UsersGetQuery = { cursor?: string | undefined; limit?: number | undefined; };
-export type UsersGetResponse = { data: { id: string; name: string; email: string; }[]; nextCursor?: string | undefined; };
+export type UsersGetResponse = { data: User[]; nextCursor?: string | undefined; };
 
 // POST /api/users
 export type UsersPostRequest = { name: string; email: string; };
-export type UsersPostResponse = { id: string; name: string; email: string; };
+export type UsersPostResponse = User;
 
 // GET /api/users/[id]
 export type UsersByIdGetParams = { id: string; };
-export type UsersByIdGetResponse = { id: string; name: string; email: string; };
+export type UsersByIdGetResponse = User;
 
 // DELETE /api/users/[id]
 export type UsersByIdDeleteParams = { id: string; };
@@ -54,21 +68,28 @@ snapshot[`generateTypes with multiple directories 1`] = `
 "// Auto-generated from API route Zod schemas
 // Do not edit manually
 
+// Named types
+export type User = { id: string; name: string; email: string; };
+
 // GET /api/tasks/[id]/events
 export type TasksByIdEventsParams = { id: string; };
-export type TasksByIdEventsEvents = { progress: { percent: number; }; complete: { result: string; }; error: { message: string; }; };
+export type TasksByIdEventsEvents = {
+  progress: { percent: number; };
+  complete: { result: string; };
+  error: { message: string; };
+};
 
 // GET /api/users
 export type UsersGetQuery = { cursor?: string | undefined; limit?: number | undefined; };
-export type UsersGetResponse = { data: { id: string; name: string; email: string; }[]; nextCursor?: string | undefined; };
+export type UsersGetResponse = { data: User[]; nextCursor?: string | undefined; };
 
 // POST /api/users
 export type UsersPostRequest = { name: string; email: string; };
-export type UsersPostResponse = { id: string; name: string; email: string; };
+export type UsersPostResponse = User;
 
 // GET /api/users/[id]
 export type UsersByIdGetParams = { id: string; };
-export type UsersByIdGetResponse = { id: string; name: string; email: string; };
+export type UsersByIdGetResponse = User;
 
 // DELETE /api/users/[id]
 export type UsersByIdDeleteParams = { id: string; };
@@ -82,6 +103,9 @@ export type WebhooksStripeResponse = { received: boolean; };
 snapshot[`generateTypes with client format 1`] = `
 '// Auto-generated API types for use with createClient()
 // Do not edit manually
+
+// Named types
+export type User = { id: string; name: string; email: string; };
 
 export interface Api {
   tasks: {
@@ -101,7 +125,7 @@ export interface Api {
     list: {
       path: "/api/users";
       query: { cursor?: string | undefined; limit?: number | undefined; };
-      response: { data: { id: string; name: string; email: string; }[]; nextCursor?: string | undefined; };
+      response: { data: User[]; nextCursor?: string | undefined; };
       status: 200;
       pagination: {
         style: "cursor";
@@ -114,13 +138,13 @@ export interface Api {
     create: {
       path: "/api/users";
       body: { name: string; email: string; };
-      response: { id: string; name: string; email: string; };
+      response: User;
       status: 200;
     };
     retrieve: {
       path: "/api/users/{id}";
       params: { id: string; };
-      response: { id: string; name: string; email: string; };
+      response: User;
       status: 200;
     };
     delete: {
@@ -159,19 +183,35 @@ snapshot[`generateTypes: recursive schema, input side, JSON wire form 1`] = `
 // Do not edit manually
 
 // Named types
-export type Recursive = { /** Display name */ name: string; createdAt: string; "sort-key": number; children: Recursive[]; };
+export type Category = {
+  /** Display name */
+  name: string;
+  createdAt: string;
+  "sort-key": number;
+  children: Category[];
+};
 
 // GET /api/categories
-export type CategoriesGetQuery = { depth?: number | undefined; tag?: string[] | undefined; };
-export type CategoriesGetResponse = Recursive[];
+export type CategoriesGetQuery = {
+  depth?: number | undefined;
+  tag?: string[] | undefined;
+};
+export type CategoriesGetResponse = Category[];
 
 // POST /api/categories
-export type CategoriesPostRequest = { name: string; kind?: "leaf" | "branch" | undefined; label?: "the \\\\"root\\\\"" | undefined; };
-export type CategoriesPostResponse = Recursive;
+export type CategoriesPostRequest = {
+  name: string;
+  kind?: "leaf" | "branch" | undefined;
+  label?: "the \\\\"root\\\\"" | undefined;
+};
+export type CategoriesPostResponse = Category;
 
 // GET /api/jobs/[id]
 export type JobsByIdParams = { id: string; };
-export type JobsByIdEvents = { progress: { percent: number; }; done: { finishedAt: string; }; };
+export type JobsByIdEvents = {
+  progress: { percent: number; };
+  done: { finishedAt: string; };
+};
 
 // GET /api/users/[id]/posts/[postId]
 export type UsersByIdPostsByPostIdParams = { id: string; postId: string; };
@@ -188,20 +228,30 @@ snapshot[`generateTypes: client format types the query and compiles 1`] = `
 // Do not edit manually
 
 // Named types
-export type Recursive = { /** Display name */ name: string; createdAt: string; "sort-key": number; children: Recursive[]; };
+export type Category = {
+  /** Display name */
+  name: string;
+  createdAt: string;
+  "sort-key": number;
+  children: Category[];
+};
 
 export interface Api {
   categories: {
     list: {
       path: "/api/categories";
       query: { depth?: number | undefined; tag?: string[] | undefined; };
-      response: Recursive[];
+      response: Category[];
       status: 200;
     };
     create: {
       path: "/api/categories";
-      body: { name: string; kind?: "leaf" | "branch" | undefined; label?: "the \\\\"root\\\\"" | undefined; };
-      response: Recursive;
+      body: {
+        name: string;
+        kind?: "leaf" | "branch" | undefined;
+        label?: "the \\\\"root\\\\"" | undefined;
+      };
+      response: Category;
       status: 200;
     };
   };

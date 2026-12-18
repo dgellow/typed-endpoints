@@ -260,18 +260,11 @@ Deno.test("zodToTypeString writes a record inside a recursive type as an index s
   // `type T = Record<string, T>` does not compile (TS2456); that the text
   // below does is checked where a generated file with it is imported
   // (`e2e_tests/fixtures/conformance/api.generated.ts`).
-  assertEquals(
-    zodToTypeString(Json, { declarations }),
-    "string | null | Recursive[] | Record<string, Recursive2>",
-  );
+  assertEquals(zodToTypeString(Json, { declarations }), "Recursive");
   assertEquals(declarations.entries(), [
     [
-      "Recursive2",
-      "string | null | Recursive[] | { [key: string]: Recursive2; }",
-    ],
-    [
       "Recursive",
-      "string | null | Recursive[] | { [key: string]: Recursive2; }",
+      "string | Recursive[] | { [key: string]: Recursive; } | null",
     ],
   ]);
   // Outside a recursive type, a record is written as before.

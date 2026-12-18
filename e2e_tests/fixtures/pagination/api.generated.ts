@@ -38,7 +38,11 @@ export interface Api {
     list: {
       path: "/api/products";
       query: { page?: number | undefined; perPage?: number | undefined; };
-      response: { items: { id: string; name: string; }[]; pages: number; currency: string; };
+      response: {
+        items: { id: string; name: string; }[];
+        pages: number;
+        currency: string;
+      };
       status: 200;
       pagination: {
         style: "page";
@@ -52,7 +56,10 @@ export interface Api {
   repos: {
     list: {
       path: "/api/repos";
-      response: { data: { repos: { id: string; name: string; }[]; }; links: { next?: string | undefined; prev?: string | undefined; }; };
+      response: {
+        data: { repos: { id: string; name: string; }[]; };
+        links: { next?: string | undefined; prev?: string | undefined; };
+      };
       status: 200;
       pagination: {
         style: "url";
@@ -65,8 +72,18 @@ export interface Api {
   users: {
     list: {
       path: "/api/users";
-      query: { cursor?: string | undefined; limit?: number | undefined; fields?: ("id" | "name")[] | undefined; };
-      response: { data: Dependent<Projection<{ id: string; name: string; }, "fields">, { id?: string | undefined; name?: string | undefined; }>[]; nextCursor?: string | undefined; };
+      query: {
+        cursor?: string | undefined;
+        limit?: number | undefined;
+        fields?: ("id" | "name")[] | undefined;
+      };
+      response: {
+        data: Dependent<
+          Projection<{ id: string; name: string; }, "fields">,
+          { id?: string | undefined; name?: string | undefined; }
+        >[];
+        nextCursor?: string | undefined;
+      };
       dependent: true;
       status: 200;
       pagination: {

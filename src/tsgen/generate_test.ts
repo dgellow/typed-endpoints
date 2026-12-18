@@ -241,6 +241,6 @@ Deno.test("generateTypes: types format has the headers of each answer, as text",
   // The request headers, under a name of their own.
   assertStringIncludes(
     types,
-    'export type ThingsPostRequestHeaders = { authorization: string; "idempotency-key"?: string | undefined; };',
+    'export type ThingsPostRequestHeaders = {\n  authorization: string;\n  "idempotency-key"?: string | undefined;\n};',
   );
 });

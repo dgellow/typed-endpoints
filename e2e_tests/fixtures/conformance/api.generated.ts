@@ -2,18 +2,19 @@
 // Do not edit manually
 
 // Named types
-export type RecursiveInput = { name: string; next?: RecursiveInput | undefined; origin: RecursiveInput | null; };
-export type RecursiveInput3 = string | number | boolean | null | RecursiveInput2[] | { [key: string]: RecursiveInput3; };
-export type RecursiveInput2 = string | number | boolean | null | RecursiveInput2[] | { [key: string]: RecursiveInput3; };
-export type RecursiveInput5 = { op: "add"; args: (number | RecursiveInput4 | RecursiveInput5)[]; };
-export type RecursiveInput4 = { op: "neg"; of: number | RecursiveInput4 | RecursiveInput5; };
-export type Recursive = { name: string; next?: Recursive | undefined; origin: Recursive | null; };
-export type Recursive3 = string | number | boolean | null | Recursive2[] | { [key: string]: Recursive3; };
-export type Recursive2 = string | number | boolean | null | Recursive2[] | { [key: string]: Recursive3; };
-export type Recursive5 = { op: "add"; args: (number | Recursive4 | Recursive5)[]; };
-export type Recursive4 = { op: "neg"; of: number | Recursive4 | Recursive5; };
-export type RecursiveInput6 = { name: string; children: RecursiveInput6[]; };
-export type Recursive6 = { name: string; children: Recursive6[]; };
+export type Chain = { name: string; next?: Chain | undefined; origin: Chain | null; };
+export type Expr = number | { op: "neg"; of: Expr; } | { op: "add"; args: Expr[]; };
+export type Json = string | number | boolean | Json[] | { [key: string]: Json; } | null;
+export type NotFound = { error: "not_found"; id: string; };
+export type Note = {
+  title: string;
+  tags: string[];
+  pinned?: boolean | undefined;
+  id: string;
+  likes: number;
+};
+export type NoteInput = { title: string; tags: string[]; pinned?: boolean | undefined; };
+export type Root = { name: string; children: Root[]; };
 
 export interface Api {
   echo: {
@@ -22,7 +23,15 @@ export interface Api {
       params: { path: string; };
       response: { path: string; segments: string[]; };
       status: 200;
-      headers: { 200: { "x-segments": string; "x-share": string; "x-nested": string; "x-said"?: string | undefined; "content-type"?: string | undefined; }; };
+      headers: {
+        200: {
+          "x-segments": string;
+          "x-share": string;
+          "x-nested": string;
+          "x-said"?: string | undefined;
+          "content-type"?: string | undefined;
+        };
+      };
     };
   };
   edges: {
@@ -34,16 +43,37 @@ export interface Api {
     };
     create: {
       path: "/api/edges";
-      body: { short?: string | undefined; digits?: string | undefined; plain?: string | undefined; word?: string | undefined; count?: number | undefined; step?: number | undefined; huge?: number | undefined; flag?: boolean | undefined; maybe?: string | null | undefined; when?: string | undefined; id?: string | undefined; email?: string | undefined; };
-      response: { received: string[]; maybe?: string | null | undefined; count?: number | undefined; };
+      body: {
+        short?: string | undefined;
+        digits?: string | undefined;
+        plain?: string | undefined;
+        word?: string | undefined;
+        count?: number | undefined;
+        step?: number | undefined;
+        huge?: number | undefined;
+        flag?: boolean | undefined;
+        maybe?: string | null | undefined;
+        when?: string | undefined;
+        id?: string | undefined;
+        email?: string | undefined;
+      };
+      response: {
+        received: string[];
+        maybe?: string | null | undefined;
+        count?: number | undefined;
+      };
       status: 200;
     };
   };
   notes: {
     list: {
       path: "/api/notes";
-      query: { cursor?: string | undefined; limit?: number | undefined; tag?: string[] | undefined; };
-      response: { items: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; }[]; cursor?: string | undefined; };
+      query: {
+        cursor?: string | undefined;
+        limit?: number | undefined;
+        tag?: string[] | undefined;
+      };
+      response: { items: Note[]; cursor?: string | undefined; };
       status: 200;
       pagination: {
         style: "cursor";
@@ -55,8 +85,8 @@ export interface Api {
     };
     create: {
       path: "/api/notes";
-      body: { title: string; tags: string[]; pinned?: boolean | undefined; };
-      response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      body: NoteInput;
+      response: Note;
       status: 201;
       headers: { 201: { location: string; }; };
       errors: { 409: { error: "conflict"; title: string; }; };
@@ -64,18 +94,18 @@ export interface Api {
     retrieve: {
       path: "/api/notes/{id}";
       params: { id: string; };
-      response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      response: Note;
       status: 200;
       headers: { 200: { etag: string; }; };
-      errors: { 404: { error: "not_found"; id: string; }; };
+      errors: { 404: NotFound; };
     };
     update: {
       path: "/api/notes/{id}";
       params: { id: string; };
-      body: { title: string; tags: string[]; pinned?: boolean | undefined; };
-      response: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; };
+      body: NoteInput;
+      response: Note;
       status: 200;
-      successes: { 201: { title: string; tags: string[]; pinned?: boolean | undefined; id: string; likes: number; }; };
+      successes: { 201: Note; };
     };
     delete: {
       path: "/api/notes/{id}";
@@ -83,7 +113,7 @@ export interface Api {
       body: { reason: string; };
       response: { deleted: true; reason: string; };
       status: 200;
-      errors: { 404: { error: "not_found"; id: string; }; };
+      errors: { 404: NotFound; };
     };
     likes: {
       create: {
@@ -91,30 +121,84 @@ export interface Api {
         params: { id: string; };
         response: undefined;
         status: 204;
-        errors: { 404: { error: "not_found"; id: string; }; };
+        errors: { 404: NotFound; };
       };
     };
   };
   odd: {
     create: {
       path: "/api/odd";
-      body: { type: string; createdAt: string; created_at: string; "2fa": boolean; pair: [string, number]; scores: Record<string, number>; loose: string | number | string[]; looseOrNull: string | number | null; version: 2; level: "very-high" | "low"; anything: unknown; chain: RecursiveInput; json: string | number | boolean | null | RecursiveInput2[] | Record<string, RecursiveInput3>; jsonIfAny?: string | number | boolean | null | RecursiveInput2[] | Record<string, RecursiveInput3> | undefined; expr: number | RecursiveInput4 | RecursiveInput5; limit?: number | null | undefined; };
-      response: { type: string; createdAt: string; created_at: string; "2fa": boolean; pair: [string, number]; scores: Record<string, number>; loose: string | number | string[]; looseOrNull: string | number | null; version: 2; level: "very-high" | "low"; anything: unknown; chain: Recursive; json: string | number | boolean | null | Recursive2[] | Record<string, Recursive3>; jsonIfAny?: string | number | boolean | null | Recursive2[] | Record<string, Recursive3> | undefined; expr: number | Recursive4 | Recursive5; limit: number | null; };
+      body: {
+        type: string;
+        createdAt: string;
+        created_at: string;
+        "2fa": boolean;
+        pair: [string, number];
+        scores: Record<string, number>;
+        loose: string | number | string[];
+        looseOrNull: string | number | null;
+        version: 2;
+        level: "very-high" | "low";
+        anything: unknown;
+        chain: Chain;
+        json: Json;
+        jsonIfAny?: Json | undefined;
+        expr: Expr;
+        limit?: number | null | undefined;
+      };
+      response: {
+        type: string;
+        createdAt: string;
+        created_at: string;
+        "2fa": boolean;
+        pair: [string, number];
+        scores: Record<string, number>;
+        loose: string | number | string[];
+        looseOrNull: string | number | null;
+        version: 2;
+        level: "very-high" | "low";
+        anything: unknown;
+        chain: Chain;
+        json: Json;
+        jsonIfAny?: Json | undefined;
+        expr: Expr;
+        limit: number | null;
+      };
       status: 200;
     };
   };
   shapes: {
     create: {
       path: "/api/shapes";
-      body: { shape: { kind: "circle"; radius: number; } | { kind: "rect"; width: number; height: number; }; from: string; meta: { "data-id": string; class?: string | undefined; }; unit?: "mm" | "cm" | undefined; note: string | null; };
-      response: { area: number; kind: "circle" | "rect"; from: string; meta: { "data-id": string; class?: string | undefined; }; unit: "mm" | "cm"; note: string | null; };
+      body: {
+        shape:
+          | { kind: "circle"; radius: number; }
+          | { kind: "rect"; width: number; height: number; };
+        from: string;
+        meta: { "data-id": string; class?: string | undefined; };
+        unit?: "mm" | "cm" | undefined;
+        note: string | null;
+      };
+      response: {
+        area: number;
+        kind: "circle" | "rect";
+        from: string;
+        meta: { "data-id": string; class?: string | undefined; };
+        unit: "mm" | "cm";
+        note: string | null;
+      };
       status: 200;
     };
   };
   ticks: {
     subscribe: {
       path: "/api/ticks";
-      query: { count?: number | undefined; failAt?: number | undefined; badAt?: number | undefined; pause?: number | undefined; };
+      query: {
+        count?: number | undefined;
+        failAt?: number | undefined;
+        badAt?: number | undefined;
+        pause?: number | undefined;
+      };
       events: {
         tick: { n: number; };
         done: { total: number; };
@@ -124,15 +208,19 @@ export interface Api {
   trees: {
     create: {
       path: "/api/trees";
-      body: RecursiveInput6;
-      response: { depth: number; root: Recursive6; };
+      body: Root;
+      response: { depth: number; root: Root; };
       status: 200;
     };
   };
   whoami: {
     list: {
       path: "/api/whoami";
-      requestHeaders: { authorization: string; "x-attempt"?: number | undefined; "x-trace-id"?: string | undefined; };
+      requestHeaders: {
+        authorization: string;
+        "x-attempt"?: number | undefined;
+        "x-trace-id"?: string | undefined;
+      };
       response: { token: string; attempt: number; traceId?: string | undefined; };
       status: 200;
     };

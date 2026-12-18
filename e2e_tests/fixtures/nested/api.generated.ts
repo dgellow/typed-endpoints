@@ -1,6 +1,10 @@
 // Auto-generated API types for use with createClient()
 // Do not edit manually
 
+// Named types
+export type Post = { id: string; userId: string; title: string; };
+export type Publish = { postId: string; how: string; notify: boolean; };
+
 export interface Api {
   files: {
     retrieve: {
@@ -61,27 +65,27 @@ export interface Api {
         path: "/api/users/{id}/posts";
         params: { id: string; };
         query: { limit?: number | undefined; };
-        response: { id: string; userId: string; title: string; }[];
+        response: Post[];
         status: 200;
       };
       create: {
         path: "/api/users/{id}/posts";
         params: { id: string; };
         body: { title: string; };
-        response: { id: string; userId: string; title: string; };
+        response: Post;
         status: 200;
       };
       retrieve: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
-        response: { id: string; userId: string; title: string; };
+        response: Post;
         status: 200;
       };
       replace: {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         body: { title: string; };
-        response: { via: string; post: { id: string; userId: string; title: string; }; };
+        response: { via: string; post: Post; };
         status: 200;
       };
       delete: {
@@ -94,7 +98,7 @@ export interface Api {
         path: "/api/users/{id}/posts/{postId}";
         params: { id: string; postId: string; };
         body: { title?: string | undefined; };
-        response: { via: string; post: { id: string; userId: string; title: string; }; };
+        response: { via: string; post: Post; };
         status: 200;
       };
       publish: {
@@ -102,19 +106,19 @@ export interface Api {
           path: "/api/users/{id}/posts/{postId}/publish";
           params: { id: string; postId: string; };
           query: { notify?: string | undefined; };
-          response: { postId: string; how: string; notify: boolean; };
+          response: Publish;
           status: 200;
         };
         replace: {
           path: "/api/users/{id}/posts/{postId}/publish";
           params: { id: string; postId: string; };
-          response: { postId: string; how: string; notify: boolean; };
+          response: Publish;
           status: 200;
         };
         update: {
           path: "/api/users/{id}/posts/{postId}/publish";
           params: { id: string; postId: string; };
-          response: { postId: string; how: string; notify: boolean; };
+          response: Publish;
           status: 200;
         };
       };

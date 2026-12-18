@@ -118,7 +118,7 @@ Deno.test("the flat types format describes what holds for every request", async 
   assertEquals(types.includes("Dependent<"), false);
   assertEquals(types.includes("import "), false);
   assertEquals(
-    types.includes("export type UsersByIdResponse = { id: string;"),
+    types.includes("export type UsersByIdResponse = {\n  id: string;"),
     true,
   );
 });

@@ -13,7 +13,20 @@ import {
   routeSources,
 } from "../core/routes.ts";
 import { pathToTypeName } from "./path.ts";
-import { isIdentifier } from "./zod.ts";
+import {
+  isIdentifier,
+  type TsTypeGraph,
+  type TsTypeNode,
+  type TypeId,
+} from "./ir.ts";
+import {
+  pascalCase,
+  planTypes,
+  type RootEntry,
+  singularize,
+  type TypePlan,
+} from "./plan.ts";
+import { attachRhs, formatType } from "./format.ts";
 import {
   type Extraction,
   type ExtractOptions,
@@ -124,21 +137,21 @@ export interface EndpointType {
   /** Every method the path defines, across files. */
   readonly siblings: readonly string[];
   readonly filePath: string;
-  readonly request?: string | undefined;
-  readonly query?: string | undefined;
-  readonly params?: string | undefined;
+  readonly request?: TypeId | undefined;
+  readonly query?: TypeId | undefined;
+  readonly params?: TypeId | undefined;
   /** The request headers the endpoint declares, input side. */
-  readonly requestHeaders?: string | undefined;
-  readonly response?: string | undefined;
+  readonly requestHeaders?: TypeId | undefined;
+  readonly response?: TypeId | undefined;
   /** The response with request-dependent places as `Dependent<...>`. */
-  readonly dependentResponse?: string | undefined;
-  readonly events?: Readonly<Record<string, string>> | undefined;
+  readonly dependentResponse?: TypeId | undefined;
+  readonly events?: Readonly<Record<string, TypeId>> | undefined;
   /** Bodies of the successes declared besides `response`, by status. */
-  readonly successes?: Readonly<Record<string, string>> | undefined;
+  readonly successes?: Readonly<Record<string, TypeId>> | undefined;
   /** The headers each answer declares, by status. */
-  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly headers?: Readonly<Record<string, TypeId>> | undefined;
   /** Bodies of the declared error responses, by status. */
-  readonly errors?: Readonly<Record<string, string>> | undefined;
+  readonly errors?: Readonly<Record<string, TypeId>> | undefined;
   readonly pagination?: AnyPaginationMeta | undefined;
   readonly operationId?: string | undefined;
   /** The parts as JSON Schema, when the extraction was asked for them. */
@@ -309,23 +322,19 @@ export async function generateTypes(
   options: TypeGenOptions = {},
 ): Promise<string> {
   const { output } = options;
-  const { endpoints, extraction } = await loadEndpoints(options);
-
-  // Named types that only the request-dependent response texts use
-  // belong to the client format alone.
-  const dependentOnly = new Set(extraction.dependentOnly);
-  const plainDeclarations = extraction.declarations.filter(([name]) =>
-    !dependentOnly.has(name)
-  );
-
   const format = options.format ?? "types";
+  const { endpoints, extraction } = await loadEndpoints(options, {
+    tsTypes: format !== "routes",
+  });
+
+  const graph: TsTypeGraph = extraction.graph ?? { nodes: [], meta: {} };
+
   let content: string;
   switch (format) {
     case "client":
       content = generateClientFormat(
         endpoints,
-        extraction.declarations,
-        extraction.helpers,
+        graph,
         options.clientImport ?? "@dgellow/typed-endpoints/client",
       );
       break;
@@ -333,7 +342,7 @@ export async function generateTypes(
       content = generateRoutesFormat(endpoints);
       break;
     default:
-      content = generateTypesFormat(endpoints, plainDeclarations);
+      content = generateTypesFormat(endpoints, graph);
   }
 
   if (output) {
@@ -347,23 +356,52 @@ export async function generateTypes(
 // Shared rendering
 // =============================================================================
 
-/** Named types (recursive schemas) referenced by the generated type texts. */
+/** Named/shared types hoisted by the planner, rendered alphabetically. */
 function renderDeclarations(
-  declarations: Extraction["declarations"],
+  graph: TsTypeGraph,
+  plan: TypePlan,
 ): string[] {
-  if (declarations.length === 0) return [];
-  return [
-    "// Named types",
-    ...declarations.map(([name, text]) => `export type ${name} = ${text};`),
-    "",
-  ];
+  if (plan.declarations.length === 0) return [];
+  const lines: string[] = ["// Named types"];
+  for (const { id, name } of plan.declarations) {
+    const prefix = `export type ${name} =`;
+    const body = formatType(graph, plan, id, {
+      indent: "",
+      linePrefixLength: prefix.length + 1,
+      expandRoot: true,
+    });
+    lines.push(`${attachRhs(prefix, body)};`);
+  }
+  lines.push("");
+  return lines;
 }
 
-function renderEvents(events: Readonly<Record<string, string>>): string {
-  const members = Object.entries(events).map(([name, type]) =>
-    `${isIdentifier(name) ? name : JSON.stringify(name)}: ${type};`
-  );
-  return `{ ${members.join(" ")} }`;
+/** Add an object node mapping keys (or numeric HTTP status codes) to `TypeId`s. */
+function appendRecordObject(
+  nodes: TsTypeNode[],
+  entries: Readonly<Record<string, TypeId>>,
+  numericKeys = false,
+): TypeId {
+  const id = nodes.length;
+  nodes.push({
+    kind: "object",
+    props: Object.entries(entries).map(([key, type]) => ({
+      key,
+      type,
+      optional: false,
+      ...(numericKeys ? { numericKey: true } : {}),
+    })),
+  });
+  return id;
+}
+
+/** Domain-friendly singular hint derived from an endpoint's resource path. */
+function resourceHint(endpoint: EndpointType): string {
+  const segments = endpoint.resourcePath
+    ? [...endpoint.resourcePath]
+    : pathToResourceSegments(endpoint.path);
+  const last = segments[segments.length - 1];
+  return last ? singularize(pascalCase(last)) : endpoint.name;
 }
 
 // =============================================================================
@@ -371,11 +409,12 @@ function renderEvents(events: Readonly<Record<string, string>>): string {
 // =============================================================================
 
 /**
- * Generate flat type exports (legacy format).
+ * Generate flat type exports (`UsersGetResponse`, etc.), sharing common
+ * nested schemas via hoisted `export type` declarations.
  */
 function generateTypesFormat(
   endpoints: EndpointType[],
-  declarations: Extraction["declarations"],
+  baseGraph: TsTypeGraph,
 ): string {
   assertNoCollisions(
     "type name",
@@ -383,49 +422,108 @@ function generateTypesFormat(
     "Type names are derived from the route path; rename one of the routes.",
   );
 
+  const nodes: TsTypeNode[] = [...baseGraph.nodes];
+  const graph: TsTypeGraph = { nodes, meta: baseGraph.meta };
+  const roots: RootEntry[] = [];
+  const forbid = new Set<string>();
+  const eventObjects = new Map<EndpointType, TypeId>();
+
+  const register = (
+    exportName: string,
+    id: TypeId,
+    hint = exportName,
+  ): void => {
+    forbid.add(exportName);
+    roots.push({ id, hint, role: "part" });
+  };
+
+  for (const endpoint of endpoints) {
+    const { name } = endpoint;
+    const res = resourceHint(endpoint);
+    if (endpoint.params !== undefined) {
+      register(`${name}Params`, endpoint.params, `${res}Params`);
+    }
+    if (endpoint.query !== undefined) {
+      register(`${name}Query`, endpoint.query, `${res}Query`);
+    }
+    if (endpoint.requestHeaders !== undefined) {
+      register(
+        `${name}RequestHeaders`,
+        endpoint.requestHeaders,
+        `${res}RequestHeaders`,
+      );
+    }
+    if (endpoint.request !== undefined) {
+      register(`${name}Request`, endpoint.request, `${res}Input`);
+    }
+    if (endpoint.response !== undefined) {
+      register(`${name}Response`, endpoint.response, res);
+    }
+    if (endpoint.events) {
+      const evId = appendRecordObject(nodes, endpoint.events);
+      eventObjects.set(endpoint, evId);
+      register(`${name}Events`, evId, `${res}Events`);
+    }
+    for (const [status, id] of Object.entries(endpoint.successes ?? {})) {
+      register(`${name}Response${status}`, id, res);
+    }
+    for (const [status, id] of Object.entries(endpoint.errors ?? {})) {
+      register(`${name}Error${status}`, id, "ApiError");
+    }
+    for (const [status, id] of Object.entries(endpoint.headers ?? {})) {
+      register(`${name}Headers${status}`, id, "ResponseHeaders");
+    }
+  }
+
+  const plan = planTypes(graph, roots, { forbid });
+
   const lines: string[] = [
     "// Auto-generated from API route Zod schemas",
     "// Do not edit manually",
     "",
-    ...renderDeclarations(declarations),
+    ...renderDeclarations(graph, plan),
   ];
+
+  const emitExport = (exportName: string, id: TypeId): void => {
+    const prefix = `export type ${exportName} =`;
+    const body = formatType(graph, plan, id, {
+      indent: "",
+      linePrefixLength: prefix.length + 1,
+    });
+    lines.push(`${attachRhs(prefix, body)};`);
+  };
 
   for (const endpoint of endpoints) {
     const { name } = endpoint;
     lines.push(`// ${endpoint.method} ${endpoint.path}`);
 
-    if (endpoint.params) {
-      lines.push(`export type ${name}Params = ${endpoint.params};`);
+    if (endpoint.params !== undefined) {
+      emitExport(`${name}Params`, endpoint.params);
     }
-    if (endpoint.query) {
-      lines.push(`export type ${name}Query = ${endpoint.query};`);
+    if (endpoint.query !== undefined) {
+      emitExport(`${name}Query`, endpoint.query);
     }
-    if (endpoint.requestHeaders) {
-      lines.push(
-        `export type ${name}RequestHeaders = ${endpoint.requestHeaders};`,
-      );
+    if (endpoint.requestHeaders !== undefined) {
+      emitExport(`${name}RequestHeaders`, endpoint.requestHeaders);
     }
-    if (endpoint.request) {
-      lines.push(`export type ${name}Request = ${endpoint.request};`);
+    if (endpoint.request !== undefined) {
+      emitExport(`${name}Request`, endpoint.request);
     }
-    if (endpoint.response) {
-      lines.push(`export type ${name}Response = ${endpoint.response};`);
+    if (endpoint.response !== undefined) {
+      emitExport(`${name}Response`, endpoint.response);
     }
-    if (endpoint.events) {
-      lines.push(
-        `export type ${name}Events = ${renderEvents(endpoint.events)};`,
-      );
+    const evId = eventObjects.get(endpoint);
+    if (evId !== undefined) {
+      emitExport(`${name}Events`, evId);
     }
-    for (const [status, type] of Object.entries(endpoint.successes ?? {})) {
-      lines.push(`export type ${name}Response${status} = ${type};`);
+    for (const [status, id] of Object.entries(endpoint.successes ?? {})) {
+      emitExport(`${name}Response${status}`, id);
     }
-    for (const [status, type] of Object.entries(endpoint.errors ?? {})) {
-      lines.push(`export type ${name}Error${status} = ${type};`);
+    for (const [status, id] of Object.entries(endpoint.errors ?? {})) {
+      emitExport(`${name}Error${status}`, id);
     }
-    // The headers of each answer that declares some, as a client reads
-    // them: text.
-    for (const [status, type] of Object.entries(endpoint.headers ?? {})) {
-      lines.push(`export type ${name}Headers${status} = ${type};`);
+    for (const [status, id] of Object.entries(endpoint.headers ?? {})) {
+      emitExport(`${name}Headers${status}`, id);
     }
 
     lines.push("");
@@ -501,6 +599,9 @@ function generateRoutesFormat(endpoints: EndpointType[]): string {
 
 interface ResourceMethod {
   readonly endpoint: EndpointType;
+  readonly successesId?: TypeId | undefined;
+  readonly headersId?: TypeId | undefined;
+  readonly errorsId?: TypeId | undefined;
 }
 
 interface ResourceNode {
@@ -555,12 +656,12 @@ const BODY_METHOD_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Generate resource-based Api interface for use with createClient().
+ * Generate resource-based Api interface and runtime route table for use with
+ * `createClient()`.
  */
 function generateClientFormat(
   endpoints: EndpointType[],
-  declarations: Extraction["declarations"],
-  helpers: readonly string[],
+  baseGraph: TsTypeGraph,
   clientImport: string,
 ): string {
   // Each endpoint becomes `<segments>.<method>` in the interface.
@@ -585,6 +686,13 @@ function generateClientFormat(
     "The client names methods by HTTP method and path shape; these endpoints cannot both be in one generated client.",
   );
 
+  // Synthesise status-map object nodes (`errors`, `headers`, `successes`) into
+  // a shallow copy of the arena so identical maps (e.g. shared `ApiErrors`)
+  // deduplicate through the exact same planner pass.
+  const nodes: TsTypeNode[] = [...baseGraph.nodes];
+  const graph: TsTypeGraph = { nodes, meta: baseGraph.meta };
+  const roots: RootEntry[] = [];
+
   // Build resource tree
   const root: ResourceNode = { methods: {}, children: {} };
   for (const { endpoint, segments, methodName } of placed) {
@@ -592,7 +700,84 @@ function generateClientFormat(
     for (const segment of segments) {
       node = node.children[segment] ??= { methods: {}, children: {} };
     }
-    node.methods[methodName] = { endpoint };
+
+    const successesId = endpoint.successes
+      ? appendRecordObject(nodes, endpoint.successes, true)
+      : undefined;
+    const headersId = endpoint.headers
+      ? appendRecordObject(nodes, endpoint.headers, true)
+      : undefined;
+    const errorsId = endpoint.errors
+      ? appendRecordObject(nodes, endpoint.errors, true)
+      : undefined;
+
+    node.methods[methodName] = { endpoint, successesId, headersId, errorsId };
+    const res = resourceHint(endpoint);
+
+    if (endpoint.params !== undefined) {
+      roots.push({
+        id: endpoint.params,
+        hint: `${res}Params`,
+        role: "part",
+      });
+    }
+    if (endpoint.query !== undefined) {
+      roots.push({
+        id: endpoint.query,
+        hint: `${res}Query`,
+        role: "part",
+      });
+    }
+    if (endpoint.requestHeaders !== undefined) {
+      roots.push({
+        id: endpoint.requestHeaders,
+        hint: `${res}RequestHeaders`,
+        role: "part",
+      });
+    }
+    if (endpoint.request !== undefined) {
+      roots.push({
+        id: endpoint.request,
+        hint: `${res}Input`,
+        role: "part",
+      });
+    }
+    const responseId = endpoint.dependentResponse ?? endpoint.response;
+    if (responseId !== undefined) {
+      roots.push({
+        id: responseId,
+        hint: res,
+        role: "part",
+      });
+    }
+    if (successesId !== undefined) {
+      roots.push({
+        id: successesId,
+        hint: `${res}Successes`,
+        role: "part",
+      });
+    }
+    if (headersId !== undefined) {
+      roots.push({
+        id: headersId,
+        hint: "ResponseHeaders",
+        role: "headers",
+      });
+    }
+    if (errorsId !== undefined) {
+      roots.push({
+        id: errorsId,
+        hint: "ApiErrors",
+        role: "errors",
+      });
+    }
+    for (const [eventName, eventId] of Object.entries(endpoint.events ?? {})) {
+      roots.push({
+        id: eventId,
+        hint: `${eventName}Event`,
+        role: "event",
+      });
+    }
   }
 
   // A resource and a method of the same parent cannot share a name.
@@ -613,111 +798,111 @@ function generateClientFormat(
     );
   }
 
+  const plan = planTypes(graph, roots);
+
   // Generate TypeScript interface
   const lines: string[] = [
     "// Auto-generated API types for use with createClient()",
     "// Do not edit manually",
     "",
     // Types that compute a response type from the arguments of a call.
-    ...(helpers.length > 0
+    ...(plan.helpers.length > 0
       ? [
-        `import type { ${helpers.join(", ")} } from ${
+        `import type { ${plan.helpers.join(", ")} } from ${
           JSON.stringify(clientImport)
         };`,
         "",
       ]
       : []),
-    ...renderDeclarations(declarations),
+    ...renderDeclarations(graph, plan),
     "export interface Api {",
   ];
 
+  const emitField = (indent: string, key: string, id: TypeId): void => {
+    const prefix = `${indent}${key}:`;
+    const body = formatType(graph, plan, id, {
+      indent,
+      linePrefixLength: key.length + 2,
+    });
+    lines.push(`${attachRhs(prefix, body)};`);
+  };
+
   function renderNode(node: ResourceNode, indent: string): void {
-    for (const [methodName, { endpoint }] of Object.entries(node.methods)) {
+    for (
+      const [methodName, { endpoint, successesId, headersId, errorsId }]
+        of Object.entries(node.methods)
+    ) {
       lines.push(`${indent}${methodName}: {`);
+      const fieldIndent = `${indent}  `;
       // The path template tells the client types which path parameters a
       // call supplies: the trailing one as `id`, the others in `params`.
       lines.push(
-        `${indent}  path: ${
+        `${fieldIndent}path: ${
           JSON.stringify(apiPathToClientTemplate(endpoint.path))
         };`,
       );
-      if (endpoint.params) {
-        lines.push(`${indent}  params: ${endpoint.params};`);
+      if (endpoint.params !== undefined) {
+        emitField(fieldIndent, "params", endpoint.params);
       }
-      if (endpoint.query) {
-        lines.push(`${indent}  query: ${endpoint.query};`);
+      if (endpoint.query !== undefined) {
+        emitField(fieldIndent, "query", endpoint.query);
       }
-      if (endpoint.requestHeaders) {
+      if (endpoint.requestHeaders !== undefined) {
         // What a call sends in `options.headers`.
-        lines.push(`${indent}  requestHeaders: ${endpoint.requestHeaders};`);
+        emitField(fieldIndent, "requestHeaders", endpoint.requestHeaders);
       }
-      if (endpoint.request) {
-        lines.push(`${indent}  body: ${endpoint.request};`);
+      if (endpoint.request !== undefined) {
+        emitField(fieldIndent, "body", endpoint.request);
       }
-      if (endpoint.dependentResponse) {
+      if (endpoint.dependentResponse !== undefined) {
         // The client applies the families in this type to each call.
-        lines.push(`${indent}  response: ${endpoint.dependentResponse};`);
-        lines.push(`${indent}  dependent: true;`);
-      } else if (endpoint.response) {
-        lines.push(`${indent}  response: ${endpoint.response};`);
+        emitField(fieldIndent, "response", endpoint.dependentResponse);
+        lines.push(`${fieldIndent}dependent: true;`);
+      } else if (endpoint.response !== undefined) {
+        emitField(fieldIndent, "response", endpoint.response);
       } else if (!endpoint.events) {
         // An answer without a response schema has no body (a 204 by
         // default, or the status the endpoint sets): the call resolves
         // with nothing.
-        lines.push(`${indent}  response: undefined;`);
+        lines.push(`${fieldIndent}response: undefined;`);
       }
       if (!endpoint.events) {
         // The status of the success of `response`: what `method.result()`
         // gives for it, which it tells apart from the other successes and
         // finds the headers of.
         lines.push(
-          `${indent}  status: ${
+          `${fieldIndent}status: ${
             endpoint.status ??
-              (endpoint.method === "HEAD" || endpoint.response ? 200 : 204)
+              (endpoint.method === "HEAD" || endpoint.response !== undefined
+                ? 200
+                : 204)
           };`,
         );
       }
-      if (endpoint.successes) {
-        lines.push(
-          `${indent}  successes: { ${
-            Object.entries(endpoint.successes).map(([status, type]) =>
-              `${status}: ${type};`
-            ).join(" ")
-          } };`,
-        );
+      if (successesId !== undefined) {
+        emitField(fieldIndent, "successes", successesId);
       }
-      if (endpoint.headers) {
+      if (headersId !== undefined) {
         // The headers `method.result()` gives with each answer.
-        lines.push(
-          `${indent}  headers: { ${
-            Object.entries(endpoint.headers).map(([status, type]) =>
-              `${status}: ${type};`
-            ).join(" ")
-          } };`,
-        );
+        emitField(fieldIndent, "headers", headersId);
       }
       if (endpoint.events) {
-        lines.push(`${indent}  events: {`);
-        for (const [eventName, eventType] of Object.entries(endpoint.events)) {
+        lines.push(`${fieldIndent}events: {`);
+        const eventIndent = `${fieldIndent}  `;
+        for (const [eventName, eventId] of Object.entries(endpoint.events)) {
           const key = isIdentifier(eventName)
             ? eventName
             : JSON.stringify(eventName);
-          lines.push(`${indent}    ${key}: ${eventType};`);
+          emitField(eventIndent, key, eventId);
         }
-        lines.push(`${indent}  };`);
+        lines.push(`${fieldIndent}};`);
       }
-      if (endpoint.errors) {
+      if (errorsId !== undefined) {
         // What `method.result()` returns as a value, not an exception.
-        lines.push(
-          `${indent}  errors: { ${
-            Object.entries(endpoint.errors).map(([status, type]) =>
-              `${status}: ${type};`
-            ).join(" ")
-          } };`,
-        );
+        emitField(fieldIndent, "errors", errorsId);
       }
       if (endpoint.pagination) {
-        lines.push(...renderPagination(endpoint.pagination, `${indent}  `));
+        lines.push(...renderPagination(endpoint.pagination, fieldIndent));
       }
       lines.push(`${indent}};`);
     }
@@ -735,6 +920,35 @@ function generateClientFormat(
   lines.push("}");
   lines.push("");
 
+  // Hoist repeated `errors: [...]` arrays in the runtime route table so a
+  // shared error set is allocated once and written once.
+  const errorListCounts = new Map<string, number>();
+  for (const { endpoint } of placed) {
+    if (!endpoint.errors) continue;
+    const literal = `[${Object.keys(endpoint.errors).join(", ")}]`;
+    errorListCounts.set(literal, (errorListCounts.get(literal) ?? 0) + 1);
+  }
+  const hoistedErrorLists = [...errorListCounts.entries()]
+    .filter(([literal, count]) =>
+      count >= 2 && (count - 1) * literal.length > count * 8 + 24
+    )
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const errorConstNames = new Map<string, string>();
+  if (hoistedErrorLists.length === 1) {
+    const [literal] = hoistedErrorLists[0]!;
+    errorConstNames.set(literal, "_errors");
+    lines.push(`const _errors = ${literal} as const;`);
+    lines.push("");
+  } else if (hoistedErrorLists.length > 1) {
+    hoistedErrorLists.forEach(([literal], idx) => {
+      const name = `_errors${idx + 1}`;
+      errorConstNames.set(literal, name);
+      lines.push(`const ${name} = ${literal} as const;`);
+    });
+    lines.push("");
+  }
+
   // The same routes as a value: how the client turns `users.posts.list`
   // into a method and a URL, and how it finds the next page of a paginated
   // endpoint. Types are erased, so it cannot read `Api`.
@@ -744,9 +958,12 @@ function generateClientFormat(
     const pagination = endpoint.pagination
       ? `, pagination: ${paginationValue(endpoint.pagination)}`
       : "";
-    const errors = endpoint.errors
-      ? `, errors: [${Object.keys(endpoint.errors).join(", ")}]`
-      : "";
+    let errors = "";
+    if (endpoint.errors) {
+      const literal = `[${Object.keys(endpoint.errors).join(", ")}]`;
+      const constName = errorConstNames.get(literal);
+      errors = `, errors: ${constName ?? literal}`;
+    }
     // Whether the call takes a body, where the method name does not say
     // so: a `delete` that carries one, a `create`, `update` or `replace`
     // that carries none.

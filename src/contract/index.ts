@@ -135,7 +135,10 @@ export interface ContractOptions extends RouteOptions {
 export async function generateContract(
   options: ContractOptions = {},
 ): Promise<Contract> {
-  const { endpoints } = await loadEndpoints(options, { jsonSchema: true });
+  const { endpoints } = await loadEndpoints(options, {
+    jsonSchema: true,
+    tsTypes: false,
+  });
 
   const operations: ContractOperation[] = [];
   const seen = new Map<string, string>();
