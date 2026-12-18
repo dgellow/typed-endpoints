@@ -14,7 +14,12 @@ import type { ZodType } from "zod";
 import { importRouteApi } from "../core/module_api.ts";
 import { preloadModules } from "../core/runtime.ts";
 import type { RouteSource } from "../core/routes.ts";
-import { TypeDeclarations, zodToTypeString } from "./zod.ts";
+import {
+  type TsObjectProp,
+  type TsTypeGraph,
+  TsTypeGraphBuilder,
+  type TypeId,
+} from "./ir.ts";
 import { checkProgram } from "./check_program.ts";
 import { CHECKS, statedByKeywords } from "../contract/checks.ts";
 import {
@@ -25,41 +30,41 @@ import {
 
 export type { RouteSource };
 
-/** One HTTP method of a route, with its schemas rendered as type text. */
+/** One HTTP method of a route, with its schemas lowered into `Extraction.graph`. */
 export interface ExtractedMethod {
-  /** Request body, input side, as JSON carries it. */
-  readonly body?: string | undefined;
+  /** Request body, input side, as JSON carries it (plus `accept` media types). */
+  readonly body?: TypeId | undefined;
   /** Query parameters, input side. */
-  readonly query?: string | undefined;
+  readonly query?: TypeId | undefined;
   /** Path parameters, input side. */
-  readonly params?: string | undefined;
+  readonly params?: TypeId | undefined;
   /** Request headers, input side. */
-  readonly requestHeaders?: string | undefined;
+  readonly requestHeaders?: TypeId | undefined;
   /** Response body, output side, as JSON carries it. */
-  readonly response?: string | undefined;
+  readonly response?: TypeId | undefined;
   /**
    * The response body with its request-dependent places written as
    * `Dependent<...>`. Present only when the response has such places.
    */
-  readonly dependentResponse?: string | undefined;
+  readonly dependentResponse?: TypeId | undefined;
   /** SSE events by name, output side, as JSON carries them. */
-  readonly events?: Readonly<Record<string, string>> | undefined;
+  readonly events?: Readonly<Record<string, TypeId>> | undefined;
   /**
    * Bodies of the successes the method declares besides `response`
    * (`responses` with a status of 200 to 203), by status, output side.
    */
-  readonly successes?: Readonly<Record<string, string>> | undefined;
+  readonly successes?: Readonly<Record<string, TypeId>> | undefined;
   /**
    * The headers each answer declares (`responseHeaders` for the success of
    * `response`, `{ schema, headers }` in `responses`), by status, output
    * side.
    */
-  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly headers?: Readonly<Record<string, TypeId>> | undefined;
   /**
    * Bodies of the error responses the method declares (`responses` with a
    * status of 400 or above), by status, output side, as JSON carries them.
    */
-  readonly errors?: Readonly<Record<string, string>> | undefined;
+  readonly errors?: Readonly<Record<string, TypeId>> | undefined;
   /** Pagination metadata set by the pagination helpers. */
   readonly pagination?: unknown;
   readonly operationId?: string | undefined;
@@ -126,6 +131,8 @@ export interface MethodSchemas {
 export interface ExtractOptions {
   /** Also describe every schema as JSON Schema (`ExtractedMethod.schemas`). */
   readonly jsonSchema?: boolean | undefined;
+  /** Lower schemas into `Extraction.graph` for TypeScript generation. Default: `true`. */
+  readonly tsTypes?: boolean | undefined;
 }
 
 export interface ExtractedRoute {
@@ -138,15 +145,8 @@ export interface ExtractedRoute {
 export interface Extraction {
   /** Routes that define an API, in the order the sources were given. */
   readonly routes: readonly ExtractedRoute[];
-  /** Named types referenced by the type texts: `[name, type text]`. */
-  readonly declarations: readonly (readonly [string, string])[];
-  /** Helper types the `dependentResponse` texts refer to. */
-  readonly helpers: readonly string[];
-  /**
-   * Names in `declarations` that only `dependentResponse` texts refer to.
-   * Output that does not use those texts leaves them out.
-   */
-  readonly dependentOnly: readonly string[];
+  /** Shared arena of lowered TypeScript type nodes (absent when `tsTypes: false`). */
+  readonly graph?: TsTypeGraph | undefined;
 }
 
 interface MethodDefLike {
@@ -183,59 +183,63 @@ interface MethodDefLike {
 }
 
 function requestBodyTypeForAccept(
+  builder: TsTypeGraphBuilder,
   accept: readonly string[] | undefined,
-  renderedBody: string | undefined,
-): string | undefined {
-  const branches: string[] = [];
-  const pushUnique = (branch: string) => {
-    if (!branches.includes(branch)) branches.push(branch);
+  loweredBody: TypeId | undefined,
+): TypeId | undefined {
+  const branches: TypeId[] = [];
+  const pushUnique = (id: TypeId): void => {
+    if (!branches.includes(id)) branches.push(id);
   };
-  if (renderedBody !== undefined) {
-    pushUnique(renderedBody);
+  if (loweredBody !== undefined) {
+    pushUnique(loweredBody);
   }
   for (const media of accept ?? []) {
     const base = media.split(";")[0]?.trim().toLowerCase() ?? "";
     if (!base) continue;
     if (base === "application/json" || base.endsWith("+json")) {
-      if (renderedBody === undefined) pushUnique("unknown");
+      if (loweredBody === undefined) pushUnique(builder.primitive("unknown"));
     } else if (base === "multipart/form-data") {
-      pushUnique("FormData");
+      pushUnique(builder.primitive("FormData"));
     } else if (base === "application/x-www-form-urlencoded") {
-      pushUnique("URLSearchParams");
+      pushUnique(builder.primitive("URLSearchParams"));
     } else if (base.startsWith("text/")) {
-      pushUnique("string | Blob | ReadableStream<Uint8Array>");
+      pushUnique(builder.primitive("string"));
+      pushUnique(builder.primitive("Blob"));
+      pushUnique(builder.primitive("ReadableStream<Uint8Array>"));
     } else {
-      pushUnique(
-        "Blob | ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array>",
-      );
+      pushUnique(builder.primitive("Blob"));
+      pushUnique(builder.primitive("ArrayBuffer"));
+      pushUnique(builder.primitive("ArrayBufferView"));
+      pushUnique(builder.primitive("ReadableStream<Uint8Array>"));
     }
   }
   if (branches.length === 0) return undefined;
   if (branches.length === 1) return branches[0];
-  return branches.map((b) => `(${b})`).join(" | ");
+  return builder.union(branches);
 }
 
 function responseTypeForContentType(
+  builder: TsTypeGraphBuilder,
   method: string,
   contentType: string | undefined,
-  renderedResponse: string | undefined,
-): string | undefined {
-  if (method === "HEAD" && renderedResponse === undefined) {
+  loweredResponse: TypeId | undefined,
+): TypeId | undefined {
+  if (method === "HEAD" && loweredResponse === undefined) {
     return undefined;
   }
   const base = contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!base) return renderedResponse;
-  let mediaBranch: string;
+  if (!base) return loweredResponse;
+  let mediaBranch: TypeId;
   if (base === "application/json" || base.endsWith("+json")) {
-    mediaBranch = renderedResponse ?? "unknown";
-    return mediaBranch;
+    return loweredResponse ?? builder.primitive("unknown");
   } else if (base.startsWith("text/")) {
-    mediaBranch = "string";
+    mediaBranch = builder.primitive("string");
   } else {
-    mediaBranch = "Uint8Array";
+    mediaBranch = builder.primitive("Uint8Array");
   }
-  if (renderedResponse !== undefined) {
-    return `(${renderedResponse}) | ${mediaBranch}`;
+  if (loweredResponse !== undefined) {
+    return builder.union([loweredResponse, mediaBranch]);
   }
   return mediaBranch;
 }
@@ -293,7 +297,7 @@ function message(error: unknown): string {
 }
 
 /**
- * Import each route module and render its schemas.
+ * Import each route module and describe its endpoints.
  *
  * Fails on the first module that cannot be imported or described; the error
  * names the file.
@@ -302,8 +306,8 @@ export async function extractRoutes(
   sources: readonly RouteSource[],
   options: ExtractOptions = {},
 ): Promise<Extraction> {
-  const declarations = new TypeDeclarations();
-  const dependentOnly: string[] = [];
+  const emitTs = options.tsTypes ?? true;
+  const builder = emitTs ? new TsTypeGraphBuilder() : undefined;
   const routes: ExtractedRoute[] = [];
 
   await preloadModules(sources.map((source) => source.url));
@@ -317,14 +321,15 @@ export async function extractRoutes(
     for (const [method, def] of Object.entries(apiDef)) {
       if (!def) continue;
 
-      const render = (
+      const lower = (
         part: string,
         schema: ZodType,
         io: "input" | "output",
         wire?: "json",
-      ): string => {
+        dependent?: "fallback" | "families",
+      ): TypeId => {
         try {
-          return zodToTypeString(schema, { io, wire, declarations });
+          return builder!.lower(schema, { io, wire, dependent });
         } catch (cause) {
           throw new Error(
             `${method} ${source.filePath}, ${part}: ${message(cause)}`,
@@ -332,48 +337,6 @@ export async function extractRoutes(
           );
         }
       };
-
-      // A second rendering of the response that keeps the dependency on
-      // the request. It differs from the first only when the response has
-      // dependent places, which is when it names a helper type.
-      let dependentResponse: string | undefined;
-      if (def.response) {
-        const scratch = new TypeDeclarations();
-        try {
-          zodToTypeString(def.response, {
-            io: "output",
-            wire: "json",
-            declarations: scratch,
-            dependent: "families",
-          });
-        } catch {
-          // Reported by the plain rendering below.
-        }
-        if (scratch.helpers.size > 0) {
-          const known = new Set(declarations.entries().map(([name]) => name));
-          try {
-            dependentResponse = zodToTypeString(def.response, {
-              io: "output",
-              wire: "json",
-              declarations,
-              dependent: "families",
-            });
-            for (const [name] of declarations.entries()) {
-              if (!known.has(name)) dependentOnly.push(name);
-            }
-          } catch (cause) {
-            throw new Error(
-              `${method} ${source.filePath}, response: ${message(cause)}`,
-              { cause },
-            );
-          }
-        }
-      }
-
-      // A query schema without fields (the URL pagination style has one)
-      // describes no parameter: it is left out, not written as `{}`.
-      const withFields = (query: string | undefined) =>
-        query === undefined || query === "{}" ? {} : { query };
 
       // Declared error responses: status 400 and above. Declared
       // successes: 200 to 203, the ones a handler answers with `ok()`
@@ -384,20 +347,6 @@ export async function extractRoutes(
           .sort(([a], [b]) => Number(a) - Number(b));
       const isError = (status: number) => status >= 400;
       const isSuccess = (status: number) => status >= 200 && status <= 203;
-      const rendered = (wanted: (status: number) => boolean) =>
-        Object.fromEntries(
-          declaredOf(wanted).map(([status, value]) => [
-            status,
-            render(
-              `response ${status}`,
-              "schema" in value ? value.schema : value,
-              "output",
-              "json",
-            ),
-          ]),
-        );
-      const errors = rendered(isError);
-      const successes = rendered(isSuccess);
 
       // The headers of each answer that declares some, by status: the
       // success of `response` has `responseHeaders`.
@@ -423,23 +372,6 @@ export async function extractRoutes(
             ZodType,
           ]
         );
-      // As a client reads them: text, whatever the schema makes of it on
-      // the server.
-      const headers = Object.fromEntries(
-        headerSchemas.map(([status, schema]) => [
-          status,
-          `{ ${
-            (objectFields(schema) ?? []).map(([name, field]) => {
-              const key = /^[A-Za-z_$][\w$]*$/.test(name)
-                ? name
-                : JSON.stringify(name);
-              return isOptionalField(field, "output")
-                ? `${key}?: string | undefined;`
-                : `${key}: string;`;
-            }).join(" ")
-          } }`,
-        ]),
-      );
 
       const describe = (
         part: string,
@@ -500,40 +432,124 @@ export async function extractRoutes(
         }
         : undefined;
 
-      const renderedBody = def.body
-        ? render("body", def.body, "input", "json")
-        : undefined;
-      const bodyType = requestBodyTypeForAccept(def.accept, renderedBody);
-      const renderedResponse = def.response
-        ? render("response", def.response, "output", "json")
-        : undefined;
-      const responseType = responseTypeForContentType(
-        method,
-        def.contentType,
-        renderedResponse,
-      );
+      let tsParts: {
+        readonly body?: TypeId | undefined;
+        readonly query?: TypeId | undefined;
+        readonly params?: TypeId | undefined;
+        readonly requestHeaders?: TypeId | undefined;
+        readonly response?: TypeId | undefined;
+        readonly dependentResponse?: TypeId | undefined;
+        readonly events?: Readonly<Record<string, TypeId>> | undefined;
+        readonly successes?: Readonly<Record<string, TypeId>> | undefined;
+        readonly headers?: Readonly<Record<string, TypeId>> | undefined;
+        readonly errors?: Readonly<Record<string, TypeId>> | undefined;
+      } = {};
+
+      if (builder) {
+        // Lower response in families mode first; only lower a second plain
+        // fallback when the response actually contains a `Dependent` node.
+        let loweredResponse: TypeId | undefined;
+        let dependentResponse: TypeId | undefined;
+        if (def.response) {
+          const maybeDep = lower(
+            "response",
+            def.response,
+            "output",
+            "json",
+            "families",
+          );
+          if (builder.hasDependent(maybeDep)) {
+            dependentResponse = maybeDep;
+            loweredResponse = lower("response", def.response, "output", "json");
+          } else {
+            loweredResponse = maybeDep;
+          }
+        }
+
+        const loweredBody = def.body
+          ? lower("body", def.body, "input", "json")
+          : undefined;
+        const bodyType = requestBodyTypeForAccept(
+          builder,
+          def.accept,
+          loweredBody,
+        );
+        const responseType = responseTypeForContentType(
+          builder,
+          method,
+          def.contentType,
+          loweredResponse,
+        );
+
+        // A query schema without fields (the URL pagination style has one)
+        // describes no parameter: leave it out, not as `{}`.
+        let queryType: TypeId | undefined;
+        if (def.query) {
+          const q = lower("query", def.query, "input");
+          if (!builder.isEmptyObject(q)) queryType = q;
+        }
+
+        const loweredDeclared = (wanted: (status: number) => boolean) =>
+          Object.fromEntries(
+            declaredOf(wanted).map(([status, value]) => [
+              status,
+              lower(
+                `response ${status}`,
+                "schema" in value ? value.schema : value,
+                "output",
+                "json",
+              ),
+            ]),
+          );
+        const errors = loweredDeclared(isError);
+        const successes = loweredDeclared(isSuccess);
+
+        // As a client reads response headers: text, whatever the server schema
+        // makes of it.
+        const strId = builder.primitive("string");
+        const optStrId = builder.union([strId, builder.primitive("undefined")]);
+        const headers = Object.fromEntries(
+          headerSchemas.map(([status, schema]) => {
+            const props: TsObjectProp[] = (objectFields(schema) ?? []).map(
+              ([name, field]) => {
+                const optional = isOptionalField(field, "output");
+                return {
+                  key: name,
+                  type: optional ? optStrId : strId,
+                  optional,
+                };
+              },
+            );
+            return [status, builder.object(props)];
+          }),
+        );
+
+        tsParts = {
+          ...(bodyType !== undefined && { body: bodyType }),
+          ...(queryType !== undefined && { query: queryType }),
+          ...(def.params && { params: lower("params", def.params, "input") }),
+          ...(def.headers && {
+            requestHeaders: lower("headers", def.headers, "input"),
+          }),
+          ...(responseType !== undefined && { response: responseType }),
+          ...(dependentResponse !== undefined &&
+            def.contentType === undefined && { dependentResponse }),
+          ...(def.events && {
+            events: Object.fromEntries(
+              Object.entries(def.events).map(([name, schema]) => [
+                name,
+                lower(`event "${name}"`, schema, "output", "json"),
+              ]),
+            ),
+          }),
+          ...(Object.keys(successes).length > 0 && { successes }),
+          ...(headerSchemas.length > 0 && { headers }),
+          ...(Object.keys(errors).length > 0 && { errors }),
+        };
+      }
 
       methods[method] = {
-        ...(bodyType !== undefined && { body: bodyType }),
-        ...withFields(def.query && render("query", def.query, "input")),
-        ...(def.params && { params: render("params", def.params, "input") }),
-        ...(def.headers && {
-          requestHeaders: render("headers", def.headers, "input"),
-        }),
-        ...(responseType !== undefined && { response: responseType }),
-        ...(dependentResponse !== undefined &&
-          def.contentType === undefined && { dependentResponse }),
-        ...(def.events && {
-          events: Object.fromEntries(
-            Object.entries(def.events).map(([name, schema]) => [
-              name,
-              render(`event "${name}"`, schema, "output", "json"),
-            ]),
-          ),
-        }),
-        ...(Object.keys(successes).length > 0 && { successes }),
-        ...(headerSchemas.length > 0 && { headers }),
-        ...(Object.keys(errors).length > 0 && { errors }),
+        ...tsParts,
         ...(def.__pagination !== undefined && {
           pagination: def.__pagination,
         }),
@@ -564,8 +580,6 @@ export async function extractRoutes(
 
   return {
     routes,
-    declarations: declarations.entries(),
-    helpers: [...declarations.helpers].sort(),
-    dependentOnly,
+    ...(builder ? { graph: builder.build() } : {}),
   };
 }

@@ -1,6 +1,9 @@
 // Auto-generated API types for use with createClient()
 // Do not edit manually
 
+// Named types
+export type SharedType = { error: "not_found"; id: string; };
+
 export interface Api {
   items: {
     retrieve: {
@@ -8,7 +11,7 @@ export interface Api {
       params: { id: string; };
       response: { id: string; title: string; version: number; };
       status: 200;
-      errors: { 404: { error: "not_found"; id: string; }; };
+      errors: { 404: SharedType; };
     };
     update: {
       path: "/api/items/{id}";
@@ -16,14 +19,14 @@ export interface Api {
       body: { title: string; version: number; };
       response: { id: string; title: string; version: number; };
       status: 200;
-      errors: { 404: { error: "not_found"; id: string; }; 409: { error: "conflict"; current: number; }; };
+      errors: { 404: SharedType; 409: { error: "conflict"; current: number; }; };
     };
     delete: {
       path: "/api/items/{id}";
       params: { id: string; };
       response: undefined;
       status: 204;
-      errors: { 404: { error: "not_found"; id: string; }; };
+      errors: { 404: SharedType; };
     };
   };
 }

@@ -127,8 +127,11 @@ src/
 │   └── oauth.ts    # OAuth 2.0 reference implementation
 ├── pagination/     # Cursor, offset, page, URL pagination helpers
 ├── tsgen/          # TypeScript type generation from routes
-│   ├── zod.ts      # Zod schema -> TypeScript type text
-│   ├── extract.ts  # Route import + schema rendering (in-process and subprocess)
+│   ├── ir.ts       # TsTypeGraph arena + Zod → IR lowering
+│   ├── plan.ts     # Reachability, structural equivalence, SCC cycle breaking, hoisting, naming
+│   ├── format.ts   # Line-width-aware AST pretty-printer for TypeScript types
+│   ├── zod.ts      # Single-schema zodToTypeString() facade over ir/plan/format
+│   ├── extract.ts  # Route import + IR/JSON Schema extraction (in-process and subprocess)
 │   ├── check_program.ts # checkProgram(): a schema's checks as contract rows, in Zod's order and words
 │   └── generate.ts # types / client / routes output formats
 ├── contract/       # generateContract(): the routes as data, JSON Schema per part
