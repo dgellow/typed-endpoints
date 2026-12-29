@@ -139,11 +139,19 @@ inductive OlderPeerPolicy where
   | omitUnsafe    -- models current `duplex.ts:928-950` raw deletion without default check
   deriving DecidableEq, Repr, BEq
 
+/-- Check optional inclusive min/max bounds on an integer wire value. -/
+def intBoundsOk (minVal maxVal : Option Int) (n : Int) : Bool :=
+  let minOk := match minVal with | none => true | some lo => decide (lo ≤ n)
+  let maxOk := match maxVal with | none => true | some hi => decide (n ≤ hi)
+  minOk && maxOk
+
 /-- Portable JSON wire values (finite JSON tree). -/
 inductive WireVal where
   | null : WireVal
   | bool (b : Bool) : WireVal
   | int (n : Int) : WireVal
+  /-- Non-integer JSON decimal number (`mantissa * 10^(-exponent)`), distinct from `.int` and `.str`. -/
+  | dec (mantissa : Int) (exponent : Nat) : WireVal
   | str (s : String) : WireVal
   | arr (items : List WireVal) : WireVal
   | obj (entries : List (String × WireVal)) : WireVal
@@ -163,7 +171,8 @@ inductive Ty where
   | any : Ty
   | null : Ty
   | bool : Ty
-  | int (width : IntWidth) : Ty
+  | int (width : IntWidth) (minVal : Option Int := none) (maxVal : Option Int := none) : Ty
+  | number : Ty
   | str (minLen : Option Nat) (maxLen : Option Nat) : Ty
   | litStr (value : String) : Ty
   | array (elem : Ty) : Ty
@@ -202,7 +211,7 @@ def TypeGraph.lookup (g : TypeGraph) (id : String) : Option Ty :=
    an `array` (`Vec<T>`) or `boxedRef` (`Box<T>`). -/
 mutual
   def Ty.directRefs : Ty → List String
-    | .any | .null | .bool | .int _ | .str _ _ | .litStr _ => []
+    | .any | .null | .bool | .int _ _ _ | .number | .str _ _ | .litStr _ => []
     | .array _ => []       -- heap-indirected (`Vec<T>`)
     | .map _ => []         -- heap-indirected (`HashMap<String, V>` / `BTreeMap<String, V>`)
     | .boxedRef _ => []    -- heap-indirected (`Box<T>`)
@@ -321,7 +330,7 @@ end
 
 mutual
   theorem boxAll_directRefs_empty : ∀ t : Ty, (t.boxRefsIn (fun _ => true)).directRefs = []
-    | .any | .null | .bool | .int _ | .str _ _ | .litStr _ | .array _ | .map _ | .ref _ | .boxedRef _ => rfl
+    | .any | .null | .bool | .int _ _ _ | .number | .str _ _ | .litStr _ | .array _ | .map _ | .ref _ | .boxedRef _ => rfl
     | .tuple elems => boxAll_directRefsElems_empty elems
     | .record fields _ => boxAll_directRefsFields_empty fields
     | .union _ variants => boxAll_directRefsVariants_empty variants

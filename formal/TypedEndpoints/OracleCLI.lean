@@ -10,23 +10,25 @@ import TypedEndpoints.ContractCore.Protocol
 
 Executable Lean 4 binary (`lake exe te-oracle`) bridging our verified `WireCore`
 and `ContractCore` kernels directly to real `typed-endpoints` `DuplexContract`
-JSON artifacts in CI:
+JSON artifacts:
 
 - `te-oracle --self-test`: executes runtime checks for every verified core
   invariant (SCC layout ranking including unboxed Rust tuple cycles, `Int53`
-  safety, 3-valued AOT parity via `compiledEval`, duplicate selection merging,
-  `omit_if_default` rolling upgrades, and `(key, op)` idempotent ledger).
-- `te-oracle audit-duplex <contract.json>`: parses a real `generateDuplexContract()`
-  JSON file into `WireCore.TypeGraph` and audits:
-  1. Unboxed value-type cycle safety (including inline Rust tuples `(T1, T2)`)
+  safety, 3-valued AOT parity via `compiledEval` including distinct `.dec`
+  numbers, duplicate selection merging, and `omit_if_default` rolling upgrades).
+- `te-oracle audit-duplex [--json] <contract.json | ->`: parses a real
+  `generateDuplexContract()` JSON artifact into `WireCore.TypeGraph` and audits:
+  1. Contract envelope validity (`kind == "duplex_websocket"`, `version == 1`),
+  2. Unboxed value-type cycle safety (including inline Rust tuples `(T1, T2)`)
      via proved-sound `computeLayoutRank` + `checkRankCert`,
-  2. Recursive cross-host `Int53` integer width safety across ALL `definitions`
-     and ALL frame fields (nested records, arrays, tuples, unions; checking
-     `minimum`, `maximum`, and `exclusiveMinimum`),
-  3. Rolling-upgrade `onOlderPeer` soundness (catching both Theorem 5b's raw
-     `omit` silent-drift bug even when `hasDefault = true`, and broken
-     `omit_if_default` configs missing defaults or marked `requiredOnWire`),
-  4. `goldenValid` frame verification against proved-sound `compiledEval`.
+  3. Recursive cross-host `Int53` integer width safety across ALL `definitions`
+     and ALL frame fields (nested records, arrays, tuples, maps, unions;
+     checking `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`),
+  4. Rolling-upgrade `onOlderPeer` soundness (catching both raw `omit`
+     silent-drift hazards and misconfigured `omit_if_default` rules),
+  5. Two-sided golden frame verification against proved-sound `compiledEval`
+     (every `goldenValid` frame must be accepted; every WireCore-enforced
+     `goldenInvalid` frame must be rejected).
 -/
 
 open Lean (Json)
@@ -38,14 +40,21 @@ namespace TypedEndpoints.OracleCLI
 local instance : Inhabited WireVal := ⟨.null⟩
 local instance : Inhabited Ty := ⟨.any⟩
 
-/-- Convert `Lean.Json` into `WireCore.WireVal`. -/
+/-- Fast-path recursion depth budget before handing off to `refEval`. -/
+def defaultFastBudget : Nat := 16
+
+/-- Reference evaluator recursion depth ceiling (`defaultFastBudget ≤ defaultEvalFuel`). -/
+def defaultEvalFuel : Nat := 64
+
+/-- Convert `Lean.Json` into `WireCore.WireVal`, preserving non-integer JSON
+    numbers as `.dec` so they are never conflated with integers or strings. -/
 partial def jsonToWireVal (j : Json) : WireVal :=
   match j with
   | .null => .null
   | .bool b => .bool b
   | .num n =>
     if n.exponent == 0 then .int n.mantissa
-    else .str (toString n)
+    else .dec n.mantissa n.exponent
   | .str s => .str s
   | .arr xs => .arr (xs.toList.map jsonToWireVal)
   | .obj kvs =>
@@ -127,8 +136,8 @@ partial def parseTypeNode (j : Json) : Ty :=
       | none, some hi =>
         if hi ≤ maxSafeInt53 then .int53 else .unsafeU64
       | none, none => .int53
-    .int width
-  | some "number" => .any
+    .int width effMin effMax
+  | some "number" => .number
   | some "literal" =>
     match j.getObjVal? "values" with
     | .ok (.arr #[.str s]) => .litStr s
@@ -216,6 +225,41 @@ structure AuditFinding where
   message : String
   deriving Repr
 
+def findingToJson (f : AuditFinding) : Json :=
+  Json.mkObj [
+    ("severity", Json.str f.severity),
+    ("category", Json.str f.category),
+    ("location", Json.str f.location),
+    ("message", Json.str f.message)
+  ]
+
+def reportToJson (findings : List AuditFinding) : Json :=
+  let errorCount := (findings.filter fun f => f.severity == "error").length
+  let warningCount := (findings.filter fun f => f.severity == "warn").length
+  Json.mkObj [
+    ("ok", Json.bool (errorCount == 0)),
+    ("errorCount", Json.num errorCount),
+    ("warningCount", Json.num warningCount),
+    ("findings", Json.arr (findings.map findingToJson).toArray)
+  ]
+
+/-- Determine whether an auto-generated `goldenInvalid` example exercises a
+    constraint enforced directly by `WireCore.compiledEval` (structural typing,
+    strict closed objects, presence/nullability, string length bounds, integer
+    bounds/types, and string literals/enums). -/
+def isWireCoreInvalidCase (intFieldNames : List String) (name : String) : Bool :=
+  if name == "unknown_extra_field" then true
+  else if name.startsWith "missing_" then true
+  else if name.startsWith "null_" then true
+  else if name.startsWith "wrong_type_" then true
+  else if name.startsWith "empty_" then true
+  else if name.startsWith "non_integer_" then true
+  else if name.startsWith "invalid_enum_" then true
+  else if name.startsWith "below_min_" then
+    let fieldName := (name.drop 10).toString
+    intFieldNames.contains fieldName
+  else false
+
 /-- Recursively audit every nested `TypeNode` for cross-host `Int53` / Rust `u64` hazards. -/
 partial def auditInt53InTypeNode (loc : String) (j : Json) : List AuditFinding := Id.run do
   let mut out : List AuditFinding := []
@@ -287,9 +331,23 @@ partial def auditInt53InTypeNode (loc : String) (j : Json) : List AuditFinding :
 
 /-- Audit a `DuplexContract` JSON document against `WireCore` theorems. -/
 def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
+  -- 0. Fail closed on missing/invalid contract envelope
+  let kindOk := getStr? doc "kind" == some "duplex_websocket"
+  let verOk := getNat? doc "version" == some 1
+  let defsOk := match doc.getObjVal? "definitions" with | .ok (.arr _) => true | _ => false
+  let c2sOk := match doc.getObjVal? "clientToServer" with | .ok (.obj _) => true | _ => false
+  let s2cOk := match doc.getObjVal? "serverToClient" with | .ok (.obj _) => true | _ => false
+  if !kindOk || !verOk || !defsOk || !c2sOk || !s2cOk then
+    return [{
+      severity := "error"
+      category := "invalid_contract_envelope"
+      location := "contract"
+      message := "Expected DuplexContract JSON with version=1, kind=\"duplex_websocket\", array definitions, and object clientToServer/serverToClient catalogs"
+    }]
+
   let mut findings : List AuditFinding := []
 
-  -- 1. Build TypeGraph and certify WellFoundedLayout (Theorem 2b, including inline tuples)
+  -- 1. Build TypeGraph and certify WellFoundedLayout (including inline tuples)
   let rawDefs : List Json :=
     match doc.getObjVal? "definitions" with
     | .ok (.arr arr) => arr.toList
@@ -343,6 +401,8 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
           | .ok o => some o
           | _ => none
 
+        let mut intFieldNames : List String := []
+
         -- 3a. Audit per-field rolling-upgrade rules & nested Int53 safety
         match frameJ.getObjVal? "fields" with
         | .ok (.arr fieldsArr) =>
@@ -364,7 +424,11 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
                 | _ => false
               | none => false
 
-            -- Theorem 5 (Rolling-Upgrade `omit_if_default` safety)
+            if let .ok tyJ := fj.getObjVal? "type" then
+              if getStr? tyJ "kind" == some "integer" then
+                intFieldNames := fname :: intFieldNames
+
+            -- Rolling-upgrade `omit_if_default` safety
             if sinceV > protoMinVersion then
               if onOlder == some "omit" then
                 if reqOnWire then
@@ -403,13 +467,13 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
                 findings := findings ++ auditInt53InTypeNode loc tyJ
         | _ => pure ()
 
-        -- 3b. Verify `goldenValid` frames against proved-sound `compiledEval` (Theorem 3a)
+        -- 3b. Two-sided golden verification against proved-sound `compiledEval`
         if let .ok rootTyJ := frameJ.getObjVal? "rootType" then
           let rootTy := parseTypeNode rootTyJ
           if let .ok (.arr goldens) := frameJ.getObjVal? "goldenValid" then
             for (gj, idx) in goldens.toList.zipIdx do
               let wv := jsonToWireVal gj
-              match compiledEval 16 64 graph rootTy wv with
+              match compiledEval defaultFastBudget defaultEvalFuel graph rootTy wv with
               | .ok _ => pure ()
               | .error err =>
                 findings := findings ++ [{
@@ -418,6 +482,21 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
                   location := s!"{dirName}.{frameName}.goldenValid[{idx}]"
                   message := s!"goldenValid frame rejected by verified WireCore.compiledEval: {reprStr err}"
                 }]
+          if let .ok (.arr invalidGoldens) := frameJ.getObjVal? "goldenInvalid" then
+            for entryJ in invalidGoldens.toList do
+              let exName := (getStr? entryJ "name").getD ""
+              if isWireCoreInvalidCase intFieldNames exName then
+                if let .ok frameValJ := entryJ.getObjVal? "frame" then
+                  let wv := jsonToWireVal frameValJ
+                  match compiledEval defaultFastBudget defaultEvalFuel graph rootTy wv with
+                  | .error _ => pure ()
+                  | .ok _ =>
+                    findings := findings ++ [{
+                      severity := "error"
+                      category := "golden_invalid_accepted"
+                      location := s!"{dirName}.{frameName}.goldenInvalid.{exName}"
+                      message := s!"WireCore-enforced goldenInvalid frame \"{exName}\" was unexpectedly accepted by compiledEval"
+                    }]
     | _ => pure ()
 
   return findings
@@ -435,9 +514,10 @@ def runSelfTest : IO UInt32 := do
   -- 2. Int53 corruption counterexample
   let int53Ok := crossHostIntRoundTrip .unsafeU64 9007199254740993 != 9007199254740993 &&
     crossHostIntRoundTrip .int53 9007199254740991 == 9007199254740991
-  -- 3. 3-valued AOT compiledEval matches refEval (records, nullable, maps, enums)
+  -- 3. 3-valued AOT compiledEval matches refEval (records, nullable, maps, enums, numbers, decimals)
   let canonTy : Ty := .record [
-    mkField "x" (.int .int53),
+    mkField "x" (.int .int53 (some 1) (some 100)),
+    mkField "ratio" .number,
     mkField "note" (.str none none) (nullable := true),
     mkField "counts" (.map (.int .int53)),
     mkField "mode" (.union none [("lit0", .litStr "fast"), ("lit1", .litStr "strict")]),
@@ -445,10 +525,17 @@ def runSelfTest : IO UInt32 := do
   ] true
   let canonOk :=
     match compiledEval 4 12 { defs := [] } canonTy
-      (.obj [("x", .int 1), ("note", .null), ("counts", .obj [("a", .int 2)]), ("mode", .str "strict")]) with
+      (.obj [("x", .int 1), ("ratio", .dec 15 1), ("note", .null), ("counts", .obj [("a", .int 2)]), ("mode", .str "strict")]) with
     | .ok v => wireValEq v
-      (.obj [("x", .int 1), ("note", .null), ("counts", .obj [("a", .int 2)]), ("mode", .str "strict"), ("tag", .str "first")])
+      (.obj [("x", .int 1), ("ratio", .dec 15 1), ("note", .null), ("counts", .obj [("a", .int 2)]), ("mode", .str "strict"), ("tag", .str "first")])
     | .error _ => false
+  -- 3b. Non-integer JSON decimals (1.5) are NEVER accepted as int OR string
+  let decSepOk :=
+    match compiledEval 4 12 { defs := [] } (.int .int53) (.dec 15 1),
+          compiledEval 4 12 { defs := [] } (.str none none) (.dec 15 1),
+          compiledEval 4 12 { defs := [] } (.int .int53 (some 1) none) (.int 0) with
+    | .error _, .error _, .error _ => true
+    | _, _, _ => false
   -- 4. Duplicate selection merge fix
   let rawSelect : List SelectItem := [
     .field "author" (some [.field "id" none]),
@@ -471,32 +558,52 @@ def runSelfTest : IO UInt32 := do
     | .error (.nonDefaultCannotOmit "dryRun"), .ok [] => true
     | _, _ => false
 
-  if badOk && goodOk && int53Ok && canonOk && selOk && upgOk then
-    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval, select-merge, omit-if-default)"
+  if badOk && goodOk && int53Ok && canonOk && decSepOk && selOk && upgOk then
+    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval+dec, select-merge, omit-if-default)"
     return 0
   else
-    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} sel={selOk} upg={upgOk})"
+    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} decSep={decSepOk} sel={selOk} upg={upgOk})"
     return 1
+
+def readInputSource (path : String) : IO String := do
+  if path == "-" then
+    (← IO.getStdin).readToEnd
+  else
+    IO.FS.readFile path
+
+def runAuditDuplex (jsonMode : Bool) (path : String) : IO UInt32 := do
+  let raw ← readInputSource path
+  match Json.parse raw with
+  | .error err =>
+    if jsonMode then
+      let out := reportToJson [{
+        severity := "error"
+        category := "json_parse_error"
+        location := path
+        message := err
+      }]
+      IO.println out.compress
+    else
+      IO.eprintln s!"JSON parse error: {err}"
+    return 2
+  | .ok doc =>
+    let findings := auditDuplexContract doc
+    let hasError := findings.any fun f => f.severity == "error"
+    if jsonMode then
+      IO.println (reportToJson findings).compress
+    else
+      for f in findings do
+        IO.println s!"[{f.severity}] ({f.category}) {f.location}: {f.message}"
+      IO.println s!"te-oracle audit-duplex: {findings.length} finding(s)"
+    return if hasError then 1 else 0
 
 end TypedEndpoints.OracleCLI
 
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--self-test"] => TypedEndpoints.OracleCLI.runSelfTest
-  | ["audit-duplex", path] =>
-    let raw ← IO.FS.readFile path
-    match Json.parse raw with
-    | .error err =>
-      IO.eprintln s!"JSON parse error: {err}"
-      return 2
-    | .ok doc =>
-      let findings := TypedEndpoints.OracleCLI.auditDuplexContract doc
-      let mut hasError := false
-      for f in findings do
-        IO.println s!"[{f.severity}] ({f.category}) {f.location}: {f.message}"
-        if f.severity == "error" then hasError := true
-      IO.println s!"te-oracle audit-duplex: {findings.length} finding(s)"
-      return if hasError then 1 else 0
+  | ["audit-duplex", "--json", path] => TypedEndpoints.OracleCLI.runAuditDuplex true path
+  | ["audit-duplex", path] => TypedEndpoints.OracleCLI.runAuditDuplex false path
   | _ =>
-    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex <contract.json>"
+    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex [--json] <contract.json | ->"
     return 2

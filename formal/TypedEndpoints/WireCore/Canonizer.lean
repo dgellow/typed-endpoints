@@ -71,12 +71,17 @@ mutual
         match w with
         | .bool b => .ok (.bool b)
         | _ => .error (.typeMismatch "bool")
-      | .int width =>
+      | .int width minVal maxVal =>
         match w with
         | .int n =>
-          if width.inBounds n then .ok (.int n)
+          if width.inBounds n && intBoundsOk minVal maxVal n then .ok (.int n)
           else .error (.intOutOfBounds width n)
         | _ => .error (.typeMismatch "int")
+      | .number =>
+        match w with
+        | .int n => .ok (.int n)
+        | .dec m e => .ok (.dec m e)
+        | _ => .error (.typeMismatch "number")
       | .str minLen maxLen =>
         match w with
         | .str s =>
@@ -213,12 +218,17 @@ mutual
         match w with
         | .bool b => .ok (.bool b)
         | _ => .invalid (.typeMismatch "bool")
-      | .int width =>
+      | .int width minVal maxVal =>
         match w with
         | .int n =>
-          if width.inBounds n then .ok (.int n)
+          if width.inBounds n && intBoundsOk minVal maxVal n then .ok (.int n)
           else .invalid (.intOutOfBounds width n)
         | _ => .invalid (.typeMismatch "int")
+      | .number =>
+        match w with
+        | .int n => .ok (.int n)
+        | .dec m e => .ok (.dec m e)
+        | _ => .invalid (.typeMismatch "number")
       | .str minLen maxLen =>
         match w with
         | .str s =>
@@ -385,76 +395,60 @@ mutual
           cases w <;> simp [fastEval, refEval, FastMatchesRef]
         | bool =>
           cases w <;> simp [fastEval, refEval, FastMatchesRef]
-        | int width =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · split <;> simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
+        | int width minVal maxVal =>
+          cases w with
+          | int n =>
+            simp only [fastEval, refEval]
+            split <;> simp [FastMatchesRef]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
+        | number =>
+          cases w <;> simp [fastEval, refEval, FastMatchesRef]
         | str minLen maxLen =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · split <;> simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
+          cases w with
+          | str s =>
+            simp only [fastEval, refEval]
+            split <;> simp [FastMatchesRef]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | litStr expected =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · split <;> simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
+          cases w with
+          | str s =>
+            simp only [fastEval, refEval]
+            split <;> simp [FastMatchesRef]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | array elem =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · rename_i items
+          cases w with
+          | arr items =>
+            simp only [fastEval, refEval]
             have ih := fastEvalList_matches_refEvalList b' f' hle' g elem items
             cases hfl : fastEvalList b' g elem items <;>
               simp [hfl, FastMatchesRef] at ih ⊢ <;> simp [ih]
-          · simp [FastMatchesRef]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | tuple elems =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · rename_i items
+          cases w with
+          | arr items =>
+            simp only [fastEval, refEval]
             have ih := fastEvalTuple_matches_refEvalTuple b' f' hle' g elems items
             cases hft : fastEvalTuple b' g elems items <;>
               simp [hft, FastMatchesRef] at ih ⊢ <;> simp [ih]
-          · simp [FastMatchesRef]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | map valTy =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · rename_i entries
+          cases w with
+          | obj entries =>
+            simp only [fastEval, refEval]
             have ih := fastEvalMap_matches_refEvalMap b' f' hle' g valTy entries
             cases hfm : fastEvalMap b' g valTy entries <;>
               simp [hfm, FastMatchesRef] at ih ⊢ <;> simp [ih]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | record fields closed =>
-          cases w <;> simp only [fastEval, refEval]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · simp [FastMatchesRef]
-          · rename_i entries
+          cases w with
+          | obj entries =>
+            simp only [fastEval, refEval]
             split
             · simp [FastMatchesRef]
             · have ih := fastEvalFields_matches_refEvalFields b' f' hle' g fields entries
               cases hff : fastEvalFields b' g fields entries <;>
                 simp [hff, FastMatchesRef] at ih ⊢ <;> simp [ih]
+          | _ => simp [fastEval, refEval, FastMatchesRef]
         | union _ variants =>
           simp only [fastEval, refEval]
           exact fastEvalUnion_matches_refEvalUnion b' f' hle' g variants w
@@ -594,7 +588,7 @@ theorem twoValuedUnion_silent_wrong_branch_counterexample :
     buggyTwoValuedUnion 1 g [("b1", branch1), ("b2", .any)] input = .ok (.obj [("x", .int 1)]) := by
   refine ⟨?_, ?_, ?_⟩
   · simp [refEval, refEvalUnion, refEvalFields, lookupPresence, Presence.withDefault,
-      mkField, IntWidth.inBounds, minSafeInt53, maxSafeInt53, strBoundsOk]
+      mkField, IntWidth.inBounds, intBoundsOk, minSafeInt53, maxSafeInt53, strBoundsOk]
   · exact compiledEval_eq_refEval 2 10 (by omega) _ _ _
   · simp [buggyTwoValuedUnion, fastEval, fastEvalFields, lookupPresence,
       Presence.withDefault, mkField]

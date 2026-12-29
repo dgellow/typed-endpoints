@@ -1,154 +1,44 @@
 #!/usr/bin/env bash
+#
+# Run the Lean 4 + Veil 2.0 formal verification suite (formal/) and the
+# live TypeScript-to-oracle tests (e2e_tests/formal/against_oracle.ts).
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-LAKE_BIN="${LAKE:-$(command -v lake || true)}"
-if [ -z "$LAKE_BIN" ] && [ -x "$HOME/.elan/bin/lake" ]; then
-  LAKE_BIN="$HOME/.elan/bin/lake"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+formal="$root/formal"
+
+source "$root/scripts/pinned"
+require_pinned deno
+
+if ! command -v lake >/dev/null 2>&1 && [ -x "$HOME/.elan/bin/lake" ]; then
+  export PATH="$HOME/.elan/bin:$PATH"
 fi
-if [ -z "$LAKE_BIN" ]; then
-  echo "error: lake not found (install Lean 4 via elan or set LAKE)" >&2
+if ! command -v lake >/dev/null 2>&1 || ! command -v lean >/dev/null 2>&1; then
+  echo "error: Lean 4 (lake/lean) is not installed (https://github.com/leanprover/elan)" >&2
   exit 1
 fi
 
-echo "==> Building Lean 4 + Veil 2.0 formal proofs and te-oracle..."
-(cd "$ROOT_DIR/formal" && "$LAKE_BIN" build TypedEndpoints te-oracle)
+cd "$formal"
 
-ORACLE="$ROOT_DIR/formal/.lake/build/bin/te-oracle"
-echo "==> Running te-oracle --self-test..."
-"$ORACLE" --self-test
-
-if command -v deno >/dev/null 2>&1; then
-  TMP_CONTRACT="$(mktemp "${TMPDIR:-/tmp}/te_duplex_contract.XXXXXX.json")"
-  trap 'rm -f "$TMP_CONTRACT"' EXIT
-  echo "==> Generating live DuplexContract JSON and auditing with te-oracle..."
-  (
-    cd "$ROOT_DIR"
-    deno eval "
-      import { z } from 'zod';
-      import { defineDuplexProtocol, durableOutbox, resumableStream } from './src/protocol/duplex.ts';
-      import { generateDuplexContract } from './src/contract/index.ts';
-      const outPath = Deno.args[0]!;
-      const proto = defineDuplexProtocol({
-        name: 'OracleCiCheck',
-        minVersion: 1,
-        maxVersion: 2,
-        clientToServer: {
-          hello: {
-            schema: z.strictObject({
-              type: z.literal('hello'),
-              protocolVersion: z.number().int().positive().lt(1000),
-              peerId: z.string().min(1),
-              dryRun: z.boolean().default(false),
-              note: z.string().nullable(),
-              reserved: z.null(),
-              mode: z.enum(['fast', 'strict']).default('fast'),
-              ackedCounts: z.record(z.string(), z.number().int().nonnegative().max(9007199254740991)).default({}),
-            }),
-            fields: {
-              dryRun: { sinceVersion: 2, onOlderPeer: 'omit_if_default' },
-            },
-          },
-          deploy_result: {
-            schema: z.strictObject({
-              type: z.literal('deploy_result'),
-              deploymentId: z.string().min(1),
-              ok: z.boolean(),
-            }),
-          },
-          turn_event: {
-            schema: z.strictObject({
-              type: z.literal('turn_event'),
-              turnId: z.string().min(1),
-              seq: z.number().int().positive().max(9007199254740991),
-              kind: z.enum(['step', 'stderr']),
-            }),
-          },
-          turn_complete: {
-            schema: z.strictObject({
-              type: z.literal('turn_complete'),
-              turnId: z.string().min(1),
-              seq: z.number().int().positive().max(9007199254740991),
-            }),
-          },
-          turn_replay_sync: {
-            schema: z.strictObject({
-              type: z.literal('turn_replay_sync'),
-              turnId: z.string().min(1),
-              syncedSeq: z.number().int().nonnegative().max(9007199254740991),
-            }),
-          },
-        },
-        serverToClient: {
-          welcome: {
-            schema: z.strictObject({
-              type: z.literal('welcome'),
-              serverProtocolVersion: z.number().int().positive().lt(1000),
-              peerId: z.string().min(1),
-            }),
-          },
-          deploy_release: {
-            schema: z.strictObject({
-              type: z.literal('deploy_release'),
-              deploymentId: z.string().min(1),
-            }),
-          },
-          deploy_result_ack: {
-            schema: z.strictObject({
-              type: z.literal('deploy_result_ack'),
-              deploymentId: z.string().min(1),
-            }),
-          },
-          start_turn: {
-            schema: z.strictObject({
-              type: z.literal('start_turn'),
-              turnId: z.string().min(1),
-            }),
-          },
-          turn_ack: {
-            schema: z.strictObject({
-              type: z.literal('turn_ack'),
-              turnId: z.string().min(1),
-              seq: z.number().int().nonnegative().max(9007199254740991),
-            }),
-          },
-        },
-        handshake: {
-          helloType: 'hello',
-          welcomeType: 'welcome',
-          extractHello: (m) => ({ peerId: m.peerId, protocolVersion: m.protocolVersion }),
-          extractWelcome: (m) => ({ peerId: m.peerId, protocolVersion: m.serverProtocolVersion }),
-        },
-        operations: {
-          deployments: durableOutbox({
-            dispatchType: 'deploy_release',
-            resultType: 'deploy_result',
-            ackType: 'deploy_result_ack',
-            getDispatchId: (m: { deploymentId: string }) => m.deploymentId,
-            getResultId: (m: { deploymentId: string }) => m.deploymentId,
-            getAckId: (m: { deploymentId: string }) => m.deploymentId,
-            makeAck: (id) => ({ type: 'deploy_result_ack', deploymentId: id }),
-          }),
-          turns: resumableStream({
-            requestType: 'start_turn',
-            eventType: 'turn_event',
-            completeType: 'turn_complete',
-            ackType: 'turn_ack',
-            replaySyncType: 'turn_replay_sync',
-            getRequestMeta: (m: { turnId: string }) => ({ id: m.turnId }),
-            getEventMeta: (m: { turnId: string; seq: number }) => ({ id: m.turnId, seq: m.seq }),
-            getCompleteMeta: (m: { turnId: string; seq: number }) => ({ id: m.turnId, seq: m.seq }),
-            getAckMeta: (m: { turnId: string; seq: number }) => ({ id: m.turnId, seq: m.seq }),
-            makeAck: (id, seq) => ({ type: 'turn_ack', turnId: id, seq }),
-            getReplaySyncMeta: (m: { turnId: string; syncedSeq: number }) => ({ id: m.turnId, syncedSeq: m.syncedSeq }),
-            makeReplaySync: (id, syncedSeq) => ({ type: 'turn_replay_sync', turnId: id, syncedSeq }),
-          }),
-        },
-      });
-      const contract = await generateDuplexContract(proto);
-      await Deno.writeTextFile(outPath, JSON.stringify(contract, null, 2));
-    " -- "$TMP_CONTRACT"
-  )
-  "$ORACLE" audit-duplex "$TMP_CONTRACT"
+# What follows is checked with one Lean toolchain: the one formal/lean-toolchain
+# pins. With another, the result would say nothing about it.
+pinned_toolchain="$(tr -d '[:space:]' < lean-toolchain)"
+pinned_version="${pinned_toolchain#*:v}"
+active_version="$(lean --version | sed -n 's/^Lean (version \([^, ]*\).*/\1/p')"
+if [ "$active_version" != "$pinned_version" ]; then
+  echo "error: lean is $active_version; formal/lean-toolchain pins $pinned_toolchain" >&2
+  echo "       (run lean/lake through elan, which installs and selects it)" >&2
+  exit 1
 fi
+
+lake build TypedEndpoints te-oracle
+
+oracle="$formal/.lake/build/bin/te-oracle"
+"$oracle" --self-test
+
+cd "$root"
+TE_ORACLE="$oracle" deno test \
+  --allow-run="$oracle" \
+  --allow-env=TE_ORACLE \
+  e2e_tests/formal/against_oracle.ts "$@"

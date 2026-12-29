@@ -1,4 +1,3 @@
-import TypedEndpoints.Smoke
 import TypedEndpoints.WireCore.Ty
 import TypedEndpoints.WireCore.Canonizer
 import TypedEndpoints.WireCore.QueryEvolution

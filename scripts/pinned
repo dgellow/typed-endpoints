@@ -8,6 +8,7 @@
 #   uv, Python   e2e_tests/python (pyproject.toml, .python-version): uv
 #                enforces them itself
 #   Rust         e2e_tests/rust/rust-toolchain.toml
+#   Lean         formal/lean-toolchain, formal/lake-manifest.json
 
 pinned_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

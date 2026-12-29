@@ -236,20 +236,45 @@ export function mergeSelectionNodes(
   return result;
 }
 
-const mergedSelectionCache = new WeakMap<
-  readonly SelectNode[],
-  readonly SelectNode[]
->();
+function applyCanonicalSelection(
+  value: unknown,
+  canonical: readonly SelectNode[],
+): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (
+    canonical.length === 1 && canonical[0]?.name === "*" &&
+    !canonical[0].children
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    let out: unknown[] | undefined;
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const next = applyCanonicalSelection(item, canonical);
+      if (next !== item) {
+        out ??= value.slice();
+        out[i] = next;
+      }
+    }
+    return out ?? value;
+  }
 
-function canonicalSelectionNodes(
-  nodes: readonly SelectNode[],
-): readonly SelectNode[] {
-  const cached = mergedSelectionCache.get(nodes);
-  if (cached) return cached;
-  const merged = mergeSelectionNodes(nodes);
-  mergedSelectionCache.set(nodes, merged);
-  mergedSelectionCache.set(merged, merged);
-  return merged;
+  const object = value as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  if (canonical.some((node) => node.name === "*")) {
+    for (const key of Object.keys(object)) {
+      setOwn(picked, key, object[key]);
+    }
+  }
+  for (const node of canonical) {
+    if (node.name === "*" || !Object.hasOwn(object, node.name)) continue;
+    const val = node.children
+      ? applyCanonicalSelection(object[node.name], node.children)
+      : object[node.name];
+    setOwn(picked, node.name, val);
+  }
+  return picked;
 }
 
 /**
@@ -269,46 +294,10 @@ export function applySelection(
   nodes: readonly SelectNode[],
 ): unknown {
   if (value === null || typeof value !== "object") return value;
-  if (
-    nodes.length === 1 && nodes[0]?.name === "*" && !nodes[0].children
-  ) {
+  if (nodes.length === 1 && nodes[0]?.name === "*" && !nodes[0].children) {
     return value;
   }
-  const canonical = canonicalSelectionNodes(nodes);
-  if (
-    canonical.length === 1 && canonical[0]?.name === "*" &&
-    !canonical[0].children
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    let out: unknown[] | undefined;
-    for (let i = 0; i < value.length; i++) {
-      const item = value[i];
-      const next = applySelection(item, canonical);
-      if (next !== item) {
-        out ??= value.slice();
-        out[i] = next;
-      }
-    }
-    return out ?? value;
-  }
-
-  const object = value as Record<string, unknown>;
-  const picked: Record<string, unknown> = {};
-  if (canonical.some((node) => node.name === "*")) {
-    for (const key of Object.keys(object)) {
-      setOwn(picked, key, object[key]);
-    }
-  }
-  for (const node of canonical) {
-    if (node.name === "*" || !Object.hasOwn(object, node.name)) continue;
-    const val = node.children
-      ? applySelection(object[node.name], node.children)
-      : object[node.name];
-    setOwn(picked, node.name, val);
-  }
-  return picked;
+  return applyCanonicalSelection(value, mergeSelectionNodes(nodes));
 }
 
 // =============================================================================

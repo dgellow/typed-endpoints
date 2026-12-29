@@ -33,6 +33,7 @@ def wireValEq : WireVal → WireVal → Bool
   | .null, .null => true
   | .bool a, .bool b => a == b
   | .int a, .int b => a == b
+  | .dec m1 e1, .dec m2 e2 => m1 == m2 && e1 == e2
   | .str a, .str b => a == b
   | .arr xs, .arr ys => wireValListEq xs ys
   | .obj xs, .obj ys => wireValEntriesEq xs ys
@@ -147,7 +148,10 @@ inductive HasSimpleTy : Ty → WireVal → Prop where
   | any (v : WireVal) : HasSimpleTy .any v
   | null : HasSimpleTy .null .null
   | bool (b : Bool) : HasSimpleTy .bool (.bool b)
-  | int {w : IntWidth} {n : Int} : w.inBounds n = true → HasSimpleTy (.int w) (.int n)
+  | int {w : IntWidth} {lo hi : Option Int} {n : Int} :
+      w.inBounds n = true → intBoundsOk lo hi n = true → HasSimpleTy (.int w lo hi) (.int n)
+  | numberInt (n : Int) : HasSimpleTy .number (.int n)
+  | numberDec (m : Int) (e : Nat) : HasSimpleTy .number (.dec m e)
   | str {mn mx : Option Nat} {s : String} : HasSimpleTy (.str mn mx) (.str s)
   | litStr (s : String) : HasSimpleTy (.litStr s) (.str s)
   | array {elem : Ty} {xs : List WireVal} :
@@ -389,7 +393,9 @@ theorem select_preservation {ty : Ty} {v : WireVal} (hty : HasSimpleTy ty v) :
   | any v => intro _ _; exact HasSimpleTy.any _
   | null => intro _ _; exact HasSimpleTy.null
   | bool b => intro _ _; exact HasSimpleTy.bool b
-  | int hb => intro _ _; exact HasSimpleTy.int hb
+  | int hb hbounds => intro _ _; exact HasSimpleTy.int hb hbounds
+  | numberInt n => intro _ _; exact HasSimpleTy.numberInt n
+  | numberDec m e => intro _ _; exact HasSimpleTy.numberDec m e
   | str => intro _ _; exact HasSimpleTy.str
   | litStr s => intro _ _; exact HasSimpleTy.litStr s
   | @array elem xs hall ih =>
