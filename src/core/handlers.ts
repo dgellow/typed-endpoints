@@ -28,10 +28,16 @@ import type {
   SuccessStatus,
   ValidatedRequest,
 } from "./types.ts";
-import { applyDependentResponse } from "./dependent.ts";
+import { applyDependentResponse, hasDependentRules } from "./dependent.ts";
 import type { ReadonlyDeep } from "./dependent_types.ts";
+import { compileSchema, type FastSafeParse } from "./compile.ts";
 import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
-import { validateRequest, type ValidationError } from "./validation.ts";
+import {
+  type PreparedRequestValidation,
+  prepareRequestValidation,
+  validatePreparedRequest,
+  type ValidationError,
+} from "./validation.ts";
 import { isJsonMediaType } from "./media_type.ts";
 import {
   type EndpointPolicy,
@@ -754,27 +760,125 @@ function isReply(value: unknown): value is Reply {
  * characters is encoded by the handler (a URI by percent encoding, a
  * parameter by RFC 8187).
  */
-function headersOf(
-  where: string,
-  status: number,
+/** Pre-compiled header validator with cached input optionality. */
+interface CompiledHeadersPlan {
+  readonly parse: FastSafeParse<unknown>;
+  readonly optional: boolean;
+}
+
+/** Pre-compiled declared response entry (`ok()` / `fail()`). */
+interface CompiledDeclaredPlan {
+  readonly parse: FastSafeParse<unknown>;
+  readonly headers?: CompiledHeadersPlan | undefined;
+}
+
+/** Per-method REST / stream execution plan, initialized lazily on first request. */
+interface CompiledRestPlan {
+  readonly request: PreparedRequestValidation;
+  readonly response?: FastSafeParse<unknown> | undefined;
+  readonly responseHasDependent: boolean;
+  readonly responseHeaders?: CompiledHeadersPlan | undefined;
+  readonly declared?: ReadonlyMap<number, CompiledDeclaredPlan> | undefined;
+}
+
+/** Per-method SSE execution plan, initialized lazily on first request. */
+interface CompiledSsePlan {
+  readonly request: PreparedRequestValidation;
+  readonly events: ReadonlyMap<string, FastSafeParse<unknown>>;
+}
+
+function buildHeadersPlan(
   schema: z.ZodType | undefined,
+): CompiledHeadersPlan | undefined {
+  if (schema === undefined) return undefined;
+  return {
+    parse: compileSchema(schema),
+    optional: isOptionalField(schema, "input"),
+  };
+}
+
+function buildRestPlan(def: {
+  readonly body?: z.ZodType | undefined;
+  readonly query?: z.ZodType | undefined;
+  readonly params?: z.ZodType | undefined;
+  readonly headers?: z.ZodType | undefined;
+  readonly response?: z.ZodType | undefined;
+  readonly responseHeaders?: z.ZodType | undefined;
+  readonly responses?: ResponsesDef | undefined;
+}): CompiledRestPlan {
+  let declared: Map<number, CompiledDeclaredPlan> | undefined;
+  if (def.responses) {
+    declared = new Map();
+    for (const [rawStatus, entry] of Object.entries(def.responses)) {
+      const status = Number(rawStatus);
+      const schema = "schema" in entry ? entry.schema : entry;
+      const headers = "schema" in entry
+        ? buildHeadersPlan(entry.headers)
+        : undefined;
+      declared.set(status, { parse: compileSchema(schema), headers });
+    }
+  }
+  return {
+    request: prepareRequestValidation(def),
+    response: def.response ? compileSchema(def.response) : undefined,
+    responseHasDependent: def.response
+      ? hasDependentRules(def.response)
+      : false,
+    responseHeaders: buildHeadersPlan(def.responseHeaders),
+    declared,
+  };
+}
+
+function buildSsePlan(def: {
+  readonly query?: z.ZodType | undefined;
+  readonly params?: z.ZodType | undefined;
+  readonly headers?: z.ZodType | undefined;
+  readonly events: SseEventDef;
+}): CompiledSsePlan {
+  const events = new Map<string, FastSafeParse<unknown>>();
+  for (const [name, schema] of Object.entries(def.events)) {
+    events.set(name, compileSchema(schema));
+  }
+  return {
+    request: prepareRequestValidation({
+      query: def.query,
+      params: def.params,
+      headers: def.headers,
+    }),
+    events,
+  };
+}
+
+/** Format `METHOD /pathname` lazily for error logs (never allocated on happy paths). */
+function whereOf(method: string, url: string): string {
+  try {
+    return `${method} ${new URL(url).pathname}`;
+  } catch {
+    return `${method} ${url}`;
+  }
+}
+
+function headersOf(
+  where: () => string,
+  status: number,
+  plan: CompiledHeadersPlan | undefined,
   given: unknown,
 ): Record<string, string> | Response {
-  if (schema === undefined) {
+  if (plan === undefined) {
     if (given === undefined) return {};
     console.error(
-      `${where}: the handler answered ${status} with headers, which the endpoint does not declare for it`,
+      `${where()}: the handler answered ${status} with headers, which the endpoint does not declare for it`,
     );
     return jsonError("Internal Server Error", 500);
   }
   // Headers left out are no headers, unless the schema says what that is
   // (`.optional()`, `.default()`).
-  const parsed = schema.safeParse(
-    given === undefined && !isOptionalField(schema, "input") ? {} : given,
+  const parsed = plan.parse(
+    given === undefined && !plan.optional ? {} : given,
   );
   if (!parsed.success) {
     console.error(
-      `${where}: the handler answered ${status} with headers that do not match the schema declared for them:`,
+      `${where()}: the handler answered ${status} with headers that do not match the schema declared for them:`,
       parsed.error.issues,
     );
     return jsonError("Internal Server Error", 500);
@@ -787,7 +891,7 @@ function headersOf(
     const text = headerText(value);
     if (text === undefined) {
       console.error(
-        `${where}: the header ${name} of the ${status} answer cannot be sent:`,
+        `${where()}: the header ${name} of the ${status} answer cannot be sent:`,
         value,
       );
       return jsonError("Internal Server Error", 500);
@@ -798,7 +902,7 @@ function headersOf(
   const contentType = written["content-type"];
   if (contentType !== undefined && !isJsonMediaType(contentType)) {
     console.error(
-      `${where}: the ${status} answer has a JSON body, and its content-type is ${contentType}; a body of another media type is sent as a Response`,
+      `${where()}: the ${status} answer has a JSON body, and its content-type is ${contentType}; a body of another media type is sent as a Response`,
     );
     return jsonError("Internal Server Error", 500);
   }
@@ -831,25 +935,24 @@ function headerText(value: unknown): string | undefined {
 function respondWithDeclared(
   method: string,
   request: Request,
-  def: { readonly responses?: ResponsesDef | undefined },
+  plan: CompiledRestPlan,
   answer: Success | Failure,
 ): Response {
-  const where = `${method} ${new URL(request.url).pathname}`;
+  const where = () => whereOf(method, request.url);
   const [verb, fits] = isSuccess(answer)
     ? ["answered", isBodySuccess(answer.status)]
     : ["failed", answer.status >= 400];
-  const declared = fits ? def.responses?.[answer.status] : undefined;
+  const declared = fits ? plan.declared?.get(answer.status) : undefined;
   if (!declared) {
     console.error(
-      `${where}: the handler ${verb} with status ${answer.status}, which the endpoint does not declare in \`responses\``,
+      `${where()}: the handler ${verb} with status ${answer.status}, which the endpoint does not declare in \`responses\``,
     );
     return jsonError("Internal Server Error", 500);
   }
-  const schema = "schema" in declared ? declared.schema : declared;
-  const parsed = schema.safeParse(answer.body);
+  const parsed = declared.parse(answer.body);
   if (!parsed.success) {
     console.error(
-      `${where}: the handler ${verb} with a body that does not match the schema declared for ${answer.status}:`,
+      `${where()}: the handler ${verb} with a body that does not match the schema declared for ${answer.status}:`,
       parsed.error.issues,
     );
     return jsonError("Internal Server Error", 500);
@@ -857,7 +960,7 @@ function respondWithDeclared(
   const headers = headersOf(
     where,
     answer.status,
-    "schema" in declared ? declared.headers : undefined,
+    declared.headers,
     answer.headers,
   );
   if (headers instanceof Response) return headers;
@@ -918,12 +1021,12 @@ function formatSseEvent<TEvents extends SseEventDef>(
 
 /** What `createSseResponse()` needs to know about the endpoint. */
 interface SseStreamOptions {
-  /** Data schema of each event, by event name. */
-  readonly events: SseEventDef;
+  /** Compiled data parser of each event, by event name. */
+  readonly events: ReadonlyMap<string, FastSafeParse<unknown>>;
   /** Milliseconds without an event after which a comment is sent. */
   readonly keepAlive?: number | undefined;
-  /** Method and path, for the log. */
-  readonly where: string;
+  /** Method and path, computed lazily for error logs. */
+  readonly where: () => string;
 }
 
 /** A comment line: ignored by clients, seen by intermediaries. */
@@ -969,22 +1072,20 @@ function createSseResponse<TEvents extends SseEventDef>(
     if (finished) return;
     finished = true;
     generator.return(undefined).catch((error) => {
-      console.error(`${options.where}: SSE stream error:`, error);
+      console.error(`${options.where()}: SSE stream error:`, error);
     });
   };
 
   /** The event as it goes on the wire, its data parsed by its schema. */
   const checked = (event: SseEvent<TEvents>): string => {
     const name = String(event.event);
-    const schema = Object.hasOwn(options.events, name)
-      ? options.events[name]
-      : undefined;
-    if (!schema) {
+    const parse = options.events.get(name);
+    if (!parse) {
       throw new Error(
         `the handler yielded the event "${name}", which the endpoint does not declare`,
       );
     }
-    const parsed = schema.safeParse(event.data);
+    const parsed = parse(event.data);
     if (!parsed.success) {
       throw new Error(
         `the handler yielded an event "${name}" whose data does not match its schema: ${parsed.error.message}`,
@@ -1046,7 +1147,7 @@ function createSseResponse<TEvents extends SseEventDef>(
           controller.close();
           return;
         }
-        console.error(`${options.where}: SSE stream error:`, error);
+        console.error(`${options.where()}: SSE stream error:`, error);
         // The handler may still be running (an event it yielded was
         // rejected): stop it, then end the stream as a failure.
         abort.abort();
@@ -1092,38 +1193,40 @@ function respondWith(
   def: {
     readonly response?: z.ZodType | undefined;
     readonly status?: SuccessStatus | undefined;
-    readonly responseHeaders?: z.ZodType | undefined;
   },
+  plan: CompiledRestPlan,
   returned: unknown,
   validated: { readonly query: unknown },
 ): Response {
-  const where = `${method} ${new URL(request.url).pathname}`;
+  const where = () => whereOf(method, request.url);
   const status = def.status ?? (def.response ? 200 : 204);
   const [value, given] = isReply(returned)
     ? [returned.body, returned.headers]
     : [returned, undefined];
-  const headers = headersOf(where, status, def.responseHeaders, given);
+  const headers = headersOf(where, status, plan.responseHeaders, given);
   if (headers instanceof Response) return headers;
   let body = value;
-  if (def.response) {
-    const parsed = def.response.safeParse(value);
+  if (plan.response) {
+    const parsed = plan.response(value);
     if (!parsed.success) {
       // The handler broke the endpoint's contract. That is a bug on the
       // server; the details are for its log, not for the client.
       console.error(
-        `${where}: the handler returned a value that does not match the response schema:`,
+        `${where()}: the handler returned a value that does not match the response schema:`,
         parsed.error.issues,
       );
       return jsonError("Internal Server Error", 500);
     }
-    body = applyDependentResponse(def.response, parsed.data, validated.query);
+    body = plan.responseHasDependent
+      ? applyDependentResponse(def.response, parsed.data, validated.query)
+      : parsed.data;
   }
   if (body === undefined) {
     return new Response(null, { status: def.status ?? 204, headers });
   }
   if (def.status === 204) {
     console.error(
-      `${where}: the handler returned a value, and a 204 has no body`,
+      `${where()}: the handler returned a value, and a 204 has no body`,
     );
     return jsonError("Internal Server Error", 500);
   }
@@ -1308,6 +1411,7 @@ export function buildHandlers<
     if (isSseEndpoint(def)) {
       const sseDef = def as SseDef;
       checkRequestHeaders(method, sseDef.headers);
+      let plan: CompiledSsePlan | undefined;
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         let capability: unknown = undefined;
         if (sseDef.policy) {
@@ -1316,20 +1420,17 @@ export function buildHandlers<
           capability = authed;
         }
 
+        plan ??= buildSsePlan(sseDef);
         const request = access.request(context, ...rest);
         // Validate query, params and headers (SSE has no body)
-        const result = await validateRequest(
+        const result = await validatePreparedRequest(
           {
             json: () => Promise.resolve(undefined),
             url: request.url,
             params: await paramsOf(context, rest),
             headers: request.headers,
           },
-          {
-            query: sseDef.query,
-            params: sseDef.params,
-            headers: sseDef.headers,
-          },
+          plan.request,
           "GET",
         );
 
@@ -1373,15 +1474,16 @@ export function buildHandlers<
         );
 
         return createSseResponse(generator, abortController, {
-          events: sseDef.events,
+          events: plan.events,
           keepAlive: sseDef.keepAlive,
-          where: `${method} ${new URL(request.url).pathname}`,
+          where: () => whereOf(method, request.url),
         });
       };
     } else if (isStreamEndpoint(def)) {
       // Handle streaming / multipart / raw-body endpoints (never touches request.body)
       const streamDef = def as StreamDef;
       checkStatus(method, streamDef);
+      let plan: CompiledRestPlan | undefined;
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         let capability: unknown = undefined;
         if (streamDef.policy) {
@@ -1390,20 +1492,24 @@ export function buildHandlers<
           capability = authed;
         }
 
+        plan ??= buildRestPlan({
+          query: streamDef.query,
+          params: streamDef.params,
+          headers: streamDef.headers,
+          response: streamDef.response,
+          responseHeaders: streamDef.responseHeaders,
+          responses: streamDef.responses,
+        });
         const request = access.request(context, ...rest);
         // Validate query, params, and headers without reading request.body
-        const result = await validateRequest(
+        const result = await validatePreparedRequest(
           {
             json: () => Promise.resolve(undefined),
             url: request.url,
             params: await paramsOf(context, rest),
             headers: request.headers,
           },
-          {
-            query: streamDef.query,
-            params: streamDef.params,
-            headers: streamDef.headers,
-          },
+          plan.request,
           "GET",
         );
 
@@ -1440,12 +1546,13 @@ export function buildHandlers<
         );
         if (returned instanceof Response) return returned;
         if (isFailure(returned) || isSuccess(returned)) {
-          return respondWithDeclared(method, request, streamDef, returned);
+          return respondWithDeclared(method, request, plan, returned);
         }
         return respondWith(
           method,
           request,
           streamDef,
+          plan,
           returned,
           streamValidated,
         );
@@ -1454,6 +1561,7 @@ export function buildHandlers<
       // Handle regular REST endpoints
       const methodDef = def as MethodDef;
       checkStatus(method, methodDef);
+      let plan: CompiledRestPlan | undefined;
       handlers[method] = async (context: TContext, ...rest: TRest) => {
         let capability: unknown = undefined;
         if (methodDef.policy) {
@@ -1462,8 +1570,9 @@ export function buildHandlers<
           capability = authed;
         }
 
+        plan ??= buildRestPlan(methodDef);
         const request = access.request(context, ...rest);
-        const result = await validateRequest(
+        const result = await validatePreparedRequest(
           {
             json: () => request.json(),
             text: () => request.text(),
@@ -1472,7 +1581,7 @@ export function buildHandlers<
             params: await paramsOf(context, rest),
             headers: request.headers,
           },
-          methodDef,
+          plan.request,
           method,
         );
 
@@ -1504,9 +1613,16 @@ export function buildHandlers<
         );
         if (returned instanceof Response) return returned;
         if (isFailure(returned) || isSuccess(returned)) {
-          return respondWithDeclared(method, request, methodDef, returned);
+          return respondWithDeclared(method, request, plan, returned);
         }
-        return respondWith(method, request, methodDef, returned, result.data);
+        return respondWith(
+          method,
+          request,
+          methodDef,
+          plan,
+          returned,
+          result.data,
+        );
       };
     }
   }

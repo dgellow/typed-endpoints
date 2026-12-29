@@ -1,6 +1,10 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertStrictEquals } from "@std/assert";
 import { z } from "zod";
-import { parseSearchParams, validateRequest } from "./validation.ts";
+import {
+  parseSearchParams,
+  shapeQueryBySchema,
+  validateRequest,
+} from "./validation.ts";
 
 // parseSearchParams tests
 
@@ -493,4 +497,54 @@ Deno.test("validateRequest tells a body that is not JSON from JSON that is malfo
     await outcome("  ", "text/plain"),
     "body: Validation error: Invalid input: expected object, received undefined",
   );
+});
+
+Deno.test("parseSearchParams and shapeQueryBySchema guard __proto__ and inherited keys", () => {
+  const raw = parseSearchParams(
+    new URL("http://example.com/?__proto__=a&__proto__=b").searchParams,
+  );
+  assertStrictEquals(Object.getPrototypeOf(raw), Object.prototype);
+  assertEquals(Object.hasOwn(raw, "__proto__"), true);
+  assertEquals(Object.getOwnPropertyDescriptor(raw, "__proto__")?.value, [
+    "a",
+    "b",
+  ]);
+  assertEquals(Object.hasOwn(raw, "0"), false);
+
+  // Required list field named after an Object.prototype property still shapes to [].
+  const shaped = shapeQueryBySchema(
+    {},
+    z.object({ toString: z.array(z.string()) }),
+  );
+  assertEquals(Object.hasOwn(shaped, "toString"), true);
+  assertEquals(shaped["toString"] as unknown, []);
+});
+
+Deno.test("validateRequest returns a rejected Promise rather than throwing synchronously on broken lazy schema", async () => {
+  const BadQuery = z.lazy(() => {
+    throw new Error("broken lazy query");
+  });
+  let syncThrew = false;
+  let promise: Promise<unknown> | undefined;
+  try {
+    promise = validateRequest(
+      {
+        json: () => Promise.resolve({}),
+        url: "http://example.com/?a=1",
+        params: {},
+      },
+      { query: BadQuery },
+      "GET",
+    );
+  } catch {
+    syncThrew = true;
+  }
+  assertEquals(syncThrew, false);
+  let rejected = false;
+  try {
+    await promise;
+  } catch (err) {
+    rejected = err instanceof Error && err.message === "broken lazy query";
+  }
+  assertEquals(rejected, true);
 });

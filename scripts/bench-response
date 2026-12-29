@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#
+# Time end-to-end HTTP response validation and UTF-8 wire serialization across
+# non-recursive, recursive, and request-dependent schemas. Prints numbers,
+# asserts nothing.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/pinned"
+require_pinned deno
+
+cd "$root"
+deno run scripts/bench_response.ts "$@"

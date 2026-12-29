@@ -154,7 +154,9 @@ export function selectionIssues(
   const issues: string[] = [];
   for (const node of nodes) {
     if (node.name === "*") continue;
-    const field = shape[node.name];
+    const field = Object.hasOwn(shape, node.name)
+      ? shape[node.name]
+      : undefined;
     if (field === undefined) {
       issues.push(`"${path}${node.name}" is not a field`);
     } else if (node.children) {
@@ -170,6 +172,23 @@ export function selectionIssues(
   return issues;
 }
 
+function setOwn(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 /**
  * A value cut down to a selection: the listed properties, and inside
  * those with a selection of their own, the same again. Arrays are cut
@@ -183,18 +202,36 @@ export function applySelection(
   nodes: readonly SelectNode[],
 ): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => applySelection(item, nodes));
+    let out: unknown[] | undefined;
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const next = applySelection(item, nodes);
+      if (next !== item) {
+        out ??= value.slice();
+        out[i] = next;
+      }
+    }
+    return out ?? value;
   }
   if (value === null || typeof value !== "object") return value;
 
+  if (nodes.length === 1 && nodes[0]?.name === "*" && !nodes[0].children) {
+    return value;
+  }
+
   const object = value as Record<string, unknown>;
   const picked: Record<string, unknown> = {};
-  if (nodes.some((node) => node.name === "*")) Object.assign(picked, object);
+  if (nodes.some((node) => node.name === "*")) {
+    for (const key of Object.keys(object)) {
+      setOwn(picked, key, object[key]);
+    }
+  }
   for (const node of nodes) {
-    if (node.name === "*" || !(node.name in object)) continue;
-    picked[node.name] = node.children
+    if (node.name === "*" || !Object.hasOwn(object, node.name)) continue;
+    const val = node.children
       ? applySelection(object[node.name], node.children)
       : object[node.name];
+    setOwn(picked, node.name, val);
   }
   return picked;
 }

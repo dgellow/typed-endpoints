@@ -1473,3 +1473,79 @@ Deno.test("request headers: an undeclared header is not in the handler's argumen
     });
   }
 });
+
+Deno.test("buildHandlers: lazy first-request compilation survives TDZ forward-declared recursive schemas", async () => {
+  // Alpha references Beta (via both ES getter and z.lazy) BEFORE Beta is initialized.
+  // deno-lint-ignore no-explicit-any
+  const Alpha: z.ZodType<any> = z.object({
+    name: z.string(),
+    get beta() {
+      return Beta.optional();
+    },
+  });
+  // deno-lint-ignore no-explicit-any
+  const LazyBeta: z.ZodType<any> = z.lazy(() => Beta);
+
+  // Must NOT throw ReferenceError (TDZ) or corrupt Alpha.shape during buildHandlers():
+  const { POST } = createApiHandlers({
+    POST: endpoint({
+      body: Alpha,
+      response: z.object({ alpha: Alpha, lazy: LazyBeta }),
+      handler: (_request, { body }) => ({
+        alpha: { ...body, extra: "stripped" },
+        lazy: { count: 7, extra: "stripped" },
+      }),
+    }),
+  });
+
+  // Now initialize Beta after createApiHandlers() returned:
+  // deno-lint-ignore no-explicit-any
+  const Beta: z.ZodType<any> = z.object({
+    count: z.number().int(),
+    get alpha() {
+      return Alpha.optional();
+    },
+  });
+
+  const res = await POST(
+    new Request("http://x/tdz", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "a", beta: { count: 3, extra: "drop" } }),
+    }),
+  );
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), {
+    alpha: { name: "a", beta: { count: 3 } },
+    lazy: { count: 7 },
+  });
+});
+
+Deno.test("SSE: compiled recursive event schemas validate and strip excess keys", async () => {
+  // deno-lint-ignore no-explicit-any
+  const Node: z.ZodType<any> = z.object({
+    id: z.string(),
+    children: z.array(z.lazy(() => Node)).default([]),
+  });
+  const { GET } = createApiHandlers({
+    GET: sseEndpoint({
+      events: { tree: Node },
+      async *handler() {
+        yield {
+          event: "tree",
+          data: {
+            id: "r",
+            secret: "drop",
+            children: [{ id: "c", secret: "x" }],
+          },
+        };
+      },
+    }),
+  });
+
+  const res = await GET(new Request("http://x/sse"));
+  assertEquals(
+    await res.text(),
+    'event: tree\ndata: {"id":"r","children":[{"id":"c","children":[]}]}\n\n',
+  );
+});
