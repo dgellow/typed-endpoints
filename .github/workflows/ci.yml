@@ -14,6 +14,7 @@ on:
 #   Deno         .tool-versions
 #   uv, Python   e2e_tests/python/pyproject.toml, .python-version
 #   Rust         e2e_tests/rust/rust-toolchain.toml
+#   Lean         formal/lean-toolchain, formal/lake-manifest.json
 #
 # The scripts (and uv) stop on any other version, so a pin that did not
 # take effect here fails the job.
@@ -123,3 +124,50 @@ jobs:
 
       - name: Run the generated axum server against the conformance tests
         run: ./scripts/test-rust
+
+  test-formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Pinned versions
+        id: versions
+        run: |
+          sed -n 's/^\([a-z]*\) \(.*\)$/\1=\2/p' .tool-versions >> "$GITHUB_OUTPUT"
+          printf 'lean=%s\n' "$(tr -d '[:space:]' < formal/lean-toolchain)" >> "$GITHUB_OUTPUT"
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: v${{ steps.versions.outputs.deno }}
+          cache: true
+
+      - name: System dependencies for Veil / cvc5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld libc++-dev libc++abi-dev
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.elan
+            formal/.lake
+          key: formal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}-${{ hashFiles('formal/TypedEndpoints/**/*.lean', 'formal/TypedEndpoints.lean', 'formal/lakefile.toml') }}
+          restore-keys: |
+            formal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}-
+
+      - name: Lean toolchain
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "${{ steps.versions.outputs.lean }}"
+
+      - name: Bootstrap
+        run: deno install --frozen
+
+      - name: Run formal proofs and te-oracle checks
+        run: ./scripts/test-formal
