@@ -54,3 +54,26 @@ Deno.test("published sources import by relative path, node: or package name", as
   }
   assertEquals(offenders, []);
 });
+
+Deno.test("published sources read schema._zod only in core/zod_internals.ts", async () => {
+  const offenders: string[] = [];
+  for (const path of await publishedSources()) {
+    if (path.endsWith("/core/zod_internals.ts")) continue;
+    const uses = codeLines(await Deno.readTextFile(path)).filter((line) =>
+      /\._zod\b/.test(line)
+    );
+    const firstUse = uses[0];
+    if (firstUse !== undefined) {
+      offenders.push(`${path.slice(SRC.length + 1)}: ${firstUse.trim()}`);
+    }
+  }
+  assertEquals(offenders, []);
+});
+
+Deno.test("core/zod_internals.ts has no imports (imported by URL into subprocesses)", async () => {
+  const lines = codeLines(
+    await Deno.readTextFile(`${SRC}/core/zod_internals.ts`),
+  );
+  const imports = lines.filter((line) => /^\s*import\b/.test(line));
+  assertEquals(imports, []);
+});

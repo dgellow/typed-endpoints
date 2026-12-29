@@ -89,6 +89,22 @@ const WRAPPERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * One step of unwrapping a wrapper, pipe, or lazy schema. Returns `schema`
+ * unchanged when it is not a wrapper, pipe, or lazy schema.
+ */
+export function unwrapOneStep(
+  schema: unknown,
+  side: "input" | "output",
+): unknown {
+  const def = zodDef(schema);
+  const type = def.type as string | undefined;
+  if (type !== undefined && WRAPPERS.has(type)) return def.innerType;
+  if (type === "pipe") return side === "input" ? def.in : def.out;
+  if (type === "lazy") return zodLazyTarget(schema);
+  return schema;
+}
+
+/**
  * The schema that describes the value itself: wrappers, pipes and lazy
  * getters removed. `side` picks which end of a pipe describes the value.
  */
@@ -97,13 +113,188 @@ export function unwrapSchema(
   side: "input" | "output",
 ): unknown {
   let current = schema;
+  let steps = 0;
+  let seen: Set<unknown> | undefined;
   while (true) {
-    const def = zodDef(current);
-    if (WRAPPERS.has(def.type as string)) current = def.innerType;
-    else if (def.type === "pipe") current = side === "input" ? def.in : def.out;
-    else if (def.type === "lazy") current = (def.getter as () => unknown)();
-    else return current;
+    const next = unwrapOneStep(current, side);
+    if (next === current) return current;
+    current = next;
+    steps++;
+    if (steps > 16) {
+      seen ??= new Set();
+      if (seen.has(current)) return current;
+      seen.add(current);
+    }
   }
+}
+
+/**
+ * The target schema of a `z.lazy()` schema, resolving `def.getter()` safely
+ * before touching Zod's `defineLazy` `innerType` accessor so a throwing getter
+ * (e.g. during TDZ) never permanently traps `_zod.innerType` in `EVALUATING`.
+ * Caches on `def._cachedInner` so Zod's own runtime shares the single call.
+ */
+export function zodLazyTarget(schema: unknown): unknown {
+  const def = zodDef(schema);
+  if (def._cachedInner !== undefined) return def._cachedInner;
+  if (typeof def.getter === "function") {
+    const target = (def.getter as () => unknown)();
+    def._cachedInner = target;
+    return target;
+  }
+  return zodInternals(schema).innerType;
+}
+
+/** Input optionality rung on a schema (`"optional"`, `"defaulted"`, or `undefined`). */
+export function zodOptIn(
+  schema: unknown,
+): "optional" | "defaulted" | undefined {
+  const optin = zodInternals(schema).optin;
+  return optin === "optional" || optin === "defaulted" ? optin : undefined;
+}
+
+/** Output optionality rung on a schema (`"optional"` or `undefined`). */
+export function zodOptOut(schema: unknown): "optional" | undefined {
+  const optout = zodInternals(schema).optout;
+  return optout === "optional" ? optout : undefined;
+}
+
+/** Static enumerated value set on an enum, literal, or key schema (`_zod.values`). */
+export function zodValues(schema: unknown): ReadonlySet<unknown> | undefined {
+  const values = zodInternals(schema).values;
+  return values instanceof Set ? values : undefined;
+}
+
+/** Static property value map on a schema (`_zod.propValues`), for discriminated unions. */
+export function zodPropValues(
+  schema: unknown,
+): Readonly<Record<string, ReadonlySet<unknown>>> | undefined {
+  const propValues = zodInternals(schema).propValues;
+  return typeof propValues === "object" && propValues !== null
+    ? propValues as Readonly<Record<string, ReadonlySet<unknown>>>
+    : undefined;
+}
+
+/** Pre-computed regular expression on a `template_literal` schema (`_zod.pattern`). */
+export function zodPattern(schema: unknown): RegExp | undefined {
+  const pattern = zodInternals(schema).pattern;
+  return pattern instanceof RegExp ? pattern : undefined;
+}
+
+/** Runtime check function of a custom/`superRefine` check instance (`check._zod.check`). */
+export function zodCheckFn(
+  check: unknown,
+): ((payload: unknown) => unknown) | undefined {
+  const fn = zodInternals(check).check;
+  return typeof fn === "function"
+    ? fn as (payload: unknown) => unknown
+    : undefined;
+}
+
+/** How a `default` or `prefault` schema provides its fallback value. */
+export interface ZodDefaultInfo {
+  /** Reads the default value (invoking Zod's getter or reading the data prop). */
+  readonly getter: () => unknown;
+  /**
+   * True when `def.defaultValue` is a plain data property (programmatically
+   * rebuilt schemas) rather than Zod's factory/cloning getter accessor, so the
+   * caller should shallow-clone mutable container defaults.
+   */
+  readonly isDataProp: boolean;
+}
+
+/** Default value reader for a `default` or `prefault` schema, if defined. */
+export function zodDefaultInfo(schema: unknown): ZodDefaultInfo | undefined {
+  const def = zodDef(schema);
+  const desc = Object.getOwnPropertyDescriptor(def, "defaultValue");
+  if (!desc) return undefined;
+  return {
+    getter: () => def.defaultValue,
+    isDataProp: typeof desc.get !== "function",
+  };
+}
+
+/**
+ * Leading upper-bound size/length caps on a container schema (`array`, `map`,
+ * `set`), stopping at the first check that is not a size/length check because a
+ * later check may rewrite the value. Only returns checks matching `domain`
+ * (`"length"` for `array`, `"size"` for `map`/`set`) with default `when`.
+ */
+export function zodSizeCaps(
+  schema: unknown,
+  domain: "length" | "size",
+): readonly (readonly [number, string])[] {
+  const checks = zodDef(schema).checks;
+  if (!Array.isArray(checks) || checks.length === 0) return [];
+  const caps: [number, string][] = [];
+  for (const ch of checks) {
+    const d = zodDef(ch);
+    const kind = d.check;
+    if (typeof kind !== "string" || !/_(length|size)$|_equals$/.test(kind)) {
+      break;
+    }
+    const matchesDomain = domain === "length"
+      ? (kind === "max_length" || kind === "length_equals")
+      : (kind === "max_size" || kind === "size_equals");
+    if (!matchesDomain) continue;
+    if (typeof d.when === "function") {
+      const expectedWhen = domain === "length"
+        ? "_whenHasLength"
+        : "_whenHasSize";
+      if (d.when.name !== expectedWhen) break;
+    }
+    const max = domain === "length"
+      ? (d.maximum ?? d.length)
+      : (d.maximum ?? d.size);
+    if (typeof max === "number" && Number.isFinite(max) && max >= 0) {
+      caps.push([max, kind]);
+    }
+  }
+  return caps;
+}
+
+/** Resolved own-enumerable shape of an object schema, snapshotted once. */
+export interface ObjectShapeSnapshot {
+  readonly stringKeys: readonly string[];
+  readonly symbolKeys: readonly symbol[];
+  readonly allKeys: readonly (string | symbol)[];
+  readonly fields: ReadonlyMap<string | symbol, unknown>;
+  readonly hasProtoKey: boolean;
+}
+
+/**
+ * Snapshot the own enumerable string and symbol keys of an object schema's
+ * shape once, reading each property descriptor a single time so getter-based
+ * recursive shapes (`get next() { return Node.optional(); }`) produce one
+ * consistent field schema instance per key.
+ */
+export function resolveObjectShape(
+  schema: unknown,
+): ObjectShapeSnapshot | undefined {
+  const shape = zodDef(schema).shape;
+  if (typeof shape !== "object" || shape === null) return undefined;
+  const record = shape as Record<string | symbol, unknown>;
+  const stringKeys = Object.keys(record);
+  const rawSymbols = Object.getOwnPropertySymbols(record);
+  const symbolKeys = rawSymbols.length > 0
+    ? rawSymbols.filter((sym) =>
+      Object.prototype.propertyIsEnumerable.call(record, sym)
+    )
+    : [];
+  const allKeys: (string | symbol)[] = symbolKeys.length > 0
+    ? [...stringKeys, ...symbolKeys]
+    : stringKeys;
+  const fields = new Map<string | symbol, unknown>();
+  for (const key of allKeys) {
+    fields.set(key, record[key]);
+  }
+  return {
+    stringKeys,
+    symbolKeys,
+    allKeys,
+    fields,
+    hasProtoKey: stringKeys.includes("__proto__"),
+  };
 }
 
 /**
@@ -116,8 +307,7 @@ export function isOptionalField(
   schema: unknown,
   side: "input" | "output",
 ): boolean {
-  const zod = zodInternals(schema);
-  const flag = side === "input" ? zod.optin : zod.optout;
+  const flag = side === "input" ? zodOptIn(schema) : zodOptOut(schema);
   // Zod flags a default on the input side as "optional" or, in newer
   // releases, "defaulted".
   if (flag !== undefined) return flag === "optional" || flag === "defaulted";
@@ -158,9 +348,9 @@ export function zodErrorMap(
 }
 
 /**
- * Zod's global configuration (`z.config()`): the locale's error map and a
- * custom one. Zod keeps it on `globalThis`, so it is found without an
- * import of `zod`.
+ * Zod's global configuration (`z.config()`): the locale's error map, a
+ * custom error map, and `jitless`. Zod keeps it on `globalThis`, so it is
+ * found without an import of `zod`.
  */
 export function zodConfig(): {
   readonly customError?:
@@ -169,7 +359,13 @@ export function zodConfig(): {
   readonly localeError?:
     | ((issue: Record<string, unknown>) => unknown)
     | undefined;
+  readonly jitless?: boolean | undefined;
 } {
   return (globalThis as { __zod_globalConfig?: Record<string, never> })
     .__zod_globalConfig ?? {};
+}
+
+/** Whether Zod is configured with `jitless: true` (forbidding `new Function`). */
+export function zodIsJitless(): boolean {
+  return zodConfig().jitless === true;
 }

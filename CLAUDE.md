@@ -34,6 +34,10 @@ permissions):
   and 3,500 operations): extraction, then each target rendered from one
   contract. Prints times, heap growth and the SHA-256 of every output, so that
   two runs show whether a change kept the output identical; asserts nothing
+- `./scripts/bench-response` — time end-to-end HTTP response validation and
+  UTF-8 wire serialization (`scripts/bench_response.ts`) across non-recursive,
+  recursive, and request-dependent schemas against stock Zod and bare
+  `JSON.stringify`; asserts nothing
 - `./scripts/bench-types` — what the protocol types cost the type checker:
   protocols of 10, 50 and 200 steps in five shapes (`scripts/bench_types.ts`),
   run through a session or a plan, checked by TypeScript 6.0.3 and 7.0.2 with
@@ -87,7 +91,8 @@ src/
 │   ├── routes.ts   # Route discovery (routeSources()), path conversion, operationId derivation
 │   ├── path_segment.ts # pathSegment(), pathRest(): a path parameter in a URL; refuses "", "." and ".."
 │   ├── policy.ts   # EndpointPolicy, definePolicy(), scopePolicy(), evaluatePolicy(), createCapabilityMint()
-│   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + policies + SSE for any framework
+│   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + policies + SSE for any framework (lazy first-request compiled plans)
+│   ├── compile.ts  # compileSchema(): unified AOT fast-path parser for acyclic & recursive Zod v4 schemas with exact safeParse fallback
 │   ├── file_routes.ts # loadFileRoutes(), path formatting for routers
 │   ├── generated_file.ts # writeGenerated(): a generated file replaced whole, written only when it changes
 │   ├── module_api.ts # readModuleApi(): reads handler.__apiDef; importRouteApi(), the one importer of the generators

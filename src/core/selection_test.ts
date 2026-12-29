@@ -345,3 +345,10 @@ Deno.test("selection: without a select string the response is left as it is", ()
     { data: [{ id: post.id }] },
   );
 });
+
+Deno.test("selectOf rejects Object.prototype keys like toString and constructor", () => {
+  const s = selectOf(Post);
+  assertEquals(s.safeParse("toString").success, false);
+  assertEquals(s.safeParse("constructor").success, false);
+  assertEquals(s.safeParse("id,hasOwnProperty").success, false);
+});

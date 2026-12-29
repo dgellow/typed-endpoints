@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { ApiMethodDef, ResponsesDef, ValidatedRequest } from "./types.ts";
+import { compileSchema, type FastSafeParse } from "./compile.ts";
 import { isJsonMediaType } from "./media_type.ts";
 import {
   isOptionalField,
@@ -116,6 +117,23 @@ function unsupportedMediaType(
   };
 }
 
+function setOwn(
+  target: Record<string, string | string[]>,
+  key: string,
+  value: string | string[],
+): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 /**
  * Parse URLSearchParams preserving array values for duplicate keys.
  * Single values remain strings, duplicate keys become arrays.
@@ -127,7 +145,11 @@ export function parseSearchParams(
   for (const key of new Set(searchParams.keys())) {
     const values = searchParams.getAll(key);
     const [only] = values;
-    result[key] = values.length === 1 && only !== undefined ? only : values;
+    setOwn(
+      result,
+      key,
+      values.length === 1 && only !== undefined ? only : values,
+    );
   }
   return result;
 }
@@ -135,6 +157,67 @@ export function parseSearchParams(
 // A query string cannot say whether `?tag=a` is a string or a one-element
 // list, and cannot express an empty list at all. The schema knows which one
 // is meant, so the raw query is shaped by it before validation.
+
+/** Precomputed list-typed query field for `shapeQueryByFields()`. */
+export interface QueryListField {
+  readonly key: string;
+  readonly required: boolean;
+}
+
+/** Pre-compiled request validation plan built lazily on first request. */
+export interface PreparedRequestValidation {
+  readonly body?: FastSafeParse<unknown> | undefined;
+  readonly query?: FastSafeParse<unknown> | undefined;
+  readonly queryListFields?: readonly QueryListField[] | undefined;
+  readonly params?: FastSafeParse<unknown> | undefined;
+  readonly headers?: FastSafeParse<unknown> | undefined;
+}
+
+const queryListFieldsCache = new WeakMap<object, readonly QueryListField[]>();
+
+function extractQueryListFields(schema: unknown): readonly QueryListField[] {
+  if (schema === null || typeof schema !== "object") return [];
+  const cached = queryListFieldsCache.get(schema);
+  if (cached !== undefined) return cached;
+
+  const root = zodDef(unwrapSchema(schema, "input"));
+  if (root.type !== "object") {
+    queryListFieldsCache.set(schema, []);
+    return [];
+  }
+
+  const shape = root.shape as Record<string, unknown>;
+  const fields: QueryListField[] = [];
+  for (const key of Object.keys(shape)) {
+    const field = shape[key];
+    const type = zodType(unwrapSchema(field, "input"));
+    if (type !== "array" && type !== "set") continue;
+    fields.push({ key, required: !isOptionalField(field, "input") });
+  }
+  queryListFieldsCache.set(schema, fields);
+  return fields;
+}
+
+function shapeQueryByFields(
+  raw: Record<string, string | string[]>,
+  fields: readonly QueryListField[],
+): Record<string, string | string[]> {
+  if (fields.length === 0) return raw;
+
+  let result: Record<string, string | string[]> | undefined;
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i]!;
+    const value = Object.hasOwn(raw, field.key) ? raw[field.key] : undefined;
+    if (typeof value === "string") {
+      result ??= { ...raw };
+      setOwn(result, field.key, [value]);
+    } else if (value === undefined && field.required) {
+      result ??= { ...raw };
+      setOwn(result, field.key, []);
+    }
+  }
+  return result ?? raw;
+}
 
 /**
  * Shape raw query values by the query schema: a field declared as a list
@@ -147,59 +230,45 @@ export function shapeQueryBySchema(
   raw: Record<string, string | string[]>,
   schema: unknown,
 ): Record<string, string | string[]> {
-  const root = zodDef(unwrapSchema(schema, "input"));
-  if (root.type !== "object") return raw;
-
-  const result = { ...raw };
-  for (
-    const [key, field] of Object.entries(root.shape as Record<string, unknown>)
-  ) {
-    const type = zodType(unwrapSchema(field, "input"));
-    if (type !== "array" && type !== "set") continue;
-
-    const value = raw[key];
-    if (typeof value === "string") {
-      result[key] = [value];
-    } else if (value === undefined && !isOptionalField(field, "input")) {
-      result[key] = [];
-    }
-  }
-  return result;
+  return shapeQueryByFields(raw, extractQueryListFields(schema));
 }
 
 /**
- * Validates a request against an API method definition.
- * Framework-agnostic - works with any request that provides json(), url, and params.
+ * Compile request schemas and precompute query list fields once for a method.
  */
-export async function validateRequest<
-  TBodySchema extends z.ZodType | undefined,
-  TQuerySchema extends z.ZodType | undefined,
-  TParamsSchema extends z.ZodType | undefined,
-  THeadersSchema extends z.ZodType | undefined = undefined,
+export function prepareRequestValidation(def: {
+  readonly body?: z.ZodType | undefined;
+  readonly query?: z.ZodType | undefined;
+  readonly params?: z.ZodType | undefined;
+  readonly headers?: z.ZodType | undefined;
+}): PreparedRequestValidation {
+  return {
+    body: def.body ? compileSchema(def.body) : undefined,
+    query: def.query ? compileSchema(def.query) : undefined,
+    queryListFields: def.query ? extractQueryListFields(def.query) : undefined,
+    params: def.params ? compileSchema(def.params) : undefined,
+    headers: def.headers ? compileSchema(def.headers) : undefined,
+  };
+}
+
+/**
+ * Validates a request against a pre-compiled request plan.
+ * Internal hot path called by `buildHandlers()` and `validateRequest()`.
+ */
+export async function validatePreparedRequest<
+  TBody = unknown,
+  TQuery = unknown,
+  TParams = unknown,
+  THeaders = unknown,
 >(
   req: RawRequest,
-  def: ApiMethodDef<
-    TBodySchema,
-    TQuerySchema,
-    TParamsSchema,
-    z.ZodType | undefined,
-    ResponsesDef | undefined,
-    z.ZodType | undefined,
-    THeadersSchema
-  >,
+  prepared: PreparedRequestValidation,
   method: string,
-): Promise<
-  ValidationOutcome<
-    TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
-    TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-    TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
-    THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
-  >
-> {
+): Promise<ValidationOutcome<TBody, TQuery, TParams, THeaders>> {
   // Validate body, for every method that can carry one. GET and HEAD
   // requests cannot: a body schema there is not read.
   let body: unknown = undefined;
-  if (def.body && method !== "GET" && method !== "HEAD") {
+  if (prepared.body && method !== "GET" && method !== "HEAD") {
     let rawBody: unknown;
     const invalidJson: ValidationError = {
       success: false,
@@ -234,7 +303,7 @@ export async function validateRequest<
 
     let result: z.ZodSafeParseResult<unknown>;
     try {
-      result = def.body.safeParse(rawBody);
+      result = prepared.body(rawBody);
     } catch (error) {
       // JSON nested deeper than the checker can recurse: a body this
       // server cannot read, as a parser with a nesting limit would refuse
@@ -260,7 +329,7 @@ export async function validateRequest<
 
   // Validate query
   let query: unknown = undefined;
-  if (def.query) {
+  if (prepared.query) {
     let url: URL;
     try {
       url = new URL(req.url);
@@ -272,11 +341,11 @@ export async function validateRequest<
         issues: [],
       };
     }
-    const rawQuery = shapeQueryBySchema(
+    const rawQuery = shapeQueryByFields(
       parseSearchParams(url.searchParams),
-      def.query,
+      prepared.queryListFields ?? [],
     );
-    const result = def.query.safeParse(rawQuery);
+    const result = prepared.query(rawQuery);
     if (!result.success) {
       return {
         success: false,
@@ -290,8 +359,8 @@ export async function validateRequest<
 
   // Validate params
   let params: unknown = req.params;
-  if (def.params) {
-    const result = def.params.safeParse(req.params);
+  if (prepared.params) {
+    const result = prepared.params(req.params);
     if (!result.success) {
       return {
         success: false,
@@ -305,9 +374,9 @@ export async function validateRequest<
 
   // Validate headers: by lower-case name, as `Headers` gives them.
   let headers: unknown = undefined;
-  if (def.headers) {
+  if (prepared.headers) {
     const raw = Object.fromEntries(req.headers ?? new Headers());
-    const result = def.headers.safeParse(raw);
+    const result = prepared.headers(raw);
     if (!result.success) {
       return {
         success: false,
@@ -322,12 +391,48 @@ export async function validateRequest<
   return {
     success: true,
     data: { body, query, params, headers } as ValidatedRequest<
-      TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
-      TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
-      TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
-      THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
+      TBody,
+      TQuery,
+      TParams,
+      THeaders
     >,
   };
+}
+
+/**
+ * Validates a request against an API method definition.
+ * Framework-agnostic - works with any request that provides json(), url, and params.
+ */
+export async function validateRequest<
+  TBodySchema extends z.ZodType | undefined,
+  TQuerySchema extends z.ZodType | undefined,
+  TParamsSchema extends z.ZodType | undefined,
+  THeadersSchema extends z.ZodType | undefined = undefined,
+>(
+  req: RawRequest,
+  def: ApiMethodDef<
+    TBodySchema,
+    TQuerySchema,
+    TParamsSchema,
+    z.ZodType | undefined,
+    ResponsesDef | undefined,
+    z.ZodType | undefined,
+    THeadersSchema
+  >,
+  method: string,
+): Promise<
+  ValidationOutcome<
+    TBodySchema extends z.ZodType ? z.infer<TBodySchema> : unknown,
+    TQuerySchema extends z.ZodType ? z.infer<TQuerySchema> : unknown,
+    TParamsSchema extends z.ZodType ? z.infer<TParamsSchema> : unknown,
+    THeadersSchema extends z.ZodType ? z.infer<THeadersSchema> : unknown
+  >
+> {
+  return await validatePreparedRequest(
+    req,
+    prepareRequestValidation(def),
+    method,
+  );
 }
 
 /**
