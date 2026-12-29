@@ -6,32 +6,19 @@ specs, and TypeScript types for free.
 ## Installation
 
 ```sh
-# Deno
 deno add jsr:@dgellow/typed-endpoints
-
-# Bun
-bunx jsr add @dgellow/typed-endpoints
 ```
 
-The library runs on Deno and on Bun; both are tested in CI. The typed client,
-the protocol module and the generators are the same everywhere. Route handlers
-are provided for:
+Route handlers are provided for:
 
-| Framework                            | Import                               | Route file                             | `--convention` |
-| ------------------------------------ | ------------------------------------ | -------------------------------------- | -------------- |
-| [Fresh](#fresh)                      | `@dgellow/typed-endpoints/fresh`     | `routes/api/users/[id].ts`             | `fresh`        |
-| [Bun.serve](#bun)                    | `@dgellow/typed-endpoints/bun`       | `routes/api/users/[id].ts`             | `fresh`        |
-| [Hono](#hono)                        | `@dgellow/typed-endpoints/hono`      | `routes/api/users/[id].ts`             | `fresh`        |
-| [Next.js](#nextjs)                   | `@dgellow/typed-endpoints/next`      | `app/api/users/[id]/route.ts`          | `next`         |
-| [SvelteKit](#sveltekit)              | `@dgellow/typed-endpoints/sveltekit` | `src/routes/api/users/[id]/+server.ts` | `sveltekit`    |
-| [Astro](#astro)                      | `@dgellow/typed-endpoints/astro`     | `src/pages/api/users/[id].ts`          | `astro`        |
-| [Nitro, h3](#nitro-and-h3)           | `@dgellow/typed-endpoints/nitro`     | `server/api/users/[id].get.ts`         | `nitro`        |
-| [Plain fetch](#plain-fetch-handlers) | `@dgellow/typed-endpoints/fetch`     | `routes/api/users/[id].ts`             | `fresh`        |
+| Framework                            | Import                           | Route file                 |
+| ------------------------------------ | -------------------------------- | -------------------------- |
+| [Fresh](#fresh)                      | `@dgellow/typed-endpoints/fresh` | `routes/api/users/[id].ts` |
+| [Plain fetch](#plain-fetch-handlers) | `@dgellow/typed-endpoints/fetch` | `routes/api/users/[id].ts` |
 
-Every integration has the same `endpoint()`, `sseEndpoint()` and
-`createApiHandlers()`; what differs is the value a handler receives and how a
-route file exports its handlers. The generators read each framework's own file
-layout: pass the convention with `--convention` or the `convention` option.
+Both integrations have the same `endpoint()`, `sseEndpoint()`,
+`streamEndpoint()` and `createApiHandlers()`; what differs is the value a
+handler receives.
 
 ## Usage
 
@@ -158,200 +145,17 @@ them on the call to `endpoint()`: an answer it does not declare is reported as
 the missing argument `answerTheEndpointDoesNotDeclare`, which hovering the call
 shows.
 
-This holds for every integration below.
-
-### Bun
-
-The Bun integration has the same helpers as the Fresh one. A handler receives
-Bun's request instead of a Fresh context:
-
-```typescript
-// routes/api/users/[id].ts
-import { z } from "zod";
-import { getUser } from "./examples/readme.ts";
-import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/bun";
-
-export const handler = createApiHandlers({
-  GET: endpoint({
-    params: z.object({ id: z.string() }),
-    response: z.object({ id: z.string(), name: z.string() }),
-    handler: (_req, { params }) => Response.json(getUser(params.id)),
-  }),
-});
-```
-
-`createApiHandlers()` returns a route object (`{ GET, POST, ... }`) that
-`Bun.serve()` takes as is. `fileRoutes()` builds the whole `routes` option from
-a directory, with the file conventions the generators read:
-
-```typescript ignore
-// server.ts
-import { fileRoutes } from "@dgellow/typed-endpoints/bun";
-
-Bun.serve({
-  routes: await fileRoutes("routes"),
-  // routes/api/users/[id].ts     -> /api/users/:id
-  // routes/api/files/[...path].ts -> /api/files/*
-});
-```
-
-Type and OpenAPI generation work on the same directory:
-
-```typescript
-import { generateOpenApiSpec, generateTypes } from "@dgellow/typed-endpoints";
-
-await generateTypes({
-  routesDirs: ["routes/api"],
-  output: "src/api.ts",
-  format: "client",
-});
-const spec = await generateOpenApiSpec({ routesDir: "routes/api" });
-```
-
-Differences from Deno:
-
-- Route files are imported into the generating process. On Deno they are
-  imported in a subprocess when a `deno.json` is given, so that they resolve
-  through its import map; Bun resolves imports from the importing file, and the
-  `config` option has no effect.
-- A catch-all route is Bun's `*`, which has no parameter name. The handler reads
-  the rest of the path from `req.url`.
-
-### Hono
-
-```typescript ignore
-import { Hono } from "hono";
-import { z } from "zod";
-import {
-  createApiHandlers,
-  endpoint,
-  mountFileRoutes,
-} from "@dgellow/typed-endpoints/hono";
-
-const users = createApiHandlers({
-  GET: endpoint({
-    params: z.object({ id: z.string() }),
-    handler: (c, { params }) => Response.json({ id: params.id }),
-  }),
-});
-
-const app = new Hono();
-app.get("/api/users/:id", users.GET);
-
-// Or register a directory of route files that export `handler`:
-await mountFileRoutes(app, "routes"); // routes/api/users/[id].ts -> /api/users/:id
-```
-
-`withContext<Context<Env>>()` returns the same helpers typed with your app's
-context, so a handler sees its variables and bindings.
-
-### Next.js
-
-App Router route handlers. A `route.ts` exports one function per method;
-destructure them from `createApiHandlers()`:
-
-```typescript
-// app/api/users/[id]/route.ts
-import { z } from "zod";
-import { getUser, User } from "./examples/readme.ts";
-import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/next";
-
-export const { GET, DELETE } = createApiHandlers({
-  GET: endpoint({
-    params: z.object({ id: z.string() }),
-    response: User,
-    handler: (_request, { params }) => Response.json(getUser(params.id)),
-  }),
-  DELETE: endpoint({
-    params: z.object({ id: z.string() }),
-    handler: () => new Response(null, { status: 204 }),
-  }),
-});
-```
-
-`params` is awaited for you (Next.js passes a promise).
-`withRequest<NextRequest>()` types the handler's request as `NextRequest`.
-
-```sh
-typed-endpoints -r app/api -o src/api.ts --format client --convention next
-```
-
-### SvelteKit
-
-```typescript
-// src/routes/api/users/[id]/+server.ts
-import { z } from "zod";
-import { getUser } from "./examples/readme.ts";
-import {
-  createApiHandlers,
-  endpoint,
-} from "@dgellow/typed-endpoints/sveltekit";
-
-export const { GET } = createApiHandlers({
-  GET: endpoint({
-    params: z.object({ id: z.string() }),
-    handler: (_event, { params }) => Response.json(getUser(params.id)),
-  }),
-});
-```
-
-`withEvent<RequestEvent>()` types the handler's event, including `locals`.
-Generate with `--convention sveltekit` on `src/routes`.
-
-### Astro
-
-```typescript
-// src/pages/api/users/[id].ts
-import { z } from "zod";
-import { getUser } from "./examples/readme.ts";
-import { createApiHandlers, endpoint } from "@dgellow/typed-endpoints/astro";
-
-export const prerender = false;
-
-export const { GET } = createApiHandlers({
-  GET: endpoint({
-    params: z.object({ id: z.string() }),
-    handler: (_context, { params }) => Response.json(getUser(params.id)),
-  }),
-});
-```
-
-`withContext<APIContext>()` types the handler's context. Generate with
-`--convention astro` on `src/pages`.
-
-### Nitro and h3
-
-For h3 v2 and Nitro v3, where `event.req` is a standard `Request`. A Nitro route
-file handles one method, named in the file name; `createHandler()` makes its
-default export:
-
-```typescript
-// server/api/users/[id].get.ts
-import { z } from "zod";
-import { getUser } from "./examples/readme.ts";
-import { createHandler, endpoint } from "@dgellow/typed-endpoints/nitro";
-
-export default createHandler(endpoint({
-  params: z.object({ id: z.string() }),
-  handler: (_event, { params }) => Response.json(getUser(params.id)),
-}));
-```
-
-The generators take the method from the file name (`--convention nitro`); a file
-without a method suffix answers every method and is left out of generated
-output. For an h3 app, `createApiHandlers()` gives handlers by method:
-`app.get("/users/:id", users.GET)`.
+This holds for plain fetch handlers below as well.
 
 ### Plain fetch handlers
 
 For anything that serves `(request: Request) => Response`: `Deno.serve`,
-Cloudflare Workers, `Bun.serve({ fetch })`. This integration brings a small
-router:
+Cloudflare Workers, a test. This integration brings a small router:
 
 ```typescript
 import { fileRouter } from "@dgellow/typed-endpoints/fetch";
 
-// routes/api/users/[id].ts exports `handler`, as for Fresh and Bun
+// routes/api/users/[id].ts exports `handler`, as for Fresh
 Deno.serve(await fileRouter("routes"));
 ```
 
@@ -363,7 +167,8 @@ catch-all; an unknown path is answered with 404, an undefined method with 405.
 
 An integration is a few lines. `defineIntegration()` takes how to read the
 request and the path parameters from what the framework passes to a handler, and
-returns `endpoint()`, `sseEndpoint()` and `createApiHandlers()` typed for it:
+returns `endpoint()`, `sseEndpoint()`, `streamEndpoint()` and
+`createApiHandlers()` typed for it:
 
 ```typescript
 import { defineIntegration } from "@dgellow/typed-endpoints";
@@ -378,13 +183,7 @@ export const { endpoint, sseEndpoint, createApiHandlers } = defineIntegration<
 });
 ```
 
-How the integrations are verified:
-
-- Fresh, Bun, Hono and h3 run in tests (`./scripts/test`, `./scripts/test-bun`).
-- Next.js, SvelteKit and Astro are not run. Their handlers are type-checked
-  against the frameworks' own type definitions, at pinned versions
-  (`./scripts/check-framework-types`), and exercised with the arguments each
-  framework documents.
+Both Fresh and plain fetch handlers run in tests (`./scripts/test`).
 
 ### OpenAPI Generation
 
@@ -2016,12 +1815,12 @@ they have (`VitePlugin`), not with the `Plugin` type of one Vite, so they go in
 the `plugins` of a Fresh application, whose Vite plugin asks for Vite 7. They
 are exported by the package and by `@dgellow/typed-endpoints/vite`.
 
-In `vite dev` on Deno, each regeneration imports the route files in a new
-subprocess with the `config` given, or else the `deno.json` of the Vite root, so
-that a change to a module a route imports is seen. Without one (or on Node and
-Bun), the routes are imported into the dev server's process, and a module they
-import keeps the version imported first: a change to it is seen after a restart
-of the dev server.
+In `vite dev`, each regeneration imports the route files in a new subprocess
+with the `config` given, or else the `deno.json` of the Vite root, so that a
+change to a module a route imports is seen. Without a `deno.json`, the routes
+are imported into the dev server's process, and a module they import keeps the
+version imported first: a change to it is seen after a restart of the dev
+server.
 
 ```typescript ignore
 // vite.config.ts
@@ -2045,8 +1844,8 @@ Options common to the three:
 ### `typesPlugin(options)`
 
 Vite plugin that writes what the CLI's `types`, `client` and `routes` formats
-write, with the options of `generateTypes()`: `routesDirs`, `format`,
-`convention`, `config`, `clientImport`, and `output` (required).
+write, with the options of `generateTypes()`: `routesDirs`, `format`, `config`,
+`clientImport`, and `output` (required).
 
 ### `openApiPlugin(options)`
 
@@ -2164,8 +1963,6 @@ Options:
                         (default: 3.1.0)
   --check               Write nothing; exit 1 if the output file is not what
                         would be written (for CI: a generated file is current)
-  --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
-                        (default: fresh; also the layout for Bun, Hono and fetch)
   -p, --protocol <file> Protocol module: the one of --format protocol, or, with
                         --format openapi, one whose protocol the spec lists in
                         x-protocols (repeatable)
@@ -2211,7 +2008,7 @@ src/
 │   ├── handlers.ts    # Route handlers with validation, for any framework
 │   ├── file_routes.ts # Loading a directory of route files into a routing table
 │   ├── module_api.ts  # How a route module exposes its method definitions
-│   ├── runtime.ts     # What differs between Deno and Bun (module resolution)
+│   ├── runtime.ts     # Deno subprocess and module-graph helpers
 │   ├── zod_internals.ts # Readers for Zod schema internals
 │   ├── arbitrary.ts   # arbitrary(schema): a seeded, valid value of any schema
 │   ├── laws.ts        # checkResourceLaws(): lens laws of GET/PUT, against a server
@@ -2251,14 +2048,8 @@ src/
 │   └── generate.ts    # types, client and routes output formats
 ├── integrations/
 │   ├── fresh.ts       # Fresh v2 runtime adapter (endpoint, sseEndpoint)
-│   ├── bun.ts         # Bun.serve() adapter (endpoint, sseEndpoint, fileRoutes)
-│   ├── hono.ts        # Hono adapter (mountFileRoutes)
-│   ├── next.ts        # Next.js App Router route handlers
-│   ├── sveltekit.ts   # SvelteKit +server.ts endpoints
-│   ├── astro.ts       # Astro endpoints
-│   ├── nitro.ts       # Nitro v3 / h3 v2 event handlers
 │   ├── fetch.ts       # Plain fetch handlers and a router
-│   └── vite.ts        # Vite build-time plugins (OpenAPI, protocol types)
+│   └── vite.ts        # Vite build-time plugins (OpenAPI, types, protocol types)
 ├── cli.ts             # CLI for type generation
 └── mod.ts             # Root exports
 ```

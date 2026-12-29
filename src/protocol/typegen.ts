@@ -321,8 +321,7 @@ export function generateProtocolTypes(proto: Protocol<string, any>): string {
  *
  * On Deno the module is imported in a subprocess, so that it resolves its
  * imports through the import map of `config` (or of the `deno.json` found
- * from the working directory). On Bun and Node, which resolve imports from
- * the importing file, it is imported into this process.
+ * from the working directory). Elsewhere it is imported into this process.
  *
  * @param protocolModulePath Path to the protocol module file
  * @param config Optional path to deno.json config (for import map resolution)

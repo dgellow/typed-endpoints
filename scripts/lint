@@ -6,10 +6,6 @@ source "$(dirname "$0")/pinned"
 require_pinned deno
 
 deno fmt --check
-# The Bun tests and the framework type check are excluded from Deno's
-# tools in deno.json; they are checked for formatting only here. Bun runs
-# them (scripts/test-bun, scripts/check-framework-types).
-deno fmt --check --no-config e2e_tests/bun e2e_tests/framework-types scripts/bun-package.ts
 deno lint
 deno check
 # The README's examples, as they are shown: each TypeScript block is

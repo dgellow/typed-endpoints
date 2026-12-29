@@ -15,9 +15,7 @@ import {
   withPolicy,
   withState,
 } from "../mod.ts";
-import * as bun from "../integrations/bun.ts";
 import * as fetchIntegration from "../integrations/fetch.ts";
-import * as nitro from "../integrations/nitro.ts";
 import { fromEndpoint } from "../protocol/compose.ts";
 
 type Caller =
@@ -443,21 +441,21 @@ Deno.test("policy: scopePolicy, evaluatePolicy, SSE endpoints, other integration
     true,
   );
 
-  // 3. Bun, Fetch, and Nitro `withPolicy()` + `fromEndpoint()` composition
-  const bunProtected = bun.withPolicy();
-  const bunBearer = bun.definePolicy({
+  // 3. Fetch `withPolicy()` + `fromEndpoint()` composition
+  const fetchProtected = fetchIntegration.withPolicy();
+  const fetchBearer = fetchIntegration.definePolicy({
     name: "bearer-token",
-    authenticate: (req: bun.BunRequest) => {
+    authenticate: (req: Request) => {
       const auth = req.headers.get("authorization");
       if (auth !== "Bearer ok") {
-        return bun.refusePolicy(401, { error: "Missing token" });
+        return fetchIntegration.refusePolicy(401, { error: "Missing token" });
       }
-      return ownerMint.mint({ userId: "u_bun" });
+      return ownerMint.mint({ userId: "u_fetch" });
     },
   });
-  const bunHandlers = bunProtected.createApiHandlers({
-    POST: bunProtected.endpoint({
-      policy: bunBearer,
+  const fetchHandlers = fetchProtected.createApiHandlers({
+    POST: fetchProtected.endpoint({
+      policy: fetchBearer,
       body: z.object({ title: z.string() }),
       response: z.object({ id: z.string(), owner: z.string() }),
       handler: (_req, { body }, cap) => ({
@@ -466,13 +464,22 @@ Deno.test("policy: scopePolicy, evaluatePolicy, SSE endpoints, other integration
       }),
     }),
   });
-  const bunStep = fromEndpoint(bunHandlers, "POST", {
+  const fetchStep = fromEndpoint(fetchHandlers, "POST", {
     name: "createItem",
     path: "/api/items",
   });
-  assertEquals(bunStep.operationId, "itemsCreate");
+  assertEquals(fetchStep.operationId, "itemsCreate");
 
-  const bunRes = await bunHandlers.POST(
+  const fetchDenied = await fetchHandlers.POST(
+    new Request("http://localhost/api/items", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "hello" }),
+    }),
+  );
+  assertEquals(fetchDenied.status, 401);
+
+  const fetchRes = await fetchHandlers.POST(
     new Request("http://localhost/api/items", {
       method: "POST",
       headers: {
@@ -482,10 +489,9 @@ Deno.test("policy: scopePolicy, evaluatePolicy, SSE endpoints, other integration
       body: JSON.stringify({ title: "hello" }),
     }),
   );
-  assertEquals(bunRes.status, 200);
-  assertEquals(await bunRes.json(), { id: "hello", owner: "u_bun" });
+  assertEquals(fetchRes.status, 200);
+  assertEquals(await fetchRes.json(), { id: "hello", owner: "u_fetch" });
 
-  const fetchProtected = fetchIntegration.withPolicy();
   assertThrows(() => {
     const bad = {
       GET: { handler: () => new Response() },
@@ -493,14 +499,6 @@ Deno.test("policy: scopePolicy, evaluatePolicy, SSE endpoints, other integration
       typeof fetchProtected.createApiHandlers
     >[0];
     fetchProtected.createApiHandlers(bad);
-  });
-
-  const nitroProtected = nitro.withPolicy();
-  assertThrows(() => {
-    const bad = { handler: () => new Response() } as unknown as Parameters<
-      typeof nitroProtected.createHandler
-    >[0];
-    nitroProtected.createHandler(bad);
   });
 
   // 4. OpenAPI (`x-policy`) and Contract (`operation.policy`) extraction

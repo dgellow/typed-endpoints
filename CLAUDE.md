@@ -7,10 +7,9 @@ Experimental does not mean sloppy.
 
 ## Tech
 
-- **Runtime**: Deno (development, primary), Bun (supported, tested)
+- **Runtime**: Deno
 - **Validation**: Zod v4
-- **Frameworks**: Fresh v2, Bun.serve, Hono, Next.js, SvelteKit, Astro,
-  Nitro/h3, plain fetch handlers
+- **Frameworks**: Fresh v2, plain fetch handlers
 - **Package**: `@dgellow/typed-endpoints` on JSR
 
 ## Commands
@@ -23,11 +22,6 @@ permissions):
 - `./scripts/lint` — check formatting (`deno fmt --check`), lint (`deno lint`),
   and type-check (`deno check`)
 - `./scripts/format` — auto-format
-- `./scripts/test-bun` — run `e2e_tests/bun` under Bun, against the sources
-  installed as a package in a throwaway project (needs `bun`). Runs the Hono and
-  h3 integrations inside the real frameworks
-- `./scripts/check-framework-types` — type-check the integrations against the
-  real Next.js, SvelteKit, Astro, Hono and h3 packages at pinned versions
 - `./scripts/test-python` — run `e2e_tests/python` through `uv` (needs `uv`):
   `ruff format --check` and `ruff check` with every rule selected, then pyright
   in strict mode, over the generated modules, the hand-written handlers and the
@@ -66,20 +60,18 @@ version stops on another one. CI installs what the files name. A check says
 something about the tools it ran with, so a result from an unnamed version is
 not a result.
 
-| Tool                   | Pinned in                                                                                                                                                      | Enforced by                                                                                                         |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Deno, Bun              | `.tool-versions` (read by mise and asdf)                                                                                                                       | `scripts/pinned`, sourced by every script                                                                           |
-| Deno dependencies      | `deno.lock`                                                                                                                                                    | `deno install --frozen`                                                                                             |
-| uv                     | `required-version` in `e2e_tests/python/pyproject.toml`                                                                                                        | uv                                                                                                                  |
-| Python                 | `e2e_tests/python/.python-version`                                                                                                                             | uv, which installs its own build of it (`python-preference = "only-managed"`); a version the pinned uv can download |
-| Python packages, ruff  | `e2e_tests/python/uv.lock` (ruff also as `ruff==0.17.5` in `pyproject.toml`: a newer one has more rules)                                                       | `uv run --frozen`                                                                                                   |
-| Rust, clippy, rustfmt  | `e2e_tests/rust/rust-toolchain.toml`                                                                                                                           | rustup; `scripts/test-rust` checks                                                                                  |
-| Rust crates            | `e2e_tests/rust/Cargo.lock`                                                                                                                                    | `cargo --locked`                                                                                                    |
-| Frameworks             | exact versions in `scripts/check-framework-types` (Next.js, SvelteKit, Astro, TypeScript) and `scripts/bun-package.ts` (Hono, h3)                              | the scripts install them                                                                                            |
-| TypeScript (benchmark) | exact versions in `scripts/bench-types` (6.0.3, 7.0.2)                                                                                                         | the script installs them                                                                                            |
-| npm packages under Bun | `e2e_tests/bun/bun.lock`, `e2e_tests/framework-types/bun.lock`, `scripts/bench-types.bun.lock`; the library's own dependencies at the versions `deno.lock` has | `bun install --frozen-lockfile`; `UPDATE_LOCK=1` writes the lockfile again                                          |
-| GitHub Actions         | a commit after `uses:` in `.github/workflows`, the tag as a comment                                                                                            | GitHub                                                                                                              |
-| CI runner              | `runs-on: ubuntu-24.04`                                                                                                                                        | GitHub                                                                                                              |
+| Tool                   | Pinned in                                                                                                | Enforced by                                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Deno                   | `.tool-versions` (read by mise and asdf)                                                                 | `scripts/pinned`, sourced by every script                                                                           |
+| Deno dependencies      | `deno.lock`                                                                                              | `deno install --frozen`                                                                                             |
+| uv                     | `required-version` in `e2e_tests/python/pyproject.toml`                                                  | uv                                                                                                                  |
+| Python                 | `e2e_tests/python/.python-version`                                                                       | uv, which installs its own build of it (`python-preference = "only-managed"`); a version the pinned uv can download |
+| Python packages, ruff  | `e2e_tests/python/uv.lock` (ruff also as `ruff==0.17.5` in `pyproject.toml`: a newer one has more rules) | `uv run --frozen`                                                                                                   |
+| Rust, clippy, rustfmt  | `e2e_tests/rust/rust-toolchain.toml`                                                                     | rustup; `scripts/test-rust` checks                                                                                  |
+| Rust crates            | `e2e_tests/rust/Cargo.lock`                                                                              | `cargo --locked`                                                                                                    |
+| TypeScript (benchmark) | exact versions in `scripts/bench-types` (6.0.3, 7.0.2)                                                   | the script installs them                                                                                            |
+| GitHub Actions         | a commit after `uses:` in `.github/workflows`, the tag as a comment                                      | GitHub                                                                                                              |
+| CI runner              | `runs-on: ubuntu-24.04`                                                                                  | GitHub                                                                                                              |
 
 Raising a version is a change of its own: change the file, run the checks, fix
 what the new version finds. A new tool gets a row here before it gets a check.
@@ -98,8 +90,8 @@ src/
 │   ├── handlers.ts # buildHandlers(), defineIntegration(): validation + policies + SSE for any framework
 │   ├── file_routes.ts # loadFileRoutes(), path formatting for routers
 │   ├── generated_file.ts # writeGenerated(): a generated file replaced whole, written only when it changes
-│   ├── module_api.ts # readModuleApi(): handler object, per-method exports, default export; importRouteApi(), the one importer of the generators
-│   ├── runtime.ts  # The only place that knows the runtime (Deno subprocess for import maps; preloadModules(): route files as one module graph on Deno)
+│   ├── module_api.ts # readModuleApi(): reads handler.__apiDef; importRouteApi(), the one importer of the generators
+│   ├── runtime.ts  # The only place that uses the Deno API directly (subprocess for import maps; preloadModules(): route files as one module graph)
 │   ├── zod_internals.ts # The only reader of schema._zod (def, type, checks, unwrap, optionality)
 │   ├── arbitrary.ts # arbitrary(schema): a seeded, valid value of any schema
 │   ├── laws.ts     # checkResourceLaws(): lens laws of a GET/PUT route, against a server
@@ -107,7 +99,7 @@ src/
 │   ├── selection.ts # selection(), selectOf(), parseSelect(): ?select=id,author(name)
 │   ├── selection_types.ts # Type-level select-string parser (ParseSelect, Selected, Selection)
 │   └── dependent_types.ts # Type-level functions (ResponseFamily, Apply, Resolve); no imports
-├── integrations/   # fresh, bun, hono, next, sveltekit, astro, nitro, fetch; vite (generated files, in build and dev)
+├── integrations/   # fresh, fetch; vite (generated files, in build and dev)
 ├── client/         # Typed HTTP client
 │   └── sse.ts      # Incremental text/event-stream parser
 ├── protocol/       # Multi-step protocol DSL (experimental)
@@ -143,8 +135,6 @@ src/
 ├── cli.ts          # CLI entry point
 └── mod.ts          # Main module exports
 e2e_tests/          # End-to-end tests (protocol flows, Fresh server, CLI, Vite)
-e2e_tests/bun/      # Tests run by Bun (`bun:test`); excluded from Deno's tools
-e2e_tests/framework-types/ # Compile-only check against the frameworks' types
 e2e_tests/conformance/ # The suite every server passes (suite.ts), the recorded refusals
 e2e_tests/corpus/   # Adversarial corpus: small APIs that each break one assumption of a generator, and requests every server answers as Zod does (cases.ts)
 e2e_tests/python/   # uv project: generated FastAPI module and client, handlers
@@ -167,22 +157,21 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   that a caller under `exactOptionalPropertyTypes` can forward a value it may
   not have. `deno.json` turns that option on for every check;
   `src/exact_optional_test.ts` scans the published sources for the rule
-- `deno.json` also sets `noImplicitReturns` and `noUncheckedIndexedAccess` (and
-  `scripts/check-framework-types` enables `exactOptionalPropertyTypes` and
-  `noUncheckedIndexedAccess` too). `ok()` and `fail()` return `Answer<…>`
-  (`& void`) so that a handler may fall off its end after one; an endpoint
-  without `response` then checks its answers through the rest parameter of
-  `endpoint()` (`CheckAnswers`), since `void` would admit any
+- `deno.json` also sets `noImplicitReturns` and `noUncheckedIndexedAccess`.
+  `ok()` and `fail()` return `Answer<…>` (`& void`) so that a handler may fall
+  off its end after one; an endpoint without `response` then checks its answers
+  through the rest parameter of `endpoint()` (`CheckAnswers`), since `void`
+  would admit any
 - Step types use `__kind` discriminant for tagged unions
 - Type parameters preserve literal types (use `const` generic modifier)
 - `// deno-lint-ignore no-explicit-any` where variance compatibility requires it
 - Schema introspection goes through `src/core/zod_internals.ts`; no other file
   reads `schema._zod`
-- Published sources run on Deno and Bun: file access through `node:` modules,
-  the `Deno` API only in `src/core/runtime.ts`, imports by relative path (no
-  `@/` alias, no `@std/`). `src/portability_test.ts` enforces it. On Deno, avoid
-  `node:child_process` and `fs.access`: they need `--allow-env` and
-  `--allow-sys`
+- Published sources keep runtime-specific APIs isolated for JSR publishability
+  and browser-safe client code: file access through `node:` modules, the `Deno`
+  API only in `src/core/runtime.ts`, imports by relative path (no `@/` alias, no
+  `@std/`). `src/portability_test.ts` enforces it. Avoid `node:child_process`
+  and `fs.access`: they need `--allow-env` and `--allow-sys`
 - A handler returns a value (typed by `z.input` of the response schema, parsed
   at runtime, reduced by `projection()`/`expansion()` rules, sent as JSON), a
   `fail(status, body)` for an error the endpoint declares in `responses` (typed
@@ -194,14 +183,8 @@ e2e_tests/rust/     # cargo project: generated axum module, handlers; a hand-wri
   members it reads (no dependency on the framework), offers a `with…<T>()`
   factory for the framework's real type, and exposes `.withPolicy()` (making
   `policy` required on every endpoint at compile time and checked at build time)
-- Route modules expose definitions in one of three shapes
-  (`core/module_api.ts`): a `handler` object with `__apiDef`, per-method exports
-  carrying `__methodDef`, or a default export whose method is in the file name
-- Route file layouts are `RouteConvention`s (`core/routes.ts`); generators take
-  `convention`. A new integration needs: tests with the documented handler
-  arguments, a fixture in the framework's layout, an entry in
-  `e2e_tests/framework-types/check.ts`, and a real run if the framework is light
-  enough to install in `scripts/test-bun`
+- Route modules expose their endpoint definitions on `handler.__apiDef`
+  (`core/module_api.ts`), attached by `createApiHandlers()`
 - Protocol module: `dependentStep()` for dynamic schemas, `mappedStep()` for
   static literal forwarding. The fields a mapped step forwards are optional in
   its request (`Forwarded` in `StepInput`); `completeRequest()` fills them in

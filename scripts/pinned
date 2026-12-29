@@ -4,7 +4,7 @@
 # tools it runs and stops if one is not the version the repository pins,
 # instead of checking with another one without saying so.
 #
-#   deno, bun    .tool-versions
+#   deno         .tool-versions
 #   uv, Python   e2e_tests/python (pyproject.toml, .python-version): uv
 #                enforces them itself
 #   Rust         e2e_tests/rust/rust-toolchain.toml

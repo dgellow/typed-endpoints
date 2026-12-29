@@ -1,11 +1,8 @@
 /**
  * Route discovery and naming shared by every generator.
  *
- * Routes follow Fresh's file-routing conventions: `[param]` segments,
+ * Routes follow Fresh's file-routing layout: `[param]` segments,
  * `[...rest]` catch-alls, `(group)` folders, `index` files.
- *
- * File access goes through `node:` modules, which Deno, Bun and Node
- * provide alike.
  *
  * @module
  */
@@ -95,13 +92,11 @@ export interface RouteSource {
   readonly url: string;
   /** URL path in file-route notation, e.g. `/api/users/[id]`. */
   readonly apiPath: string;
-  /** HTTP method, when the file name states it (Nitro). */
-  readonly method?: string | undefined;
 }
 
 /**
- * The route files below each directory, in the order of their paths, that
- * are routes in the convention: what the generators import.
+ * The route files below each directory, in the order of their paths:
+ * what the generators import.
  *
  * @param fresh Give each URL a query string, so that an import in this
  *   process reads the file as it is now, not a module imported before.
@@ -109,21 +104,16 @@ export interface RouteSource {
  */
 export async function routeSources(
   dirs: readonly string[],
-  convention: RouteConvention,
   fresh: boolean,
 ): Promise<RouteSource[]> {
   const files = (await Promise.all(dirs.map(listRouteFiles))).flat().sort();
   const query = fresh ? `?t=${Date.now()}` : "";
   const sources: RouteSource[] = [];
   for (const filePath of files) {
-    // Not every file below the directory is a route in every convention.
-    const route = routeOfFile(filePath, convention);
-    if (!route) continue;
     sources.push({
       filePath,
       url: await fileUrlOf(filePath) + query,
-      apiPath: route.apiPath,
-      ...(route.method && { method: route.method }),
+      apiPath: filePathToApiPath(filePath),
     });
   }
   return sources;
@@ -133,44 +123,6 @@ export async function routeSources(
 // Paths
 // =============================================================================
 
-/**
- * Where a framework keeps its route files and how it spells a path.
- *
- * | Convention  | Route file                                | URL path         |
- * | ----------- | ----------------------------------------- | ---------------- |
- * | `fresh`     | `routes/api/users/[id].ts`                | `/api/users/[id]` |
- * | `next`      | `app/api/users/[id]/route.ts`             | `/api/users/[id]` |
- * | `sveltekit` | `src/routes/api/users/[id]/+server.ts`    | `/api/users/[id]` |
- * | `astro`     | `src/pages/api/users/[id].ts`             | `/api/users/[id]` |
- * | `nitro`     | `server/api/users/[id].get.ts`            | `/api/users/[id]`, GET |
- *
- * `fresh` is also the layout `fileRoutes()` reads for Bun, Hono and plain
- * fetch handlers.
- */
-export type RouteConvention =
-  | "fresh"
-  | "next"
-  | "sveltekit"
-  | "astro"
-  | "nitro";
-
-/** The conventions, for validating an option. */
-export const ROUTE_CONVENTIONS: readonly RouteConvention[] = [
-  "fresh",
-  "next",
-  "sveltekit",
-  "astro",
-  "nitro",
-];
-
-/** What a file path says about the route it defines. */
-export interface RouteOfFile {
-  /** URL path in file-route notation, e.g. `/api/users/[id]`. */
-  readonly apiPath: string;
-  /** HTTP method, when the file name states it (Nitro). */
-  readonly method?: HttpMethod | undefined;
-}
-
 /** The part of `path` after the last directory named `marker`. */
 function after(path: string, marker: string): string | undefined {
   const inside = path.lastIndexOf(`/${marker}/`);
@@ -179,16 +131,9 @@ function after(path: string, marker: string): string | undefined {
   return undefined;
 }
 
-/** Remove `(group)` and `@slot` folders, which are not part of the URL. */
+/** Remove `(group)` folders, which are not part of the URL. */
 function withoutGroups(path: string): string {
-  return path.replace(/\/(\([^)/]+\)|@[^/]+)(?=\/|$)/g, "");
-}
-
-/** `[[x]]` to `[x]`, `[[...x]]` to `[...x]`, `[x=matcher]` to `[x]`. */
-function plainParams(path: string): string {
-  return path
-    .replace(/\[\[(\.\.\.)?(\w+)\]\]/g, "[$1$2]")
-    .replace(/\[(\.\.\.)?(\w+)=\w+\]/g, "[$1$2]");
+  return path.replace(/\/\([^)/]+\)(?=\/|$)/g, "");
 }
 
 function withoutIndex(path: string): string {
@@ -198,70 +143,17 @@ function withoutIndex(path: string): string {
 }
 
 /**
- * The route a file defines under a convention, or `undefined` when the
- * convention does not treat the file as a route (for example a helper next
- * to a Next.js `route.ts`).
- *
- * Works on the path as given: relative, `./`-prefixed and absolute paths
- * give the same result, because everything up to the convention's root
- * directory is dropped.
- */
-export function routeOfFile(
-  filePath: string,
-  convention: RouteConvention = "fresh",
-): RouteOfFile | undefined {
-  const path = filePath.replace(/\\/g, "/").replace(/\.(ts|tsx)$/, "");
-
-  switch (convention) {
-    case "fresh": {
-      const rest = after(path, "routes") ?? path;
-      return { apiPath: withoutGroups(withoutIndex(rest)) };
-    }
-
-    case "next": {
-      // Only `route.ts` files are endpoints; the path is their directory.
-      if (!/(^|\/)route$/.test(path)) return undefined;
-      const dir = path.replace(/\/?route$/, "");
-      const rest = after(`${dir}/`, "app")?.replace(/\/$/, "") ?? dir;
-      return { apiPath: plainParams(withoutGroups(rest)) || "/" };
-    }
-
-    case "sveltekit": {
-      // Only `+server.ts` files are endpoints.
-      if (!/(^|\/)\+server$/.test(path)) return undefined;
-      const dir = path.replace(/\/?\+server$/, "");
-      const rest = after(`${dir}/`, "routes")?.replace(/\/$/, "") ?? dir;
-      return { apiPath: plainParams(withoutGroups(rest)) || "/" };
-    }
-
-    case "astro": {
-      const rest = after(path, "pages") ?? path;
-      return { apiPath: withoutIndex(rest) };
-    }
-
-    case "nitro": {
-      // `server/routes/x` serves `/x`; `server/api/x` serves `/api/x`.
-      const rest = after(path, "routes") ?? after(path, "server") ?? path;
-      const suffix = /\.(get|post|put|delete|patch|head|options)$/i.exec(rest);
-      const bare = suffix ? rest.slice(0, suffix.index) : rest;
-      return {
-        apiPath: withoutIndex(bare),
-        ...(suffix?.[1] && { method: suffix[1].toUpperCase() as HttpMethod }),
-      };
-    }
-  }
-}
-
-/**
  * Convert a route file path to its URL path in file-route notation.
  * e.g. `src/routes/api/users/[id].ts` -> `/api/users/[id]`
  *
- * Fresh's convention: everything up to and including the `routes`
- * directory is dropped, so the result is the same for relative,
- * `./`-prefixed and absolute paths. See `routeOfFile()` for the others.
+ * Everything up to and including the `routes` directory is dropped, so
+ * relative, `./`-prefixed and absolute paths give the same result.
+ * Strips `(group)` folders and trailing `/index`.
  */
 export function filePathToApiPath(filePath: string): string {
-  return routeOfFile(filePath, "fresh")!.apiPath;
+  const path = filePath.replace(/\\/g, "/").replace(/\.(ts|tsx)$/, "");
+  const rest = after(path, "routes") ?? path;
+  return withoutGroups(withoutIndex(rest));
 }
 
 /**

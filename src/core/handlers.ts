@@ -2,11 +2,11 @@
  * Route handlers with request validation, independent of the framework.
  *
  * A framework hands a route handler some context value: Fresh a `Context`,
- * Bun the request itself. Everything else is the same everywhere: read the
+ * plain fetch the `Request` itself. Everything else is the same: read the
  * standard `Request`, validate body, query and path parameters against the
  * schemas, answer 400 or call the handler. `buildHandlers()` does that for
  * any context type, given how to get the request and the path parameters
- * out of it. The framework integrations are thin wrappers around it.
+ * out of it. The integrations (`fresh`, `fetch`) are thin wrappers around it.
  *
  * @module
  */
@@ -67,7 +67,8 @@ export type RawParams = Readonly<
  *
  * `TContext` is the first argument, which the endpoint's own handler
  * receives too. `TRest` are further arguments of the framework's handler
- * signature (Next.js passes the path parameters in a second argument).
+ * signature (plain fetch handlers pass the path parameters in a second
+ * argument).
  */
 export interface RequestAccess<TContext, TRest extends unknown[] = []> {
   /** The standard request. */
@@ -701,18 +702,15 @@ export type ApiDefOf<TDef> = {
   readonly [M in keyof TDef]: Omit<TDef[M], "handler" | "authorize">;
 };
 
-/** A handler in a framework's signature, carrying its method definition. */
+/** A handler in a framework's signature. */
 export type RouteHandler<
   TContext,
-  TRest extends unknown[],
-  TMethodDef,
-> =
-  & ((context: TContext, ...rest: TRest) => Promise<Response>)
-  & { readonly __methodDef: Omit<TMethodDef, "handler" | "authorize"> };
+  TRest extends unknown[] = [],
+> = (context: TContext, ...rest: TRest) => Promise<Response>;
 
 /** What `buildHandlers()` returns: one handler per defined method. */
 export type Handlers<TContext, TDef, TRest extends unknown[] = []> =
-  & { [M in keyof TDef]: RouteHandler<TContext, TRest, TDef[M]> }
+  & { [M in keyof TDef]: RouteHandler<TContext, TRest> }
   & { __apiDef: ApiDefOf<TDef> };
 
 /** Options of `buildHandlers()`. */
@@ -951,8 +949,7 @@ const STREAM_FAILED = `${SSE_FAILURE_COMMENT}\n\n`;
  * that says so is written, and the stream closes.
  *
  * The stream is closed, not errored: a response body that errors resets
- * the connection, and on some runtimes (Bun) that drops the events that
- * were sent just before it.
+ * the connection and can drop events that were sent just before it.
  */
 function createSseResponse<TEvents extends SseEventDef>(
   generator: AsyncGenerator<SseEvent<TEvents>, void, unknown>,
@@ -1522,9 +1519,6 @@ export function buildHandlers<
     // deno-lint-ignore no-explicit-any
     const { handler: _, authorize: __, ...rest } = def as Record<string, any>;
     apiDefWithoutHandlers[method as HttpMethod] = rest;
-    // Each function carries its own definition as well: frameworks that
-    // take one export per method have no handler object to read it from.
-    Object.defineProperty(handlers[method], "__methodDef", { value: rest });
   }
 
   Object.defineProperty(handlers, "__apiDef", {
