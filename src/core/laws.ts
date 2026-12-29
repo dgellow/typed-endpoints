@@ -14,6 +14,9 @@
  *   is the one after the first PUT `w`. The last PUT wins and nothing of
  *   an earlier one remains: PUT replaces (RFC 9110, 9.3.4). Idempotence is
  *   the case `u = w`
+ * - `put-equiv` (Quotient congruence): when `equivalent` is supplied, PUT `v`
+ *   then GET matches PUT `v'` then GET (modulo `ignore`) after resetting
+ *   through a distinct state
  *
  * `checkResourceLaws()` sends those requests, with bodies generated from
  * the body schema, and reports where the views differ.
