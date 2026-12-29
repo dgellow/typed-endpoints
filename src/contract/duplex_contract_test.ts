@@ -221,3 +221,127 @@ Deno.test("generateDuplexContract: refuses unportable .refine() checks by defaul
   });
   assertEquals(ignored.protocol.name, "Unportable");
 });
+
+Deno.test("generateDuplexContract: exports replaySyncType and versioned onOlderPeer policy metadata", async () => {
+  const { resumableStream } = await import("../protocol/duplex.ts");
+  const StreamProto = defineDuplexProtocol({
+    name: "ResumableMetaContract",
+    minVersion: 1,
+    maxVersion: 2,
+    clientToServer: {
+      hello: {
+        schema: z.strictObject({
+          type: z.literal("hello"),
+          peerId: z.string().min(1),
+          protocolVersion: z.number().int().positive(),
+        }),
+      },
+      ev: {
+        schema: z.strictObject({
+          type: z.literal("ev"),
+          streamId: z.string().min(1),
+          seq: z.number().int().positive(),
+          dryRun: z.boolean().default(false),
+        }),
+        fields: {
+          dryRun: { sinceVersion: 2, onOlderPeer: "omit_if_default" },
+        },
+      },
+      done: {
+        schema: z.strictObject({
+          type: z.literal("done"),
+          streamId: z.string().min(1),
+          seq: z.number().int().positive(),
+        }),
+      },
+      replay_sync: {
+        schema: z.strictObject({
+          type: z.literal("replay_sync"),
+          streamId: z.string().min(1),
+          syncedSeq: z.number().int().nonnegative(),
+        }),
+      },
+    },
+    serverToClient: {
+      welcome: {
+        schema: z.strictObject({
+          type: z.literal("welcome"),
+          peerId: z.string().min(1),
+          serverProtocolVersion: z.number().int().positive(),
+        }),
+      },
+      start: {
+        schema: z.strictObject({
+          type: z.literal("start"),
+          streamId: z.string().min(1),
+        }),
+      },
+      ack: {
+        schema: z.strictObject({
+          type: z.literal("ack"),
+          streamId: z.string().min(1),
+          ackedSeq: z.number().int().nonnegative(),
+        }),
+      },
+    },
+    handshake: {
+      helloType: "hello",
+      welcomeType: "welcome",
+      extractHello: (m) => ({
+        peerId: m.peerId,
+        protocolVersion: m.protocolVersion,
+      }),
+      extractWelcome: (m) => ({
+        peerId: m.peerId,
+        protocolVersion: m.serverProtocolVersion,
+      }),
+    },
+    operations: {
+      turns: resumableStream({
+        requestType: "start",
+        eventType: "ev",
+        completeType: "done",
+        ackType: "ack",
+        replaySyncType: "replay_sync",
+        getRequestMeta: (m: { streamId: string }) => ({ id: m.streamId }),
+        getEventMeta: (m: { streamId: string; seq: number }) => ({
+          id: m.streamId,
+          seq: m.seq,
+        }),
+        getCompleteMeta: (m: { streamId: string; seq: number }) => ({
+          id: m.streamId,
+          seq: m.seq,
+        }),
+        getAckMeta: (m: { streamId: string; ackedSeq: number }) => ({
+          id: m.streamId,
+          seq: m.ackedSeq,
+        }),
+        makeAck: (id: string, ackedSeq: number) => ({
+          type: "ack" as const,
+          streamId: id,
+          ackedSeq,
+        }),
+        getReplaySyncMeta: (m: { streamId: string; syncedSeq: number }) => ({
+          id: m.streamId,
+          syncedSeq: m.syncedSeq,
+        }),
+        makeReplaySync: (id: string, syncedSeq: number) => ({
+          type: "replay_sync" as const,
+          streamId: id,
+          syncedSeq,
+        }),
+      }),
+    },
+  });
+
+  const contract = await generateDuplexContract(StreamProto);
+  assertEquals(contract.operations.turns?.kind, "resumable_stream");
+  if (contract.operations.turns?.kind === "resumable_stream") {
+    assertEquals(contract.operations.turns.replaySyncType, "replay_sync");
+  }
+  const dryRunField = contract.clientToServer.ev!.fields.find((f) =>
+    f.name === "dryRun"
+  )!;
+  assertEquals(dryRunField.sinceVersion, 2);
+  assertEquals(dryRunField.onOlderPeer, "omit_if_default");
+});

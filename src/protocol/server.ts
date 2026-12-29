@@ -68,10 +68,12 @@ export class ProtocolConflictError extends ProtocolError {
 // Persisted Record & Stamped Facts
 // =============================================================================
 
-/** A fact value stamped with the exact basis on which it was established. */
+/** A fact value stamped with the exact basis and monotonic epoch on which it was established. */
 export interface StampedFact<TValue, TBasis> {
   readonly value: TValue;
   readonly basisId: string;
+  /** Monotonic basis epoch at establishment (prevents ABA stale-fact resurrection on `A -> B -> A`). */
+  readonly basisEpoch?: number | undefined;
   readonly basis: TBasis;
   readonly establishedAt: string;
 }
@@ -91,6 +93,8 @@ export interface ProtocolRecord<
   readonly phase: TPhase;
   readonly basis: TBasis;
   readonly basisId: string;
+  /** Strictly monotonic epoch incremented on every basis change (prevents ABA drift/clobber). */
+  readonly basisEpoch?: number | undefined;
   readonly facts: StoredFacts<TFacts, TBasis>;
 }
 
@@ -271,6 +275,7 @@ export type TransitionProof<
     readonly key: string;
     readonly basis: TBasis;
     readonly basisId: string;
+    readonly basisEpoch: number;
     readonly verifiedFacts: readonly TRequired[];
     /**
      * Exact entailment witness: a proof establishing `A | B | C` is assignable
@@ -308,6 +313,7 @@ export interface CapturedSnapshot<
   readonly phase: TPhase;
   readonly basis: TBasis;
   readonly basisId: string;
+  readonly basisEpoch: number;
   /** All currently active facts on `basis`, with `TRequired` guaranteed present. */
   readonly activeFacts: ActiveFactsView<TFacts, TRequired>;
   /** Raw stamped facts (including stale facts from earlier bases). */
@@ -379,6 +385,19 @@ export interface CreateTransitionInput<
       readonly input: z.output<NoInfer<TRequestSchema>>;
       readonly capability: NoInfer<TCapability>;
     }) => TEffect)
+    | undefined;
+  /**
+   * Optional compensation hook invoked if the creation transaction fails after
+   * `effect` already succeeded (e.g. concurrent `entity_exists` conflict or store error).
+   */
+  readonly compensate?:
+    | ((args: {
+      readonly key: TKey;
+      readonly input: z.output<NoInfer<TRequestSchema>>;
+      readonly capability: NoInfer<TCapability>;
+      readonly effectResult: Awaited<NoInfer<TEffect>>;
+      readonly error: unknown;
+    }) => void | Promise<void>)
     | undefined;
   readonly create: (args: {
     readonly key: TKey;
@@ -487,6 +506,27 @@ export interface StepTransitionInput<
       readonly input: z.output<NoInfer<TRequestSchema>>;
       readonly capability: NoInfer<TCapability>;
     }) => TEffect)
+    | undefined;
+  /**
+   * Optional compensation hook invoked automatically whenever Stage 3 commit
+   * aborts after `effect` already succeeded (e.g., due to external basis drift,
+   * live-fence failure, or `apply` throwing), discharging split-phase linear
+   * side-effect obligations cleanly (Theorem 9 in `BasisEngineFixed.lean`).
+   */
+  readonly compensate?:
+    | ((args: {
+      readonly captured: CapturedSnapshot<
+        TKey,
+        TPhase,
+        TBasis,
+        TFacts,
+        NoInfer<TRequired>
+      >;
+      readonly input: z.output<NoInfer<TRequestSchema>>;
+      readonly capability: NoInfer<TCapability>;
+      readonly effectResult: Awaited<NoInfer<TEffect>>;
+      readonly error: unknown;
+    }) => void | Promise<void>)
     | undefined;
   readonly rebasedBasisFromEffect?:
     | ((args: {
@@ -851,6 +891,9 @@ interface RuntimeTransition<
   readonly effect?:
     | ((args: Record<string, unknown>) => unknown | Promise<unknown>)
     | undefined;
+  readonly compensate?:
+    | ((args: Record<string, unknown>) => void | Promise<void>)
+    | undefined;
   readonly create?:
     | ((args: Record<string, unknown>) =>
       | {
@@ -1003,13 +1046,20 @@ export function createServerProtocolEngine<
           readonly key: string;
           readonly basis: TBasis;
           readonly basisId: string;
+          readonly basisEpoch: number;
           readonly verifiedFacts: readonly string[];
           readonly verifiedFactSet: Readonly<Record<string, true>>;
         }
       >
     >
   >();
-  for (const stepName of Object.keys(protocol.transitions)) {
+  for (const [stepName, rawDef] of Object.entries(protocol.transitions)) {
+    const tDef = rawDef as unknown as RuntimeTransition<TPhase, TBasis, TFacts>;
+    if (tDef.kind === "transition" && tDef.requireLiveFence === false) {
+      throw new Error(
+        `Protocol "${protocol.name}" transition "${stepName}" cannot set requireLiveFence=false without breaking TransitionProof soundness (live phase, guard, and fact fencing are mandatory)`,
+      );
+    }
     proofMints.set(
       stepName,
       createCapabilityMint(`protocol:${protocol.name}:${stepName}`),
@@ -1021,15 +1071,22 @@ export function createServerProtocolEngine<
     FactSpec<unknown, TBasis>,
   ][];
 
+  const epochOf = (record: ProtocolRecord<TPhase, TBasis, TFacts>): number =>
+    record.basisEpoch ?? 0;
+
   const activeFactsOf = (
     record: ProtocolRecord<TPhase, TBasis, TFacts>,
   ): Partial<TFacts> => {
     const out: Partial<TFacts> = {};
+    const recordEpoch = epochOf(record);
     for (const [factName, spec] of factEntries) {
       const stamped = record.facts[factName];
       if (!stamped) continue;
       const bound = spec.boundToBasis ?? true;
-      if (!bound || stamped.basisId === record.basisId) {
+      const matchesBasis = stamped.basisId === record.basisId &&
+        (stamped.basisEpoch === undefined ||
+          stamped.basisEpoch === recordEpoch);
+      if (!bound || matchesBasis) {
         out[factName] = stamped.value as TFacts[typeof factName];
       }
     }
@@ -1040,24 +1097,40 @@ export function createServerProtocolEngine<
     prevRecord: ProtocolRecord<TPhase, TBasis, TFacts>,
     nextBasis: TBasis,
     allowRenewal: ReadonlySet<keyof TFacts>,
-  ): StoredFacts<TFacts, TBasis> => {
+  ): {
+    readonly basisId: string;
+    readonly basisEpoch: number;
+    readonly facts: StoredFacts<TFacts, TBasis>;
+  } => {
+    const prevEpoch = epochOf(prevRecord);
     const nextBasisId = protocol.basisId(nextBasis);
-    if (nextBasisId === prevRecord.basisId) return prevRecord.facts;
+    if (nextBasisId === prevRecord.basisId) {
+      return {
+        basisId: prevRecord.basisId,
+        basisEpoch: prevEpoch,
+        facts: prevRecord.facts,
+      };
+    }
 
-    const updated: Record<string, StampedFact<unknown, TBasis> | undefined> = {
-      ...(prevRecord.facts as Record<
-        string,
-        StampedFact<unknown, TBasis> | undefined
-      >),
-    };
+    const nextBasisEpoch = prevEpoch + 1;
+    const updated: Record<string, StampedFact<unknown, TBasis> | undefined> =
+      {};
     const ts = now();
     for (const [factName, spec] of factEntries) {
       const existing = prevRecord.facts[factName];
       if (!existing) continue;
+      const bound = spec.boundToBasis ?? true;
+      if (!bound) {
+        updated[factName] = existing;
+        continue;
+      }
+      const existingActive = existing.basisId === prevRecord.basisId &&
+        (existing.basisEpoch === undefined ||
+          existing.basisEpoch === prevEpoch);
       if (
         allowRenewal.has(factName) &&
         spec.renewOnBasisChange &&
-        existing.basisId === prevRecord.basisId
+        existingActive
       ) {
         const renewed = spec.renewOnBasisChange(existing, nextBasis);
         if (renewed !== undefined) {
@@ -1066,12 +1139,96 @@ export function createServerProtocolEngine<
             value: parsed,
             basis: nextBasis,
             basisId: nextBasisId,
+            basisEpoch: nextBasisEpoch,
             establishedAt: ts,
           };
         }
       }
+      // Non-renewed bound facts are pruned rather than retained, preventing
+      // ABA stale-fact resurrection when basisId later returns to an earlier value.
     }
-    return updated as StoredFacts<TFacts, TBasis>;
+    return {
+      basisId: nextBasisId,
+      basisEpoch: nextBasisEpoch,
+      facts: updated as StoredFacts<TFacts, TBasis>,
+    };
+  };
+
+  /**
+   * Apply `revokeFacts`: if any bound fact is revoked while staying on the same
+   * `basisId` (even when not yet present in `record.facts`), strictly advance
+   * `basisEpoch` and migrate surviving active bound facts to the new epoch so
+   * in-flight `stampFactsWith: "captured"` workers from before revocation cannot
+   * stamp or resurrect the revoked fact (1-to-1 match with `BasisEngineFixed.revokeFact`).
+   */
+  const applyFactRevocations = (
+    facts: StoredFacts<TFacts, TBasis>,
+    basisId: string,
+    basisEpoch: number,
+    basisAlreadyAdvanced: boolean,
+    revokeFacts: readonly (keyof TFacts)[] | undefined,
+  ): {
+    readonly basisEpoch: number;
+    readonly facts: StoredFacts<TFacts, TBasis>;
+  } => {
+    if (!revokeFacts || revokeFacts.length === 0) {
+      return { basisEpoch, facts };
+    }
+    const copy: Record<string, StampedFact<unknown, TBasis> | undefined> = {
+      ...(facts as Record<string, StampedFact<unknown, TBasis> | undefined>),
+    };
+    let revokedBound = false;
+    for (const fk of revokeFacts) {
+      const keyName = fk as string;
+      const spec = protocol.facts[keyName as keyof TFacts & string];
+      if (spec && (spec.boundToBasis ?? true)) {
+        revokedBound = true;
+      }
+      if (copy[keyName] !== undefined) {
+        delete copy[keyName];
+      }
+    }
+    if (!revokedBound || basisAlreadyAdvanced) {
+      return { basisEpoch, facts: copy as StoredFacts<TFacts, TBasis> };
+    }
+    const nextEpoch = basisEpoch + 1;
+    for (const [factName, spec] of factEntries) {
+      const existing = copy[factName];
+      if (!existing) continue;
+      if (!(spec.boundToBasis ?? true)) continue;
+      const wasActive = existing.basisId === basisId &&
+        (existing.basisEpoch === undefined ||
+          existing.basisEpoch === basisEpoch);
+      if (wasActive) {
+        copy[factName] = {
+          ...existing,
+          basisEpoch: nextEpoch,
+        };
+      }
+    }
+    return {
+      basisEpoch: nextEpoch,
+      facts: copy as StoredFacts<TFacts, TBasis>,
+    };
+  };
+
+  const runCompensation = async (
+    transition: RuntimeTransition<TPhase, TBasis, TFacts>,
+    stepName: string,
+    args: Record<string, unknown>,
+    originalError: unknown,
+  ): Promise<never> => {
+    if (transition.effect && transition.compensate) {
+      try {
+        await transition.compensate({ ...args, error: originalError });
+      } catch (compensationError) {
+        throw new Error(
+          `Compensation for "${protocol.name}.${stepName}" failed after transition abort`,
+          { cause: { originalError, compensationError } },
+        );
+      }
+    }
+    throw originalError;
   };
 
   const synchronizeLiveBasis = async (
@@ -1090,13 +1247,16 @@ export function createServerProtocolEngine<
     if (observedId === current.basisId) {
       return { record: current, drifted: false };
     }
+    const advanced = applyBasisAdvanceToFacts(current, observed, new Set());
     return {
       drifted: true,
       record: {
         ...current,
         revision: current.revision + 1,
         basis: observed,
-        basisId: observedId,
+        basisId: advanced.basisId,
+        basisEpoch: advanced.basisEpoch,
+        facts: advanced.facts,
       },
     };
   };
@@ -1128,13 +1288,16 @@ export function createServerProtocolEngine<
     if (observedId === current.basisId) {
       return { record: current, drifted: false };
     }
+    const advanced = applyBasisAdvanceToFacts(current, observed, new Set());
     return {
       drifted: true,
       record: {
         ...current,
         revision: current.revision + 1,
         basis: observed,
-        basisId: observedId,
+        basisId: advanced.basisId,
+        basisEpoch: advanced.basisEpoch,
+        facts: advanced.facts,
       },
     };
   };
@@ -1184,6 +1347,7 @@ export function createServerProtocolEngine<
       phase: record.phase,
       basis: record.basis,
       basisId: record.basisId,
+      basisEpoch: epochOf(record),
       activeFacts: active as ActiveFactsView<TFacts, never>,
       storedFacts: record.facts,
     };
@@ -1275,93 +1439,105 @@ export function createServerProtocolEngine<
           ? await transition.effect({ key, input: parsedInput, capability })
           : undefined;
 
-        const rawResponse = await store.transact(key, async (existing) => {
-          if (existing !== null) {
-            throw new ProtocolConflictError(
-              `Entity "${key}" was concurrently created`,
-              protocol.name,
-              stepName,
-              "entity_exists",
-            );
-          }
-          let mintedBasisId: string | null = null;
-          const created = await transition.create!({
-            key,
-            input: parsedInput,
-            capability,
-            effectResult,
-            mintProof: (basis: TBasis) => {
-              const bId = protocol.basisId(basis);
-              mintedBasisId = bId;
-              return mint.mint({
-                protocol: protocol.name,
-                step: stepName,
-                key,
-                basis,
-                basisId: bId,
-                verifiedFacts: [],
-                verifiedFactSet: {},
-              });
-            },
-          });
-          const createdBasisId = protocol.basisId(created.basis);
-          if (mintedBasisId !== null && mintedBasisId !== createdBasisId) {
-            throw new ProtocolConflictError(
-              `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
-              protocol.name,
-              stepName,
-              "basis_changed",
-            );
-          }
-          const ts = now();
-          const initialFacts: Record<
-            string,
-            StampedFact<unknown, TBasis> | undefined
-          > = {};
-          for (
-            const [fk, fv] of Object.entries(created.facts ?? {}) as [
-              keyof TFacts & string,
-              unknown,
-            ][]
-          ) {
-            if (fv === undefined) continue;
-            const spec = protocol.facts[fk];
-            if (!spec) continue;
-            initialFacts[fk] = {
-              value: spec.schema.parse(fv),
+        let rawResponse: unknown;
+        try {
+          rawResponse = await store.transact(key, async (existing) => {
+            if (existing !== null) {
+              throw new ProtocolConflictError(
+                `Entity "${key}" was concurrently created`,
+                protocol.name,
+                stepName,
+                "entity_exists",
+              );
+            }
+            let mintedBasisId: string | null = null;
+            const created = await transition.create!({
+              key,
+              input: parsedInput,
+              capability,
+              effectResult,
+              mintProof: (basis: TBasis) => {
+                const bId = protocol.basisId(basis);
+                mintedBasisId = bId;
+                return mint.mint({
+                  protocol: protocol.name,
+                  step: stepName,
+                  key,
+                  basis,
+                  basisId: bId,
+                  basisEpoch: 1,
+                  verifiedFacts: [],
+                  verifiedFactSet: {},
+                });
+              },
+            });
+            const createdBasisId = protocol.basisId(created.basis);
+            if (mintedBasisId !== null && mintedBasisId !== createdBasisId) {
+              throw new ProtocolConflictError(
+                `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
+                protocol.name,
+                stepName,
+                "basis_changed",
+              );
+            }
+            const ts = now();
+            const initialFacts: Record<
+              string,
+              StampedFact<unknown, TBasis> | undefined
+            > = {};
+            for (
+              const [fk, fv] of Object.entries(created.facts ?? {}) as [
+                keyof TFacts & string,
+                unknown,
+              ][]
+            ) {
+              if (fv === undefined) continue;
+              const spec = protocol.facts[fk];
+              if (!spec) continue;
+              initialFacts[fk] = {
+                value: spec.schema.parse(fv),
+                basis: created.basis,
+                basisId: createdBasisId,
+                basisEpoch: 1,
+                establishedAt: ts,
+              };
+            }
+            const parsedRes = transition.response.safeParse(created.response);
+            if (!parsedRes.success) {
+              throw new InvalidResponseError(
+                `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+                protocol.name,
+                stepName,
+                parsedRes.error.issues,
+              );
+            }
+            const newRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
+              revision: 1,
+              phase: created.phase,
               basis: created.basis,
               basisId: createdBasisId,
-              establishedAt: ts,
+              basisEpoch: 1,
+              facts: initialFacts as StoredFacts<TFacts, TBasis>,
             };
-          }
-          const newRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-            revision: 1,
-            phase: created.phase,
-            basis: created.basis,
-            basisId: createdBasisId,
-            facts: initialFacts as StoredFacts<TFacts, TBasis>,
-          };
-          return { record: newRecord, result: created.response };
-        });
-
-        const parsedRes = transition.response.safeParse(rawResponse);
-        if (!parsedRes.success) {
-          throw new InvalidResponseError(
-            `Invalid response from "${stepName}": ${parsedRes.error.message}`,
-            protocol.name,
+            return { record: newRecord, result: parsedRes.data };
+          });
+        } catch (createErr) {
+          return await runCompensation(
+            transition,
             stepName,
-            parsedRes.error.issues,
+            { key, input: parsedInput, capability, effectResult },
+            createErr,
           );
         }
-        return parsedRes.data as TransitionOutput<
-          TTransitions[typeof stepName]
-        >;
+
+        return rawResponse as TransitionOutput<TTransitions[typeof stepName]>;
       }
 
       // -----------------------------------------------------------------------
       // Case 2: Existing-record 3-stage transition (`capture -> effect -> apply`)
       // -----------------------------------------------------------------------
       let preInFlightPhase: TPhase | null = null;
+      let inFlightRevision: number | null = null;
       type CaptureOutcome =
         | {
           readonly ok: true;
@@ -1419,15 +1595,19 @@ export function createServerProtocolEngine<
               parsedInput,
               capability,
             );
-            preInFlightPhase = synced.phase;
-            const nextRecord = transition.inFlightPhase &&
-                transition.inFlightPhase !== synced.phase
+            const enteredInFlight = transition.inFlightPhase !== undefined &&
+              transition.inFlightPhase !== synced.phase;
+            const nextRecord = enteredInFlight
               ? {
                 ...synced,
                 revision: synced.revision + 1,
-                phase: transition.inFlightPhase,
+                phase: transition.inFlightPhase!,
               }
               : synced;
+            if (enteredInFlight) {
+              preInFlightPhase = synced.phase;
+              inFlightRevision = nextRecord.revision;
+            }
             return {
               record: nextRecord,
               result: { ok: true, captured: snap },
@@ -1447,9 +1627,17 @@ export function createServerProtocolEngine<
       const captured = captureOutcome.captured;
 
       const restoreInFlightPhaseOnAbort = async () => {
-        if (!transition.inFlightPhase || preInFlightPhase === null) return;
+        if (
+          !transition.inFlightPhase ||
+          preInFlightPhase === null ||
+          inFlightRevision === null
+        ) return;
         await store.transact(key, async (cur) => {
-          if (!cur || cur.phase !== transition.inFlightPhase) {
+          if (
+            !cur ||
+            cur.phase !== transition.inFlightPhase ||
+            cur.revision !== inFlightRevision
+          ) {
             return { record: cur, result: undefined };
           }
           const { record: synced } = await synchronizeLiveBasis(key, cur);
@@ -1482,294 +1670,376 @@ export function createServerProtocolEngine<
         | { readonly ok: true; readonly response: unknown }
         | { readonly ok: false; readonly error: unknown };
 
-      const applyOutcome = await store.transact<ApplyOutcome>(
-        key,
-        async (existing) => {
-          if (existing === null) {
-            return {
-              record: null,
-              result: {
-                ok: false,
-                error: new ProtocolConflictError(
-                  `Entity "${key}" disappeared while "${stepName}" was in flight`,
-                  protocol.name,
-                  stepName,
-                  "entity_missing",
-                ),
-              },
-            };
-          }
-
-          let working: ProtocolRecord<TPhase, TBasis, TFacts> =
-            transition.inFlightPhase &&
-              existing.phase === transition.inFlightPhase &&
-              preInFlightPhase !== null
-              ? { ...existing, phase: preInFlightPhase }
-              : existing;
-
-          let expectedPostEffectBasisId = captured.basisId;
-          if (transition.rebasedBasisFromEffect) {
-            const projected = transition.rebasedBasisFromEffect({
-              captured,
-              effectResult,
-            });
-            if (projected) {
-              const projectedId = protocol.basisId(projected.basis);
-              expectedPostEffectBasisId = projectedId;
-              let projectedFacts = applyBasisAdvanceToFacts(
-                working,
-                projected.basis,
-                new Set(projected.allowFactRenewal ?? []),
-              );
-              if (projected.setFacts) {
-                const ts = now();
-                const copy: Record<
-                  string,
-                  StampedFact<unknown, TBasis> | undefined
-                > = {
-                  ...(projectedFacts as Record<
-                    string,
-                    StampedFact<unknown, TBasis> | undefined
-                  >),
-                };
-                for (
-                  const [fk, fv] of Object.entries(projected.setFacts) as [
-                    keyof TFacts & string,
-                    unknown,
-                  ][]
-                ) {
-                  if (fv === undefined) continue;
-                  const spec = protocol.facts[fk];
-                  if (!spec) continue;
-                  copy[fk] = {
-                    value: spec.schema.parse(fv),
-                    basis: projected.basis,
-                    basisId: projectedId,
-                    establishedAt: ts,
-                  };
-                }
-                projectedFacts = copy as StoredFacts<TFacts, TBasis>;
-              }
-              working = {
-                ...working,
-                revision: working.revision + 1,
-                basis: projected.basis,
-                basisId: projectedId,
-                facts: projectedFacts,
+      let applyOutcome: ApplyOutcome;
+      try {
+        applyOutcome = await store.transact<ApplyOutcome>(
+          key,
+          async (existing) => {
+            if (existing === null) {
+              return {
+                record: null,
+                result: {
+                  ok: false,
+                  error: new ProtocolConflictError(
+                    `Entity "${key}" disappeared while "${stepName}" was in flight`,
+                    protocol.name,
+                    stepName,
+                    "entity_missing",
+                  ),
+                },
               };
             }
-          }
 
-          const preSyncWorking = working;
-          const { record: synced, drifted } = await synchronizeLiveBasis(
-            key,
-            working,
-          );
-          working = synced;
+            // Rollback record preserves pre-projection store state (restoring `inFlightPhase`
+            // ONLY when this worker still owns the exact `inFlightRevision` lock) so a
+            // Stage 3 abort NEVER persists speculative `rebasedBasisFromEffect` mutations
+            // or clobbers a newer worker's `inFlightPhase`.
+            const rollbackBase: ProtocolRecord<TPhase, TBasis, TFacts> =
+              transition.inFlightPhase &&
+                preInFlightPhase !== null &&
+                inFlightRevision !== null &&
+                existing.phase === transition.inFlightPhase &&
+                existing.revision === inFlightRevision
+                ? {
+                  ...existing,
+                  revision: existing.revision + 1,
+                  phase: preInFlightPhase,
+                }
+                : existing;
 
-          if (
-            transition.abortOnExternalBasisDrift &&
-            (drifted || working.basisId !== expectedPostEffectBasisId)
-          ) {
-            return {
-              record: working,
-              result: {
-                ok: false,
-                error: new ProtocolConflictError(
-                  `Basis of "${key}" changed concurrently during "${stepName}" (expected "${expectedPostEffectBasisId}", live "${working.basisId}")`,
-                  protocol.name,
-                  stepName,
-                  "basis_changed",
-                ),
-              },
+            const storeEpoch = epochOf(rollbackBase);
+            const storeBasisDrifted =
+              rollbackBase.basisId !== captured.basisId ||
+              storeEpoch !== captured.basisEpoch;
+
+            // Check store-level concurrent drift BEFORE running `rebasedBasisFromEffect`
+            // so a concurrent store mutation cannot be masked by speculative rebasing.
+            if (transition.abortOnExternalBasisDrift && storeBasisDrifted) {
+              return {
+                record: rollbackBase,
+                result: {
+                  ok: false,
+                  error: new ProtocolConflictError(
+                    `Basis of "${key}" changed concurrently during "${stepName}" (expected "${captured.basisId}"@e${captured.basisEpoch}, live "${rollbackBase.basisId}"@e${storeEpoch})`,
+                    protocol.name,
+                    stepName,
+                    "basis_changed",
+                  ),
+                },
+              };
+            }
+
+            let working: ProtocolRecord<TPhase, TBasis, TFacts> = rollbackBase;
+            let didSpeculativeProjection = false;
+            let expectedPostEffectBasisId = captured.basisId;
+            let expectedPostEffectBasisEpoch = captured.basisEpoch;
+            if (transition.rebasedBasisFromEffect) {
+              const projected = transition.rebasedBasisFromEffect({
+                captured,
+                effectResult,
+              });
+              if (projected) {
+                didSpeculativeProjection = true;
+                const advancedProjected = applyBasisAdvanceToFacts(
+                  working,
+                  projected.basis,
+                  new Set(projected.allowFactRenewal ?? []),
+                );
+                expectedPostEffectBasisId = advancedProjected.basisId;
+                expectedPostEffectBasisEpoch = advancedProjected.basisEpoch;
+                let projectedFacts = advancedProjected.facts;
+                if (projected.setFacts) {
+                  const ts = now();
+                  const copy: Record<
+                    string,
+                    StampedFact<unknown, TBasis> | undefined
+                  > = {
+                    ...(projectedFacts as Record<
+                      string,
+                      StampedFact<unknown, TBasis> | undefined
+                    >),
+                  };
+                  for (
+                    const [fk, fv] of Object.entries(projected.setFacts) as [
+                      keyof TFacts & string,
+                      unknown,
+                    ][]
+                  ) {
+                    if (fv === undefined) continue;
+                    const spec = protocol.facts[fk];
+                    if (!spec) continue;
+                    copy[fk] = {
+                      value: spec.schema.parse(fv),
+                      basis: projected.basis,
+                      basisId: advancedProjected.basisId,
+                      basisEpoch: advancedProjected.basisEpoch,
+                      establishedAt: ts,
+                    };
+                  }
+                  projectedFacts = copy as StoredFacts<TFacts, TBasis>;
+                }
+                working = {
+                  ...working,
+                  revision: working.revision + 1,
+                  basis: projected.basis,
+                  basisId: advancedProjected.basisId,
+                  basisEpoch: advancedProjected.basisEpoch,
+                  facts: projectedFacts,
+                };
+              }
+            }
+
+            const preSyncWorking = working;
+            const { record: synced, drifted } = await synchronizeLiveBasis(
+              key,
+              working,
+            );
+            working = synced;
+            const liveEpoch = epochOf(working);
+
+            // On abort, persist any real out-of-band drift observed on the live world
+            // without leaking speculative `rebasedBasisFromEffect` facts/basis.
+            const abortRecord = (): ProtocolRecord<TPhase, TBasis, TFacts> => {
+              if (!didSpeculativeProjection) return working;
+              if (!drifted) return rollbackBase;
+              const liveAdv = applyBasisAdvanceToFacts(
+                rollbackBase,
+                working.basis,
+                new Set(),
+              );
+              return {
+                ...rollbackBase,
+                revision: rollbackBase.revision + 1,
+                basis: working.basis,
+                basisId: liveAdv.basisId,
+                basisEpoch: liveAdv.basisEpoch,
+                facts: liveAdv.facts,
+              };
             };
-          }
 
-          let liveSnapshot: CapturedSnapshot<
-            TKey,
-            TPhase,
-            TBasis,
-            TFacts,
-            never
-          >;
-          try {
-            liveSnapshot = transition.requireLiveFence
-              ? checkStepPreconditions(
+            if (
+              transition.abortOnExternalBasisDrift &&
+              (drifted ||
+                working.basisId !== expectedPostEffectBasisId ||
+                liveEpoch !== expectedPostEffectBasisEpoch)
+            ) {
+              return {
+                record: abortRecord(),
+                result: {
+                  ok: false,
+                  error: new ProtocolConflictError(
+                    `Basis of "${key}" changed concurrently during "${stepName}" (expected "${expectedPostEffectBasisId}"@e${expectedPostEffectBasisEpoch}, live "${working.basisId}"@e${liveEpoch})`,
+                    protocol.name,
+                    stepName,
+                    "basis_changed",
+                  ),
+                },
+              };
+            }
+
+            let liveSnapshot: CapturedSnapshot<
+              TKey,
+              TPhase,
+              TBasis,
+              TFacts,
+              never
+            >;
+            try {
+              liveSnapshot = checkStepPreconditions(
                 stepName,
                 key,
                 working,
                 transition,
                 parsedInput,
                 capability,
-              )
-              : {
-                key,
-                revision: working.revision,
-                phase: working.phase,
-                basis: working.basis,
-                basisId: working.basisId,
-                activeFacts: activeFactsOf(working) as ActiveFactsView<
-                  TFacts,
-                  never
-                >,
-                storedFacts: working.facts,
+              );
+            } catch (fenceErr) {
+              return {
+                record: abortRecord(),
+                result: { ok: false, error: fenceErr },
               };
-          } catch (fenceErr) {
-            return {
-              record: working,
-              result: { ok: false, error: fenceErr },
-            };
-          }
+            }
 
-          const reqFacts = [...(transition.requires ?? [])];
-          const proof = mint.mint({
-            protocol: protocol.name,
-            step: stepName,
-            key,
-            basis: working.basis,
-            basisId: working.basisId,
-            verifiedFacts: reqFacts,
-            verifiedFactSet: Object.fromEntries(
-              reqFacts.map((f) => [f, true as const]),
-            ),
-          });
-
-          let mutation: TransitionMutation<TPhase, TBasis, TFacts, unknown>;
-          try {
-            mutation = await transition.apply!({
-              captured,
-              live: liveSnapshot,
-              input: parsedInput,
-              capability,
-              effectResult,
-              proof,
+            const reqFacts = [...(transition.requires ?? [])];
+            const proof = mint.mint({
+              protocol: protocol.name,
+              step: stepName,
+              key,
+              basis: working.basis,
+              basisId: working.basisId,
+              basisEpoch: liveEpoch,
+              verifiedFacts: reqFacts,
+              verifiedFactSet: Object.fromEntries(
+                reqFacts.map((f) => [f, true as const]),
+              ),
             });
-          } catch (applyErr) {
-            return {
-              record: working,
-              result: { ok: false, error: applyErr },
-            };
-          }
 
-          const nextPhase = mutation.nextPhase ?? working.phase;
-          const nextBasis = mutation.nextBasis ?? working.basis;
-          const nextBasisId = protocol.basisId(nextBasis);
-
-          // When `effect` itself mutated the external world to `mutation.nextBasis`,
-          // `synchronizeLiveBasis` above already observed `nextBasisId` on disk;
-          // renew allowed facts from `preSyncWorking` (`captured.basisId`) as long
-          // as SQLite had not been advanced by another transition and live observation
-          // matches either `preSyncWorking` or `mutation.nextBasis`.
-          const renewalOrigin = mutation.nextBasis !== undefined &&
-              preSyncWorking.basisId === captured.basisId &&
-              (working.basisId === nextBasisId ||
-                working.basisId === preSyncWorking.basisId)
-            ? preSyncWorking
-            : working;
-
-          let nextFacts = applyBasisAdvanceToFacts(
-            renewalOrigin,
-            nextBasis,
-            new Set(mutation.allowFactRenewal ?? []),
-          );
-
-          if (mutation.revokeFacts && mutation.revokeFacts.length > 0) {
-            const copy: Record<
-              string,
-              StampedFact<unknown, TBasis> | undefined
-            > = {
-              ...(nextFacts as Record<
-                string,
-                StampedFact<unknown, TBasis> | undefined
-              >),
-            };
-            for (const fk of mutation.revokeFacts) {
-              delete copy[fk as string];
-            }
-            nextFacts = copy as StoredFacts<TFacts, TBasis>;
-          }
-
-          if (mutation.setFacts) {
-            const stampMode = mutation.stampFactsWith ?? "captured";
-            const targetBasis = stampMode === "next"
-              ? nextBasis
-              : captured.basis;
-            const targetBasisId = stampMode === "next"
-              ? nextBasisId
-              : captured.basisId;
-            const ts = now();
-            const copy: Record<
-              string,
-              StampedFact<unknown, TBasis> | undefined
-            > = {
-              ...(nextFacts as Record<
-                string,
-                StampedFact<unknown, TBasis> | undefined
-              >),
-            };
-            const rawExistingFacts = copy;
-
-            for (
-              const [fk, fv] of Object.entries(mutation.setFacts) as [
-                keyof TFacts & string,
-                unknown,
-              ][]
-            ) {
-              if (fv === undefined) continue;
-              const spec = protocol.facts[fk];
-              if (!spec) continue;
-              const existingFact = rawExistingFacts[fk];
-              const bound = spec.boundToBasis ?? true;
-
-              if (
-                bound &&
-                stampMode === "captured" &&
-                targetBasisId !== nextBasisId &&
-                existingFact?.basisId === nextBasisId
-              ) {
-                continue;
-              }
-
-              copy[fk] = {
-                value: spec.schema.parse(fv),
-                basis: targetBasis,
-                basisId: targetBasisId,
-                establishedAt: ts,
+            let mutation: TransitionMutation<TPhase, TBasis, TFacts, unknown>;
+            try {
+              mutation = await transition.apply!({
+                captured,
+                live: liveSnapshot,
+                input: parsedInput,
+                capability,
+                effectResult,
+                proof,
+              });
+            } catch (applyErr) {
+              return {
+                record: abortRecord(),
+                result: { ok: false, error: applyErr },
               };
             }
-            nextFacts = copy as StoredFacts<TFacts, TBasis>;
-          }
 
-          const committedRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-            revision: working.revision + 1,
-            phase: nextPhase,
-            basis: nextBasis,
-            basisId: nextBasisId,
-            facts: nextFacts,
-          };
+            const nextPhase = mutation.nextPhase ?? working.phase;
+            const nextBasis = mutation.nextBasis ?? working.basis;
+            const nextBasisId = protocol.basisId(nextBasis);
 
-          return {
-            record: committedRecord,
-            result: { ok: true, response: mutation.response },
-          };
-        },
-      );
+            // When `effect` itself mutated the external world to `mutation.nextBasis`,
+            // `synchronizeLiveBasis` above already observed `nextBasisId` on disk;
+            // renew allowed facts from `preSyncWorking` (`captured.basisId` & `captured.basisEpoch`)
+            // as long as no other transition advanced the record's basis/epoch.
+            const renewalOrigin = mutation.nextBasis !== undefined &&
+                preSyncWorking.basisId === captured.basisId &&
+                epochOf(preSyncWorking) === captured.basisEpoch &&
+                (working.basisId === nextBasisId ||
+                  working.basisId === preSyncWorking.basisId)
+              ? preSyncWorking
+              : working;
 
-      if (!applyOutcome.ok) {
-        throw applyOutcome.error;
-      }
-      const rawResponse = applyOutcome.response;
+            const advancedNext = applyBasisAdvanceToFacts(
+              renewalOrigin,
+              nextBasis,
+              new Set(mutation.allowFactRenewal ?? []),
+            );
+            const basisAdvanced =
+              advancedNext.basisId !== renewalOrigin.basisId ||
+              didSpeculativeProjection || drifted;
+            let nextBasisEpoch = Math.max(
+              advancedNext.basisEpoch,
+              epochOf(working),
+            );
+            let nextFacts = advancedNext.facts;
 
-      const parsedRes = transition.response.safeParse(rawResponse);
-      if (!parsedRes.success) {
-        throw new InvalidResponseError(
-          `Invalid response from "${stepName}": ${parsedRes.error.message}`,
-          protocol.name,
+            const revoked = applyFactRevocations(
+              nextFacts,
+              nextBasisId,
+              nextBasisEpoch,
+              basisAdvanced,
+              mutation.revokeFacts,
+            );
+            nextBasisEpoch = revoked.basisEpoch;
+            nextFacts = revoked.facts;
+
+            if (mutation.setFacts) {
+              const stampMode = mutation.stampFactsWith ?? "captured";
+              const targetBasis = stampMode === "next"
+                ? nextBasis
+                : captured.basis;
+              const targetBasisId = stampMode === "next"
+                ? nextBasisId
+                : captured.basisId;
+              const targetBasisEpoch = stampMode === "next"
+                ? nextBasisEpoch
+                : captured.basisEpoch;
+              const ts = now();
+              const copy: Record<
+                string,
+                StampedFact<unknown, TBasis> | undefined
+              > = {
+                ...(nextFacts as Record<
+                  string,
+                  StampedFact<unknown, TBasis> | undefined
+                >),
+              };
+
+              for (
+                const [fk, fv] of Object.entries(mutation.setFacts) as [
+                  keyof TFacts & string,
+                  unknown,
+                ][]
+              ) {
+                if (fv === undefined) continue;
+                const spec = protocol.facts[fk];
+                if (!spec) continue;
+                const bound = spec.boundToBasis ?? true;
+
+                if (
+                  bound &&
+                  stampMode === "captured" &&
+                  (targetBasisId !== nextBasisId ||
+                    targetBasisEpoch !== nextBasisEpoch)
+                ) {
+                  continue;
+                }
+
+                copy[fk] = {
+                  value: spec.schema.parse(fv),
+                  basis: targetBasis,
+                  basisId: targetBasisId,
+                  basisEpoch: targetBasisEpoch,
+                  establishedAt: ts,
+                };
+              }
+              nextFacts = copy as StoredFacts<TFacts, TBasis>;
+            }
+
+            const parsedRes = transition.response.safeParse(mutation.response);
+            if (!parsedRes.success) {
+              return {
+                record: abortRecord(),
+                result: {
+                  ok: false,
+                  error: new InvalidResponseError(
+                    `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+                    protocol.name,
+                    stepName,
+                    parsedRes.error.issues,
+                  ),
+                },
+              };
+            }
+
+            const committedRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
+              revision: working.revision + 1,
+              phase: nextPhase,
+              basis: nextBasis,
+              basisId: nextBasisId,
+              basisEpoch: nextBasisEpoch,
+              facts: nextFacts,
+            };
+
+            return {
+              record: committedRecord,
+              result: { ok: true, response: parsedRes.data },
+            };
+          },
+        );
+      } catch (storeErr) {
+        try {
+          await restoreInFlightPhaseOnAbort();
+        } catch {
+          // Best-effort phase restore if store itself is unavailable.
+        }
+        return await runCompensation(
+          transition,
           stepName,
-          parsedRes.error.issues,
+          { captured, input: parsedInput, capability, effectResult },
+          storeErr,
         );
       }
-      return parsedRes.data as TransitionOutput<TTransitions[typeof stepName]>;
+
+      if (!applyOutcome.ok) {
+        return await runCompensation(
+          transition,
+          stepName,
+          { captured, input: parsedInput, capability, effectResult },
+          applyOutcome.error,
+        );
+      }
+      return applyOutcome.response as TransitionOutput<
+        TTransitions[typeof stepName]
+      >;
     },
 
     executeSync(stepName, key, rawInput, ...capArgs) {
@@ -1845,6 +2115,7 @@ export function createServerProtocolEngine<
                 key,
                 basis,
                 basisId: bId,
+                basisEpoch: 1,
                 verifiedFacts: [],
                 verifiedFactSet: {},
               });
@@ -1882,6 +2153,7 @@ export function createServerProtocolEngine<
               value: spec.schema.parse(fv),
               basis: created.basis,
               basisId: createdBasisId,
+              basisEpoch: 1,
               establishedAt: ts,
             };
           }
@@ -1899,6 +2171,7 @@ export function createServerProtocolEngine<
             phase: created.phase,
             basis: created.basis,
             basisId: createdBasisId,
+            basisEpoch: 1,
             facts: initialFacts as StoredFacts<TFacts, TBasis>,
           };
           return {
@@ -1969,6 +2242,7 @@ export function createServerProtocolEngine<
           key,
           basis: synced.basis,
           basisId: synced.basisId,
+          basisEpoch: epochOf(synced),
           verifiedFacts: reqFacts,
           verifiedFactSet: Object.fromEntries(
             reqFacts.map((f) => [f, true as const]),
@@ -1991,29 +2265,21 @@ export function createServerProtocolEngine<
 
         const nextPhase = mutation.nextPhase ?? synced.phase;
         const nextBasis = mutation.nextBasis ?? synced.basis;
-        const nextBasisId = protocol.basisId(nextBasis);
-
-        let nextFacts = applyBasisAdvanceToFacts(
+        const advancedSync = applyBasisAdvanceToFacts(
           synced,
           nextBasis,
           new Set(mutation.allowFactRenewal ?? []),
         );
-
-        if (mutation.revokeFacts && mutation.revokeFacts.length > 0) {
-          const copy: Record<
-            string,
-            StampedFact<unknown, TBasis> | undefined
-          > = {
-            ...(nextFacts as Record<
-              string,
-              StampedFact<unknown, TBasis> | undefined
-            >),
-          };
-          for (const fk of mutation.revokeFacts) {
-            delete copy[fk as string];
-          }
-          nextFacts = copy as StoredFacts<TFacts, TBasis>;
-        }
+        const nextBasisId = advancedSync.basisId;
+        const syncRevoked = applyFactRevocations(
+          advancedSync.facts,
+          nextBasisId,
+          advancedSync.basisEpoch,
+          nextBasisId !== synced.basisId || drifted,
+          mutation.revokeFacts,
+        );
+        const nextBasisEpoch = syncRevoked.basisEpoch;
+        let nextFacts = syncRevoked.facts;
 
         if (mutation.setFacts) {
           const stampMode = mutation.stampFactsWith ?? "captured";
@@ -2021,6 +2287,9 @@ export function createServerProtocolEngine<
           const targetBasisId = stampMode === "next"
             ? nextBasisId
             : snap.basisId;
+          const targetBasisEpoch = stampMode === "next"
+            ? nextBasisEpoch
+            : snap.basisEpoch;
           const ts = now();
           const copy: Record<
             string,
@@ -2040,10 +2309,20 @@ export function createServerProtocolEngine<
             if (fv === undefined) continue;
             const spec = protocol.facts[fk];
             if (!spec) continue;
+            const bound = spec.boundToBasis ?? true;
+            if (
+              bound &&
+              stampMode === "captured" &&
+              (targetBasisId !== nextBasisId ||
+                targetBasisEpoch !== nextBasisEpoch)
+            ) {
+              continue;
+            }
             copy[fk] = {
               value: spec.schema.parse(fv),
               basis: targetBasis,
               basisId: targetBasisId,
+              basisEpoch: targetBasisEpoch,
               establishedAt: ts,
             };
           }
@@ -2065,6 +2344,7 @@ export function createServerProtocolEngine<
           phase: nextPhase,
           basis: nextBasis,
           basisId: nextBasisId,
+          basisEpoch: nextBasisEpoch,
           facts: nextFacts,
         };
 

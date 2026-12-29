@@ -41,7 +41,12 @@ import { unwrapSchema, zodDef, zodType } from "./zod_internals.ts";
 // =============================================================================
 
 /** A law of a resource. */
-export type ResourceLaw = "get-get" | "put-get" | "get-put" | "put-put";
+export type ResourceLaw =
+  | "get-get"
+  | "put-get"
+  | "get-put"
+  | "put-put"
+  | "put-equiv";
 
 /** Every law, in the order they are checked and reported. */
 export const RESOURCE_LAWS: readonly ResourceLaw[] = [
@@ -49,6 +54,7 @@ export const RESOURCE_LAWS: readonly ResourceLaw[] = [
   "get-put",
   "put-get",
   "put-put",
+  "put-equiv",
 ];
 
 /** The method that updates a resource. */
@@ -98,8 +104,9 @@ export interface ResourceLawsOptions {
   /** Seed of the generator. Default: 0. */
   readonly seed?: number | undefined;
   /**
-   * The laws to check. Default: all four for PUT; all but `put-put` for
-   * PATCH.
+   * The laws to check. Default: `get-get`, `get-put`, `put-get`, `put-put` for
+   * PUT (plus `put-equiv` when `equivalent` is supplied); `get-get`, `get-put`,
+   * `put-get` for PATCH.
    */
   readonly laws?: readonly ResourceLaw[] | undefined;
   /**
@@ -114,6 +121,15 @@ export interface ResourceLawsOptions {
    * constraints the schema does not state (a foreign key, a unique name).
    */
   readonly value?: ((random: Random) => unknown) | undefined;
+  /**
+   * Optional quotient-equivalence perturbation (`v ↦ v'` with `v ~ v'`, e.g.,
+   * canonically equivalent whitespace, casing, or set-ordering). When supplied,
+   * enables the Quotient Lens congruence check `put-equiv` (`PUT v; GET` equals
+   * `PUT v'; GET` modulo `ignore`, Theorem 7c in `ContractCore/ResourceLens.lean`).
+   */
+  readonly equivalent?:
+    | ((body: unknown, random: Random) => unknown)
+    | undefined;
 }
 
 /** A request the check sent and what came back. */
@@ -382,7 +398,9 @@ export async function checkResourceLaws(
   const ignore = (options.ignore ?? []).map((path) => path.split("."));
   const laws = RESOURCE_LAWS.filter((law) =>
     options.laws ? options.laws.includes(law) : (
-      method === "PUT" || law !== "put-put"
+      (law !== "put-put" || method === "PUT") &&
+      (law !== "put-equiv" ||
+        (method === "PUT" && options.equivalent !== undefined))
     )
   );
 
@@ -488,6 +506,39 @@ export async function checkResourceLaws(
             await update(earlier);
             await update(last);
             found = differences(once, await get(), false, ignore);
+            break;
+          }
+          case "put-equiv": {
+            if (!options.equivalent) {
+              throw new Skipped(
+                "put-equiv requires an `equivalent` generator in options",
+              );
+            }
+            const first = value();
+            const second = options.equivalent(first, random);
+            await update(first);
+            const view1 = await get();
+            // Reset state to a distinct value between equivalent updates so a
+            // dirty-check no-op server cannot falsely pass without canonicalizing
+            // (retrying if the drawn reset collides with first/second or is refused).
+            for (let attempt = 0; attempt < 16; attempt++) {
+              const candidate = value();
+              if (
+                differences(candidate, first, false, ignore).length === 0 ||
+                differences(candidate, second, false, ignore).length === 0
+              ) {
+                continue;
+              }
+              try {
+                await update(candidate);
+                break;
+              } catch (resetErr) {
+                if (resetErr instanceof Refused) continue;
+                throw resetErr;
+              }
+            }
+            await update(second);
+            found = differences(view1, await get(), false, ignore);
             break;
           }
         }

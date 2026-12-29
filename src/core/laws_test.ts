@@ -557,3 +557,160 @@ Deno.test("laws: the report names the law, the requests and the places", async (
     lines[4],
   );
 });
+
+Deno.test("laws (ResourceLens Theorem 7c): put-equiv verifies Quotient Lens congruence", async () => {
+  // Equivalent perturbation: reverse tags list (set-equivalent input when server canonicalizes).
+  const perturbTags = (body: unknown): Body => {
+    const b = body as Body;
+    return { ...b, tags: [...b.tags].reverse() };
+  };
+
+  // Canonicalizing server: sorts tags on PUT -> obeys put-equiv!
+  const canonical = resource((note, body) => ({
+    ...replace(note, body),
+    tags: [...body.tags].sort(),
+  }));
+  const good = await checkResourceLaws(canonical.handler, {
+    url: URL_OF_NOTE,
+    send: canonical.send,
+    laws: ["put-equiv"],
+    equivalent: perturbTags,
+    runs: 10,
+  });
+  assertEquals(good.ok, true);
+  assertEquals(law(good, "put-equiv").held, 10);
+
+  // Non-congruent server: preserves raw tag order -> fails put-equiv!
+  const raw = resource(replace);
+  const bad = await checkResourceLaws(raw.handler, {
+    url: URL_OF_NOTE,
+    send: raw.send,
+    laws: ["put-equiv"],
+    equivalent: perturbTags,
+    value: () => ({ title: "Note", tags: ["b", "a"] }),
+    runs: 1,
+  });
+  assertEquals(bad.ok, false);
+  assertEquals(law(bad, "put-equiv").violations.length, 1);
+
+  // Dirty-check no-op server: skips writing when the incoming tags match the
+  // current state as a set, preserving whichever raw order was written first!
+  // Resetting state between `first` and `second` exposes this hidden non-congruence.
+  const dirtyNoop = resource((note, body) => {
+    const sameSet = note.title === body.title &&
+      [...note.tags].sort().join(",") === [...body.tags].sort().join(",");
+    return sameSet ? note : replace(note, body);
+  });
+  let genCount = 0;
+  const caughtDirtyNoop = await checkResourceLaws(dirtyNoop.handler, {
+    url: URL_OF_NOTE,
+    send: dirtyNoop.send,
+    laws: ["put-equiv"],
+    equivalent: perturbTags,
+    value: () =>
+      genCount++ % 2 === 0
+        ? { title: "Note", tags: ["b", "a"] }
+        : { title: "Reset", tags: ["z"] },
+    runs: 1,
+  });
+  assertEquals(caughtDirtyNoop.ok, false);
+  assertEquals(law(caughtDirtyNoop, "put-equiv").violations.length, 1);
+
+  // When `equivalent` is supplied without explicit `laws`, `put-equiv` runs by
+  // default for PUT (and is omitted by default for PATCH).
+  const autoPut = await checkResourceLaws(canonical.handler, {
+    url: URL_OF_NOTE,
+    send: canonical.send,
+    equivalent: perturbTags,
+    runs: 2,
+  });
+  assert("put-equiv" in autoPut.laws);
+  assertEquals(law(autoPut, "put-equiv").held, 2);
+
+  const patchTarget = patched();
+  const autoPatch = await checkResourceLaws(patchTarget.handler, {
+    url: URL_OF_NOTE,
+    send: patchTarget.send,
+    method: "PATCH",
+    equivalent: perturbTags,
+    runs: 2,
+  });
+  assertEquals("put-equiv" in autoPatch.laws, false);
+
+  // M4: A refused unrelated `reset` draw does NOT fail a valid `(first, second)` pair!
+  const pickyCanonical = resource((note, body) => {
+    if (body.title === "FORBIDDEN") {
+      return Response.json({ error: "forbidden" }, { status: 422 });
+    }
+    return { ...replace(note, body), tags: [...body.tags].sort() };
+  });
+  let pickyCalls = 0;
+  const pickyReport = await checkResourceLaws(pickyCanonical.handler, {
+    url: URL_OF_NOTE,
+    send: pickyCanonical.send,
+    laws: ["put-equiv"],
+    equivalent: perturbTags,
+    value: () => {
+      pickyCalls++;
+      if (pickyCalls === 1) return { title: "Good", tags: ["b", "a"] };
+      if (pickyCalls === 2) return { title: "FORBIDDEN", tags: ["x"] };
+      return { title: "Other", tags: ["z"] };
+    },
+    runs: 1,
+  });
+  assertEquals(pickyReport.ok, true);
+  assertEquals(law(pickyReport, "put-equiv").held, 1);
+
+  // M4: Explicit `laws: ["put-equiv"]` on PATCH resets between `first` and `second`
+  // so a dirty-check no-op PATCH server is caught too!
+  const PatchBody = Body.partial();
+  let patchState: Note = {
+    id: "1",
+    title: "First",
+    tags: ["a"],
+    likes: 3,
+    reads: 0,
+    revision: 0,
+  };
+  const dirtyNoopPatchHandler = createApiHandlers({
+    GET: endpoint({ handler: () => Response.json(patchState) }),
+    PATCH: endpoint({
+      body: PatchBody,
+      handler: (_req, { body }) => {
+        const nextTags = body.tags ?? patchState.tags;
+        const sameSet = [...patchState.tags].sort().join(",") ===
+          [...nextTags].sort().join(",");
+        if (
+          !sameSet ||
+          (body.title !== undefined && body.title !== patchState.title)
+        ) {
+          patchState = {
+            ...patchState,
+            ...(body.title !== undefined ? { title: body.title } : {}),
+            ...(body.tags !== undefined ? { tags: body.tags } : {}),
+            ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
+          };
+        }
+        return Response.json(patchState);
+      },
+    }),
+  });
+  let patchDraw = 0;
+  const patchDirtyReport = await checkResourceLaws(dirtyNoopPatchHandler, {
+    url: URL_OF_NOTE,
+    send: createRouter({ "/notes/:id": dirtyNoopPatchHandler }),
+    method: "PATCH",
+    laws: ["put-equiv"],
+    equivalent: (b) => {
+      const p = b as z.output<typeof PatchBody>;
+      return p.tags ? { ...p, tags: [...p.tags].reverse() } : p;
+    },
+    value: () =>
+      patchDraw++ === 0
+        ? { title: "Note", tags: ["b", "a"] }
+        : { title: "Reset", tags: ["z"] },
+    runs: 1,
+  });
+  assertEquals(patchDirtyReport.ok, false);
+  assertEquals(law(patchDirtyReport, "put-equiv").violations.length, 1);
+});

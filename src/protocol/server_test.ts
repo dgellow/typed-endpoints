@@ -1,4 +1,9 @@
-import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertThrows,
+} from "@std/assert";
 import { z } from "zod";
 import { type Capability, createCapabilityMint } from "../core/policy.ts";
 import {
@@ -476,4 +481,879 @@ Deno.test("server protocol: create mintProof verification and TransitionProof fa
       }),
     ProtocolConflictError,
   );
+});
+
+Deno.test("server protocol (BasisEngineFixed): ABA A->B->A prevents stale-fact resurrection, drift bypass, delayed clobber, and enforces default live fence + compensate", async () => {
+  const { store, rows } = createMemoryLockedStore();
+  let releaseSlowCheck!: () => void;
+  let notifySlowCheck!: () => void;
+  const slowCheckStarted = new Promise<void>((r) => {
+    notifySlowCheck = r;
+  });
+  const slowCheckGate = new Promise<void>((r) => {
+    releaseSlowCheck = r;
+  });
+
+  const { engine } = buildTestEngine(store, {
+    onCheckEffect: async () => {
+      notifySlowCheck();
+      await slowCheckGate;
+    },
+  });
+  const owner = ownerMint.mint({ actor: "sam" });
+
+  // 1. ABA stale-fact resurrection test:
+  //    Establish `checks`, `review`, `approval` on sha-A (epoch 1) -> move to sha-B (epoch 2)
+  //    -> revert to sha-A (epoch 3). Bound facts from epoch 1 MUST NOT resurrect!
+  await engine.execute("open", "aba-1", {
+    revHash: "sha-A",
+    patchId: "p-1",
+    touchesRestricted: false,
+  });
+  assertEquals(rows.get("aba-1")?.basisEpoch, 1);
+
+  // Start a slow check on sha-A (epoch 1) to test delayed epoch-1 clobber against epoch-3 sha-A.
+  const slowEpoch1Check = engine.execute("runChecks", "aba-1", {});
+  await slowCheckStarted;
+
+  await engine.execute("runReview", "aba-1", {});
+  await engine.execute("approve", "aba-1", {}, owner);
+
+  // Advance A (epoch 1) -> B (epoch 2) -> A (epoch 3)
+  await engine.execute("pushCommit", "aba-1", {
+    revHash: "sha-B",
+    patchId: "p-2",
+    touchesRestricted: false,
+  });
+  assertEquals(rows.get("aba-1")?.basisEpoch, 2);
+  await engine.execute("pushCommit", "aba-1", {
+    revHash: "sha-A",
+    patchId: "p-1",
+    touchesRestricted: false,
+  });
+  const atEpoch3 = rows.get("aba-1")!;
+  assertEquals(atEpoch3.basisEpoch, 3);
+  assertEquals(
+    Object.keys(engine.activeFactsOf(atEpoch3)),
+    [],
+    "Epoch-1 bound facts must never resurrect on epoch-3 revisit of sha-A",
+  );
+
+  // 2. Delayed epoch-1 `stampFactsWith: "captured"` completes when live is epoch-3 sha-A:
+  //    MUST NOT stamp or activate `checks` on epoch-3 sha-A!
+  releaseSlowCheck();
+  await slowEpoch1Check;
+  const afterDelayedStamp = rows.get("aba-1")!;
+  assertEquals(afterDelayedStamp.basisEpoch, 3);
+  assertEquals(
+    engine.activeFactsOf(afterDelayedStamp).checks,
+    undefined,
+    "Delayed epoch-1 captured stamp must never clobber epoch-3 sha-A",
+  );
+
+  // 3. Default live fence (`requireLiveFence` omitted -> defaults to true) +
+  //    concurrent A->B->A drift detection + `compensate` hook on post-effect abort!
+  let releaseEffect!: () => void;
+  let notifyEffect!: () => void;
+  const effectStarted = new Promise<void>((r) => {
+    notifyEffect = r;
+  });
+  const effectGate = new Promise<void>((r) => {
+    releaseEffect = r;
+  });
+  const compensated: Array<{ readonly token: string; readonly epoch: number }> =
+    [];
+  let sinkCalled = false;
+
+  const { store: store2 } = createMemoryLockedStore<{
+    readonly checks: { readonly passed: true };
+  }>();
+  const proto2 = serverProtocol<DocPhase, DocBasis>()({
+    name: "FencedCompFlow",
+    basisId: (b) => b.revHash,
+    facts: {
+      checks: defineFact(z.object({ passed: z.literal(true) })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ revHash: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: {
+          revHash: input.revHash,
+          patchId: "p",
+          touchesRestricted: false,
+        },
+        facts: { checks: { passed: true } },
+        response: { ok: true },
+      }),
+    }),
+    move: t.step({
+      name: "move",
+      allowedPhases: ["open"],
+      request: z.object({ revHash: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      apply: ({ input }) => ({
+        nextBasis: {
+          revHash: input.revHash,
+          patchId: "p",
+          touchesRestricted: false,
+        },
+        response: { ok: true },
+      }),
+    }),
+    // Note: `requireLiveFence` intentionally OMITTED — must default to `true`!
+    commitWithEffect: t.step({
+      name: "commitWithEffect",
+      allowedPhases: ["open"],
+      abortOnExternalBasisDrift: true,
+      requires: ["checks"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      effect: async () => {
+        notifyEffect();
+        await effectGate;
+        return { reservationToken: "res-42" };
+      },
+      compensate: ({ captured, effectResult }) => {
+        compensated.push({
+          token: effectResult.reservationToken,
+          epoch: captured.basisEpoch,
+        });
+      },
+      apply: () => {
+        sinkCalled = true;
+        return { nextPhase: "published", response: { ok: true } };
+      },
+    }),
+  }));
+
+  const engine2 = createServerProtocolEngine(proto2, store2);
+  await engine2.execute("open", "d1", { revHash: "sha-A" });
+
+  const inFlight = engine2.execute("commitWithEffect", "d1", {});
+  await effectStarted;
+
+  // Concurrent ABA move A (epoch 1) -> B (epoch 2) -> A (epoch 3) while effect is suspended!
+  await engine2.execute("move", "d1", { revHash: "sha-B" });
+  await engine2.execute("move", "d1", { revHash: "sha-A" });
+
+  releaseEffect();
+  await assertRejects(() => inFlight, ProtocolConflictError);
+  assertEquals(sinkCalled, false, "apply sink must not run after ABA drift");
+  assertEquals(compensated, [{ token: "res-42", epoch: 1 }]);
+
+  // 3b. Default live fence WITHOUT `abortOnExternalBasisDrift`:
+  //     Concurrent basis drift during `effect` STILL fails at the mandatory live fence
+  //     with `StepNotAvailableError` instead of minting an unsound `TransitionProof`!
+  let releaseUnfencedOpt!: () => void;
+  let notifyUnfencedOpt!: () => void;
+  const unfencedOptStarted = new Promise<void>((r) => {
+    notifyUnfencedOpt = r;
+  });
+  const unfencedOptGate = new Promise<void>((r) => {
+    releaseUnfencedOpt = r;
+  });
+  let badSinkRan = false;
+  const { store: store3 } = createMemoryLockedStore<{
+    readonly checks: { readonly passed: true };
+  }>();
+  const proto3 = serverProtocol<DocPhase, DocBasis>()({
+    name: "DefaultLiveFenceFlow",
+    basisId: (b) => b.revHash,
+    facts: {
+      checks: defineFact(z.object({ passed: z.literal(true) })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ revHash: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: {
+          revHash: input.revHash,
+          patchId: "p",
+          touchesRestricted: false,
+        },
+        facts: { checks: { passed: true } },
+        response: { ok: true },
+      }),
+    }),
+    move: t.step({
+      name: "move",
+      allowedPhases: ["open"],
+      request: z.object({ revHash: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      apply: ({ input }) => ({
+        nextBasis: {
+          revHash: input.revHash,
+          patchId: "p",
+          touchesRestricted: false,
+        },
+        response: { ok: true },
+      }),
+    }),
+    // Neither `abortOnExternalBasisDrift` nor `requireLiveFence` is set!
+    commitDefault: t.step({
+      name: "commitDefault",
+      allowedPhases: ["open"],
+      requires: ["checks"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      effect: async () => {
+        notifyUnfencedOpt();
+        await unfencedOptGate;
+      },
+      apply: () => {
+        badSinkRan = true;
+        return { nextPhase: "published", response: { ok: true } };
+      },
+    }),
+  }));
+  const engine3 = createServerProtocolEngine(proto3, store3);
+  await engine3.execute("open", "d3", { revHash: "sha-1" });
+  const inFlight3 = engine3.execute("commitDefault", "d3", {});
+  await unfencedOptStarted;
+  await engine3.execute("move", "d3", { revHash: "sha-2" });
+  releaseUnfencedOpt();
+  await assertRejects(() => inFlight3, StepNotAvailableError);
+  assertEquals(
+    badSinkRan,
+    false,
+    "default live fence must prevent unsound proof minting",
+  );
+
+  // 4. Attempting to explicitly set `requireLiveFence: false` on a step with `requires` fails closed!
+  const unsafeProto = serverProtocol<DocPhase, DocBasis>()({
+    name: "UnsafeFenceProto",
+    basisId: (b) => b.revHash,
+    facts: {
+      checks: defineFact(z.object({ passed: z.literal(true) })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ revHash: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: {
+          revHash: input.revHash,
+          patchId: "p",
+          touchesRestricted: false,
+        },
+        response: { ok: true },
+      }),
+    }),
+    badStep: t.step({
+      name: "badStep",
+      allowedPhases: ["open"],
+      requires: ["checks"],
+      requireLiveFence: false,
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      apply: () => ({ response: { ok: true } }),
+    }),
+  }));
+  assertThrows(
+    () => createServerProtocolEngine(unsafeProto, store2),
+    Error,
+    "requireLiveFence=false",
+  );
+});
+
+Deno.test("BasisEngine (review hardening): rebasedBasisFromEffect drift, rollback isolation, revokeFacts epoch bump, and Stage 3 compensation", async () => {
+  // 1. Concurrent store move + rebasedBasisFromEffect MUST detect drift BEFORE projecting,
+  //    MUST NOT run apply, MUST run compensate, and MUST NOT persist projected basis/facts.
+  {
+    let releaseEffect!: () => void;
+    let notifyEffect!: () => void;
+    const effectStarted = new Promise<void>((r) => {
+      notifyEffect = r;
+    });
+    const effectGate = new Promise<void>((r) => {
+      releaseEffect = r;
+    });
+    let applyCalled = false;
+    let compensated = 0;
+
+    const { store, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+      readonly projectedFact: { readonly note: string };
+    }>();
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "RebaseDriftFlow",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) }), {
+          renewOnBasisChange: (prev) => prev.value,
+        }),
+        projectedFact: defineFact(z.object({ note: z.string() })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ revHash: z.string() }),
+        response: z.object({ ok: z.literal(true) }),
+        create: ({ input }) => ({
+          phase: "open",
+          basis: {
+            revHash: input.revHash,
+            patchId: "p",
+            touchesRestricted: false,
+          },
+          facts: { checks: { passed: true } },
+          response: { ok: true },
+        }),
+      }),
+      move: t.step({
+        name: "move",
+        allowedPhases: ["open"],
+        request: z.object({ revHash: z.string() }),
+        response: z.object({ ok: z.literal(true) }),
+        apply: ({ input }) => ({
+          nextBasis: {
+            revHash: input.revHash,
+            patchId: "p",
+            touchesRestricted: false,
+          },
+          response: { ok: true },
+        }),
+      }),
+      rebaseAndCommit: t.step({
+        name: "rebaseAndCommit",
+        allowedPhases: ["open"],
+        requires: ["checks"],
+        abortOnExternalBasisDrift: true,
+        request: z.object({ failApply: z.boolean().default(false) }),
+        response: z.object({ ok: z.literal(true) }),
+        effect: async () => {
+          notifyEffect();
+          await effectGate;
+          return { newRev: "sha-rebased" };
+        },
+        rebasedBasisFromEffect: ({ captured, effectResult }) => ({
+          basis: { ...captured.basis, revHash: effectResult.newRev },
+          allowFactRenewal: ["checks"],
+          setFacts: { projectedFact: { note: "speculative" } },
+        }),
+        apply: ({ input }) => {
+          applyCalled = true;
+          if (input.failApply) throw new Error("apply failed deliberately");
+          return { nextPhase: "published", response: { ok: true } };
+        },
+        compensate: () => {
+          compensated++;
+        },
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, store);
+    await engine.execute("open", "doc-drift", { revHash: "sha-1" });
+    const inflight = engine.execute("rebaseAndCommit", "doc-drift", {});
+    await effectStarted;
+    await engine.execute("move", "doc-drift", { revHash: "sha-concurrent" });
+    releaseEffect();
+    await assertRejects(() => inflight, ProtocolConflictError);
+    assertEquals(applyCalled, false);
+    assertEquals(compensated, 1);
+    const recAfterDrift = rows.get("doc-drift")!;
+    assertEquals(recAfterDrift.basisId, "sha-concurrent");
+    assertEquals(recAfterDrift.facts.projectedFact, undefined);
+
+    // 1b. Stage 3 abort (`apply` throws) MUST NOT persist speculative `rebasedBasisFromEffect` basis/facts!
+    await engine.execute("open", "doc-abort", { revHash: "sha-orig" });
+    const gate2Promise = engine.execute("rebaseAndCommit", "doc-abort", {
+      failApply: true,
+    });
+    await assertRejects(() => gate2Promise, Error, "apply failed deliberately");
+    const recAfterAbort = rows.get("doc-abort")!;
+    assertEquals(recAfterAbort.basisId, "sha-orig");
+    assertEquals(recAfterAbort.facts.projectedFact, undefined);
+    assertEquals(compensated, 2);
+  }
+
+  // 2. `revokeFacts` on unchanged basisId bumps basisEpoch so delayed epoch-1
+  //    `stampFactsWith: "captured"` cannot resurrect the revoked fact, while
+  //    surviving facts migrate cleanly to epoch 2!
+  {
+    let releaseSlow!: () => void;
+    let notifySlow!: () => void;
+    const slowStarted = new Promise<void>((r) => {
+      notifySlow = r;
+    });
+    const slowGate = new Promise<void>((r) => {
+      releaseSlow = r;
+    });
+    const { store, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+      readonly approved: { readonly by: string };
+    }>();
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "RevokeEpochFlow",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+        approved: defineFact(z.object({ by: z.string() })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ revHash: z.string() }),
+        response: z.object({ ok: z.literal(true) }),
+        create: ({ input }) => ({
+          phase: "open",
+          basis: {
+            revHash: input.revHash,
+            patchId: "p",
+            touchesRestricted: false,
+          },
+          facts: { checks: { passed: true }, approved: { by: "alice" } },
+          response: { ok: true },
+        }),
+      }),
+      revokeChecks: t.step({
+        name: "revokeChecks",
+        allowedPhases: ["open"],
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        apply: () => ({
+          revokeFacts: ["checks"],
+          response: { ok: true },
+        }),
+      }),
+      slowStampChecks: t.step({
+        name: "slowStampChecks",
+        allowedPhases: ["open"],
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        effect: async () => {
+          notifySlow();
+          await slowGate;
+        },
+        apply: () => ({
+          setFacts: { checks: { passed: true } },
+          stampFactsWith: "captured",
+          response: { ok: true },
+        }),
+      }),
+    }));
+    const engine = createServerProtocolEngine(proto, store);
+    await engine.execute("open", "doc-rev", { revHash: "sha-1" });
+    assertEquals(rows.get("doc-rev")!.basisEpoch, 1);
+
+    const slow = engine.execute("slowStampChecks", "doc-rev", {});
+    await slowStarted;
+    await engine.execute("revokeChecks", "doc-rev", {});
+
+    const afterRevoke = rows.get("doc-rev")!;
+    assertEquals(afterRevoke.basisId, "sha-1");
+    assertEquals(afterRevoke.basisEpoch, 2);
+    assertEquals(afterRevoke.facts.checks, undefined);
+    assertEquals(afterRevoke.facts.approved?.basisEpoch, 2);
+
+    releaseSlow();
+    await slow;
+    const afterSlow = rows.get("doc-rev")!;
+    assertEquals(
+      afterSlow.facts.checks,
+      undefined,
+      "delayed epoch-1 captured stamp must not resurrect fact revoked at epoch 2",
+    );
+    const active = engine.activeFactsOf(afterSlow);
+    assertEquals(active.approved, { by: "alice" });
+    assertEquals(active.checks, undefined);
+  }
+
+  // 3. Stage 3 `store.transact` throw restores `inFlightPhase`, runs `compensate`,
+  //    preserves `originalError` when `compensate` also throws, and works on `t.create`.
+  {
+    const { store: baseStore, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+    }>();
+    let failNextTransact = false;
+    const flakyStore: typeof baseStore = {
+      transact: async (k, fn) => {
+        if (failNextTransact) {
+          failNextTransact = false;
+          throw new Error("transient sqlite busy");
+        }
+        return await baseStore.transact(k, fn);
+      },
+    };
+    const compEvents: string[] = [];
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "Stage3CompensateFlow",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+      },
+    }).transitions((t) => ({
+      openWithEffect: t.create({
+        name: "openWithEffect",
+        request: z.object({
+          revHash: z.string(),
+          failCreateStage3: z.boolean().default(false),
+        }),
+        response: z.object({ ok: z.literal(true) }),
+        effect: ({ input }) => {
+          if (input.failCreateStage3) failNextTransact = true;
+          return Promise.resolve({ handle: "alloc-create" });
+        },
+        create: ({ input }) => ({
+          phase: "open",
+          basis: {
+            revHash: input.revHash,
+            patchId: "p",
+            touchesRestricted: false,
+          },
+          facts: { checks: { passed: true } },
+          response: { ok: true },
+        }),
+        compensate: ({ effectResult }) => {
+          compEvents.push(`create:${effectResult.handle}`);
+        },
+      }),
+      stepWithComp: t.step({
+        name: "stepWithComp",
+        allowedPhases: ["open"],
+        inFlightPhase: "publishing",
+        requires: ["checks"],
+        request: z.object({ throwInCompensate: z.boolean().default(false) }),
+        response: z.object({ ok: z.literal(true) }),
+        effect: () => {
+          failNextTransact = true;
+          return Promise.resolve({ handle: "alloc-step" });
+        },
+        apply: () => ({ nextPhase: "published", response: { ok: true } }),
+        compensate: ({ input, effectResult }) => {
+          compEvents.push(`step:${effectResult.handle}`);
+          if (input.throwInCompensate) {
+            throw new Error("compensation cleanup also failed");
+          }
+        },
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, flakyStore);
+    // 3a. `t.create` Stage 3 transact failure (after `effect` ran) triggers `compensate`.
+    await assertRejects(
+      () =>
+        engine.execute("openWithEffect", "doc-c1", {
+          revHash: "sha-1",
+          failCreateStage3: true,
+        }),
+      Error,
+      "transient sqlite busy",
+    );
+    assertEquals(compEvents, ["create:alloc-create"]);
+
+    // 3b. `t.step` Stage 3 transact failure restores `inFlightPhase` AND triggers `compensate`.
+    await engine.execute("openWithEffect", "doc-c2", { revHash: "sha-1" });
+    await assertRejects(
+      () => engine.execute("stepWithComp", "doc-c2", {}),
+      Error,
+      "transient sqlite busy",
+    );
+    assertEquals(rows.get("doc-c2")!.phase, "open");
+    assertEquals(compEvents, ["create:alloc-create", "step:alloc-step"]);
+
+    // 3c. When `compensate` throws, original error is preserved with compensationError attached!
+    let caught: unknown;
+    try {
+      await engine.execute("stepWithComp", "doc-c2", {
+        throwInCompensate: true,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    assertInstanceOf(caught, Error);
+    const cause = (caught as {
+      cause?: { originalError?: unknown; compensationError?: unknown };
+    })
+      .cause;
+    assertInstanceOf(cause?.originalError, Error);
+    assertEquals(
+      (cause?.originalError as Error).message,
+      "transient sqlite busy",
+    );
+    assertInstanceOf(cause?.compensationError, Error);
+    assertEquals(
+      (cause?.compensationError as Error).message,
+      "compensation cleanup also failed",
+    );
+  }
+});
+
+Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requireLiveFence=false with empty requires, atomic response validation, and inFlightRevision fence", async () => {
+  // H3: `revokeFacts` on a bound fact NOT YET present in `record.facts` still bumps
+  // `basisEpoch` so an in-flight pre-revocation `stampFactsWith: "captured"` worker
+  // cannot stamp stale checks after revocation!
+  {
+    let notifySlow!: () => void;
+    let releaseSlow!: () => void;
+    const slowStarted = new Promise<void>((r) => {
+      notifySlow = r;
+    });
+    const slowGate = new Promise<void>((r) => {
+      releaseSlow = r;
+    });
+    const { store, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+    }>();
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "RevokeAbsentFlow",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ revHash: z.string() }),
+        response: z.object({ ok: z.literal(true) }),
+        create: ({ input }) => ({
+          phase: "open",
+          basis: {
+            revHash: input.revHash,
+            patchId: "p",
+            touchesRestricted: false,
+          },
+          response: { ok: true },
+        }),
+      }),
+      revokeChecks: t.step({
+        name: "revokeChecks",
+        allowedPhases: ["open"],
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        apply: () => ({ revokeFacts: ["checks"], response: { ok: true } }),
+      }),
+      runChecks: t.step({
+        name: "runChecks",
+        allowedPhases: ["open"],
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        effect: async () => {
+          notifySlow();
+          await slowGate;
+        },
+        apply: () => ({
+          setFacts: { checks: { passed: true } },
+          stampFactsWith: "captured",
+          response: { ok: true },
+        }),
+      }),
+    }));
+    const engine = createServerProtocolEngine(proto, store);
+    await engine.execute("open", "doc-abs", { revHash: "sha-1" });
+    assertEquals(rows.get("doc-abs")!.facts.checks, undefined);
+    const inFlight = engine.execute("runChecks", "doc-abs", {});
+    await slowStarted;
+    await engine.execute("revokeChecks", "doc-abs", {});
+    assertEquals(rows.get("doc-abs")!.basisEpoch, 2);
+    releaseSlow();
+    await inFlight;
+    assertEquals(
+      rows.get("doc-abs")!.facts.checks,
+      undefined,
+      "revoking absent bound fact must bump basisEpoch and block stale captured stamp",
+    );
+  }
+
+  // H4: `requireLiveFence: false` with empty `requires` fails closed at engine startup!
+  {
+    const { store } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+    }>();
+    const badProto = serverProtocol<DocPhase, DocBasis>()({
+      name: "UnfencedEmptyRequires",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        create: () => ({
+          phase: "open",
+          basis: { revHash: "sha-1", patchId: "p", touchesRestricted: false },
+          response: { ok: true },
+        }),
+      }),
+      approve: t.step({
+        name: "approve",
+        allowedPhases: ["open"],
+        requireLiveFence: false,
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        apply: () => ({ nextPhase: "published", response: { ok: true } }),
+      }),
+    }));
+    assertThrows(
+      () => createServerProtocolEngine(badProto, store),
+      Error,
+      "requireLiveFence=false",
+    );
+  }
+
+  // M1: Invalid response inside `execute` (`t.create` and `t.step`) rolls back store
+  // atomically AND runs `compensate`!
+  {
+    const { store, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+    }>();
+    const compEvents: string[] = [];
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "AtomicResponseValidation",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ badResp: z.boolean().default(false) }),
+        response: z.object({ ok: z.literal(true) }),
+        effect: () => Promise.resolve({ alloc: "c-alloc" }),
+        create: ({ input }) => ({
+          phase: "open",
+          basis: { revHash: "sha-1", patchId: "p", touchesRestricted: false },
+          response:
+            (input.badResp ? { ok: false } : { ok: true }) as unknown as {
+              readonly ok: true;
+            },
+        }),
+        compensate: ({ effectResult }) => {
+          compEvents.push(`create:${effectResult.alloc}`);
+        },
+      }),
+      publish: t.step({
+        name: "publish",
+        allowedPhases: ["open"],
+        inFlightPhase: "publishing",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        effect: () => Promise.resolve({ alloc: "s-alloc" }),
+        apply: () => ({
+          nextPhase: "published",
+          response: { ok: false } as unknown as { readonly ok: true },
+        }),
+        compensate: ({ effectResult }) => {
+          compEvents.push(`step:${effectResult.alloc}`);
+        },
+      }),
+    }));
+    const engine = createServerProtocolEngine(proto, store);
+    await assertRejects(
+      () => engine.execute("open", "doc-m1-create", { badResp: true }),
+      Error,
+      "Invalid response",
+    );
+    assertEquals(rows.get("doc-m1-create"), undefined);
+    assertEquals(compEvents, ["create:c-alloc"]);
+
+    await engine.execute("open", "doc-m1-step", {});
+    await assertRejects(
+      () => engine.execute("publish", "doc-m1-step", {}),
+      Error,
+      "Invalid response",
+    );
+    assertEquals(rows.get("doc-m1-step")!.phase, "open");
+    assertEquals(compEvents, ["create:c-alloc", "step:s-alloc"]);
+  }
+
+  // M2: `inFlightPhase` rollback fenced by `inFlightRevision` must NOT clobber
+  // a newer worker's `inFlightPhase` after an admin reset!
+  {
+    let notifyW1!: () => void;
+    let rejectW1!: (err: Error) => void;
+    const w1Started = new Promise<void>((r) => {
+      notifyW1 = r;
+    });
+    const w1Gate = new Promise<void>((_, rej) => {
+      rejectW1 = rej;
+    });
+    let notifyW2!: () => void;
+    let releaseW2!: () => void;
+    const w2Started = new Promise<void>((r) => {
+      notifyW2 = r;
+    });
+    const w2Gate = new Promise<void>((r) => {
+      releaseW2 = r;
+    });
+    const { store, rows } = createMemoryLockedStore<{
+      readonly checks: { readonly passed: true };
+    }>();
+    const proto = serverProtocol<DocPhase, DocBasis>()({
+      name: "InFlightRevisionFence",
+      basisId: (b) => b.revHash,
+      facts: {
+        checks: defineFact(z.object({ passed: z.literal(true) })),
+      },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        create: () => ({
+          phase: "open",
+          basis: { revHash: "sha-1", patchId: "p", touchesRestricted: false },
+          response: { ok: true },
+        }),
+      }),
+      adminReset: t.step({
+        name: "adminReset",
+        allowedPhases: ["publishing"],
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        apply: () => ({ nextPhase: "open", response: { ok: true } }),
+      }),
+      publish: t.step({
+        name: "publish",
+        allowedPhases: ["open"],
+        inFlightPhase: "publishing",
+        request: z.object({ worker: z.enum(["w1", "w2"]) }),
+        response: z.object({ ok: z.literal(true) }),
+        effect: async ({ input }) => {
+          if (input.worker === "w1") {
+            notifyW1();
+            await w1Gate;
+          } else {
+            notifyW2();
+            await w2Gate;
+          }
+        },
+        apply: () => ({ nextPhase: "published", response: { ok: true } }),
+      }),
+    }));
+    const engine = createServerProtocolEngine(proto, store);
+    await engine.execute("open", "doc-m2", {});
+    const p1 = engine.execute("publish", "doc-m2", { worker: "w1" });
+    await w1Started;
+    assertEquals(rows.get("doc-m2")!.phase, "publishing");
+    assertEquals(rows.get("doc-m2")!.revision, 2);
+
+    // Admin resets stuck publishing -> open (rev 3), then Worker 2 enters publishing (rev 4)!
+    await engine.execute("adminReset", "doc-m2", {});
+    const p2 = engine.execute("publish", "doc-m2", { worker: "w2" });
+    await w2Started;
+    assertEquals(rows.get("doc-m2")!.phase, "publishing");
+    assertEquals(rows.get("doc-m2")!.revision, 4);
+
+    // Worker 1's effect now fails -> its rollback MUST NOT clobber Worker 2's rev 4 lock!
+    rejectW1(new Error("w1 network fail"));
+    await assertRejects(() => p1, Error, "w1 network fail");
+    assertEquals(rows.get("doc-m2")!.phase, "publishing");
+    assertEquals(rows.get("doc-m2")!.revision, 4);
+
+    releaseW2();
+    await p2;
+    assertEquals(rows.get("doc-m2")!.phase, "published");
+  }
 });

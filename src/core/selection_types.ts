@@ -117,7 +117,7 @@ export type ChildrenOf<TNodes extends readonly SelectNode[], K> = Extract<
  * element by element; `null` and `undefined` stay.
  */
 export type Selected<T, TNodes extends readonly SelectNode[]> = T extends
-  readonly (infer E)[] ? Selected<E, TNodes>[]
+  readonly (infer E)[] ? number extends T["length"] ? Selected<E, TNodes>[] : T
   : T extends object ? Flatten<
       {
         [
@@ -133,7 +133,8 @@ export type Selected<T, TNodes extends readonly SelectNode[]> = T extends
   : T;
 
 /** The object type a selection inside `T` applies to; `never` if none. */
-export type SelectableIn<T> = T extends readonly (infer E)[] ? SelectableIn<E>
+export type SelectableIn<T> = T extends readonly (infer E)[]
+  ? number extends T["length"] ? SelectableIn<E> : never
   : T extends object ? T
   : never;
 
