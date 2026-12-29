@@ -19,3 +19,6 @@ e2e_tests/python/corpus_requests.json
 target/
 # Written and removed by scripts/test-rust
 e2e_tests/rust/examples/
+
+# Lean 4 / Veil 2.0 (formal/)
+formal/.lake/

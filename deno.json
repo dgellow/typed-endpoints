@@ -15,6 +15,7 @@
     "CHANGELOG.md",
     "e2e_tests/python/.venv",
     "e2e_tests/rust/target",
+    "formal/.lake",
     "TypeScript",
     "aplas-code"
   ],
