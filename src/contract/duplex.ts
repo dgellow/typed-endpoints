@@ -42,7 +42,7 @@ export interface DuplexContractFieldSummary {
   /** Non-null inner `TypeNode` from `definitions`. */
   readonly type: TypeNode;
   readonly sinceVersion?: number | undefined;
-  readonly onOlderPeer?: "omit" | "reject" | undefined;
+  readonly onOlderPeer?: "omit" | "omit_if_default" | "reject" | undefined;
 }
 
 /** One discriminated message frame in a `DuplexContract`. */
@@ -93,6 +93,7 @@ export type DuplexOperationContract =
     readonly errorType?: string | undefined;
     readonly ackType: string;
     readonly cancelType?: string | undefined;
+    readonly replaySyncType?: string | undefined;
     readonly childRpc?:
       | {
         readonly requestType: string;
@@ -334,6 +335,7 @@ function describeOperation(op: AnyDuplexOperationDef): DuplexOperationContract {
         ...(op.errorType ? { errorType: op.errorType } : {}),
         ackType: op.ackType,
         ...(op.cancelType ? { cancelType: op.cancelType } : {}),
+        ...(op.replaySyncType ? { replaySyncType: op.replaySyncType } : {}),
         ...(op.childRpc
           ? {
             childRpc: {

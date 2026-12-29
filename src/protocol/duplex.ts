@@ -13,6 +13,11 @@
  */
 
 import type { z, ZodIssue, ZodType } from "zod";
+import {
+  isOptionalField,
+  objectFields,
+  zodDef,
+} from "../core/zod_internals.ts";
 
 /** Standard WebSocket `OPEN` readyState constant (`1`). */
 export const WS_OPEN = 1;
@@ -264,10 +269,21 @@ export class DuplexFrameError extends DuplexProtocolError {
 // Frame Catalog, Rolling-Upgrade Rules & Operation Definitions
 // ---------------------------------------------------------------------------
 
-/** Rolling-upgrade behavior for an optional field introduced in `sinceVersion`. */
+/** Rolling-upgrade behavior for a field introduced in `sinceVersion`. */
 export interface DuplexFieldVersionRule {
   readonly sinceVersion: number;
-  readonly onOlderPeer: "omit" | "reject";
+  /**
+   * Downgrade policy when sending to a peer on `< sinceVersion`:
+   * - `"reject"`: refuse with `DuplexVersionError` whenever the field is set.
+   * - `"omit_if_default"`: omit ONLY when the outbound value equals the field's
+   *   default (`defaultValue` or Zod `.default(...)`); non-default values fail
+   *   loudly with `DuplexVersionError` (Theorem 5, `WireCore/QueryEvolution.lean`).
+   * - `"omit"`: omit when the field is optional/defaulted on the wire (refuses
+   *   to strip a wire-required field).
+   */
+  readonly onOlderPeer: "omit" | "omit_if_default" | "reject";
+  /** Optional explicit default used with `onOlderPeer: "omit_if_default"`. */
+  readonly defaultValue?: unknown;
 }
 
 /** Named negative golden frame example verified to fail schema validation. */
@@ -319,6 +335,9 @@ export interface HelloActiveStreamSummary {
   readonly id: string;
   readonly lastSeq: number;
   readonly minBufferedSeq?: number | undefined;
+  readonly maxBufferedSeq?: number | undefined;
+  /** Number of unacked frames currently retained in the client replay buffer (`0` = buffer empty). */
+  readonly bufferedCount?: number | undefined;
   readonly epoch?: number | undefined;
 }
 
@@ -430,6 +449,7 @@ export interface ResumableStreamOperationDef<
   TCancel = unknown,
   TChildReq = unknown,
   TChildRes = unknown,
+  TReplaySync = unknown,
 > {
   readonly kind: "resumable_stream";
   readonly requestType: string;
@@ -438,6 +458,13 @@ export interface ResumableStreamOperationDef<
   readonly errorType?: string | undefined;
   readonly ackType: string;
   readonly cancelType?: string | undefined;
+  /**
+   * Optional 1-way client→server replay-sync barrier frame sent immediately
+   * after welcome replay drains and strictly before `welcomed = true`
+   * (eliminating even in-RTT tail priority-eviction `4005` races,
+   * Theorem 10 in `DuplexFixed.lean`).
+   */
+  readonly replaySyncType?: string | undefined;
   readonly getRequestMeta: (req: TReq) => {
     readonly id: string;
     readonly epoch?: number | undefined;
@@ -466,6 +493,16 @@ export interface ResumableStreamOperationDef<
   };
   readonly makeAck: (id: string, seq: number) => TAck;
   readonly makeCancel?: ((id: string, reason?: string) => TCancel) | undefined;
+  readonly getReplaySyncMeta?:
+    | ((msg: TReplaySync) => {
+      readonly id: string;
+      readonly syncedSeq: number;
+      readonly epoch?: number | undefined;
+    })
+    | undefined;
+  readonly makeReplaySync?:
+    | ((id: string, syncedSeq: number, epoch?: number) => TReplaySync)
+    | undefined;
   readonly childRpc?: StreamChildRpcDef<TChildReq, TChildRes> | undefined;
 }
 
@@ -494,7 +531,7 @@ export type AnyDuplexOperationDef =
   // deno-lint-ignore no-explicit-any
   | ResumableRpcOperationDef<any, any, any, any>
   // deno-lint-ignore no-explicit-any
-  | ResumableStreamOperationDef<any, any, any, any, any, any, any, any>
+  | ResumableStreamOperationDef<any, any, any, any, any, any, any, any, any>
   // deno-lint-ignore no-explicit-any
   | DurableOutboxOperationDef<any, any, any>;
 
@@ -543,6 +580,8 @@ export function resumableStream<
   TChildReq = any,
   // deno-lint-ignore no-explicit-any
   TChildRes = any,
+  // deno-lint-ignore no-explicit-any
+  TReplaySync = any,
 >(
   def: Omit<
     ResumableStreamOperationDef<
@@ -553,7 +592,8 @@ export function resumableStream<
       TAck,
       TCancel,
       TChildReq,
-      TChildRes
+      TChildRes,
+      TReplaySync
     >,
     "kind"
   >,
@@ -565,7 +605,8 @@ export function resumableStream<
   TAck,
   TCancel,
   TChildReq,
-  TChildRes
+  TChildRes,
+  TReplaySync
 > {
   return { kind: "resumable_stream", ...def };
 }
@@ -713,6 +754,20 @@ export function defineDuplexProtocol<
       `Handshake welcomeType "${config.handshake.welcomeType}" not in serverToClient catalog`,
     );
   }
+  for (const [opName, op] of Object.entries(config.operations ?? {})) {
+    if (op.kind === "resumable_stream" && op.replaySyncType !== undefined) {
+      if (!(op.replaySyncType in config.clientToServer)) {
+        throw new Error(
+          `Operation "${opName}" replaySyncType "${op.replaySyncType}" not in clientToServer catalog`,
+        );
+      }
+      if (!op.getReplaySyncMeta || !op.makeReplaySync) {
+        throw new Error(
+          `Operation "${opName}" declares replaySyncType "${op.replaySyncType}" and must provide both getReplaySyncMeta and makeReplaySync`,
+        );
+      }
+    }
+  }
   return {
     name: config.name,
     minVersion: config.minVersion,
@@ -847,11 +902,7 @@ export function parseDuplexInboundFrame<TCatalog extends DuplexFrameCatalog>(
     if (def.fields) {
       const obj = parsed as Record<string, unknown>;
       for (const [fieldName, rule] of Object.entries(def.fields)) {
-        if (
-          rule.onOlderPeer === "reject" &&
-          negotiated < rule.sinceVersion &&
-          obj[fieldName] !== undefined
-        ) {
+        if (negotiated < rule.sinceVersion && obj[fieldName] !== undefined) {
           return {
             ok: false,
             reason: "version_violation",
@@ -882,9 +933,86 @@ export type OutboundPrepareResult =
   | { readonly ok: true; readonly serialized: string }
   | { readonly ok: false; readonly oversized?: true; readonly error: Error };
 
+const NO_DEFAULT = Symbol("no_default");
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    typeof a !== "object" || a === null ||
+    typeof b !== "object" || b === null
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!jsonValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRec);
+  const bKeys = Object.keys(bRec);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!(key in bRec) || !jsonValuesEqual(aRec[key], bRec[key])) return false;
+  }
+  return true;
+}
+
+function inspectFieldWireDefault(
+  frameSchema: ZodType,
+  fieldName: string,
+): {
+  readonly found: boolean;
+  readonly optionalOnWire: boolean;
+  readonly defaultValue: unknown;
+} {
+  const fields = objectFields(frameSchema, "input");
+  const entry = fields?.find(([k]) => k === fieldName);
+  if (!entry) {
+    return { found: false, optionalOnWire: true, defaultValue: NO_DEFAULT };
+  }
+  const optionalOnWire = isOptionalField(entry[1], "input");
+  let defaultValue: unknown = NO_DEFAULT;
+  let current: unknown = entry[1];
+  for (let depth = 0; depth < 16; depth++) {
+    const def = zodDef(current);
+    const kind = def.type;
+    if (kind === "default" || kind === "prefault") {
+      if (defaultValue === NO_DEFAULT) {
+        const raw = def.defaultValue;
+        defaultValue = typeof raw === "function"
+          ? (raw as () => unknown)()
+          : raw;
+      }
+      current = def.innerType;
+    } else if (
+      kind === "optional" ||
+      kind === "nullable" ||
+      kind === "nonoptional" ||
+      kind === "readonly" ||
+      kind === "catch"
+    ) {
+      current = def.innerType;
+    } else if (kind === "pipe") {
+      current = def.in;
+    } else if (kind === "lazy") {
+      current = (def.getter as () => unknown)();
+    } else {
+      break;
+    }
+  }
+  return { found: true, optionalOnWire, defaultValue };
+}
+
 /**
  * Applies `sinceVersion` message/field rules (throwing/returning `DuplexVersionError` on
- * `"reject"` or stripping `onOlderPeer: "omit"` fields for older peers), serializes to JSON,
+ * `"reject"`, `"omit_if_default"` non-default values, or `"omit"` on wire-required fields;
+ * otherwise stripping downgraded optional/default fields for older peers), serializes to JSON,
  * and enforces `maxFrameBytes`.
  */
 export function prepareDuplexOutboundFrame<TCatalog extends DuplexFrameCatalog>(
@@ -922,35 +1050,8 @@ export function prepareDuplexOutboundFrame<TCatalog extends DuplexFrameCatalog>(
   const negotiated = opts.negotiatedVersion ?? null;
   let payload: Record<string, unknown> = record;
 
-  if (negotiated !== null) {
-    if (def.sinceVersion !== undefined && negotiated < def.sinceVersion) {
-      return {
-        ok: false,
-        error: new DuplexVersionError(frameType, def.sinceVersion, negotiated),
-      };
-    }
-    if (def.fields) {
-      let cloned: Record<string, unknown> | null = null;
-      for (const [fieldName, rule] of Object.entries(def.fields)) {
-        if (negotiated < rule.sinceVersion && record[fieldName] !== undefined) {
-          if (rule.onOlderPeer === "reject") {
-            return {
-              ok: false,
-              error: new DuplexVersionError(
-                `${frameType}.${fieldName}`,
-                rule.sinceVersion,
-                negotiated,
-              ),
-            };
-          }
-          if (!cloned) cloned = { ...record };
-          delete cloned[fieldName];
-        }
-      }
-      if (cloned) payload = cloned;
-    }
-  }
-
+  // Validate against local schema BEFORE stripping older-peer downgraded fields so
+  // Zod `.default(...)` fillers never re-inject stripped v2 fields onto the wire!
   if (opts.validateOutbound) {
     const res = def.schema.safeParse(payload);
     if (!res.success) {
@@ -964,6 +1065,76 @@ export function prepareDuplexOutboundFrame<TCatalog extends DuplexFrameCatalog>(
       };
     }
     payload = res.data as Record<string, unknown>;
+  }
+
+  if (negotiated !== null) {
+    if (def.sinceVersion !== undefined && negotiated < def.sinceVersion) {
+      return {
+        ok: false,
+        error: new DuplexVersionError(frameType, def.sinceVersion, negotiated),
+      };
+    }
+    if (def.fields) {
+      let cloned: Record<string, unknown> | null = null;
+      for (const [fieldName, rule] of Object.entries(def.fields)) {
+        if (
+          negotiated < rule.sinceVersion && payload[fieldName] !== undefined
+        ) {
+          // If `validateOutbound: true` materialized a Zod `.default(...)` for a field the
+          // caller omitted on input, strip it cleanly without tripping `onOlderPeer: "reject"`
+          // or double-evaluating non-deterministic default factories.
+          const callerProvided = Object.hasOwn(record, fieldName) &&
+            record[fieldName] !== undefined;
+          if (!callerProvided) {
+            if (!cloned) cloned = { ...payload };
+            delete cloned[fieldName];
+            continue;
+          }
+          if (rule.onOlderPeer === "reject") {
+            return {
+              ok: false,
+              error: new DuplexVersionError(
+                `${frameType}.${fieldName}`,
+                rule.sinceVersion,
+                negotiated,
+              ),
+            };
+          }
+          const fieldInfo = inspectFieldWireDefault(def.schema, fieldName);
+          if (rule.onOlderPeer === "omit_if_default") {
+            const expectedDefault =
+              "defaultValue" in rule && rule.defaultValue !== undefined
+                ? rule.defaultValue
+                : fieldInfo.defaultValue;
+            if (
+              expectedDefault === NO_DEFAULT ||
+              !jsonValuesEqual(payload[fieldName], expectedDefault)
+            ) {
+              return {
+                ok: false,
+                error: new DuplexVersionError(
+                  `${frameType}.${fieldName}`,
+                  rule.sinceVersion,
+                  negotiated,
+                ),
+              };
+            }
+          } else if (fieldInfo.found && !fieldInfo.optionalOnWire) {
+            return {
+              ok: false,
+              error: new DuplexVersionError(
+                `${frameType}.${fieldName}`,
+                rule.sinceVersion,
+                negotiated,
+              ),
+            };
+          }
+          if (!cloned) cloned = { ...payload };
+          delete cloned[fieldName];
+        }
+      }
+      if (cloned) payload = cloned;
+    }
   }
 
   const serialized = JSON.stringify(payload);
@@ -1401,6 +1572,14 @@ interface PendingResumableStreamEntry<TStreamMeta> {
   lastAckedSeq: number;
   /** Highest `seq` buffered by the client at the moment of the latest `hello` reattach. */
   reattachMaxSeq: number;
+  /** Server `lastAckedSeq` sent inside the latest `welcome` (baseline for monotonic replay). */
+  reattachAckedSeq: number;
+  /** True when the operation and negotiated connection version support `replaySync` (`DuplexFixed` mode). */
+  hasReplaySync: boolean;
+  /** True after `hello` until `replaySync` transitions the stream to strict `Live` mode. */
+  replaying: boolean;
+  /** For legacy protocols without `replaySync`, tracks `maxBufferedSeq` when tail eviction occurred. */
+  tailEvictionBoundary: number | undefined;
   reattached: boolean;
   settled: boolean;
   cancelSettleTimer: ReturnType<typeof setTimeout> | null;
@@ -1699,6 +1878,7 @@ export function createDuplexServerHub<
       registerOpType(op.eventType, opName, op, "stream_event");
       registerOpType(op.completeType, opName, op, "stream_complete");
       registerOpType(op.errorType, opName, op, "stream_error");
+      registerOpType(op.replaySyncType, opName, op, "stream_replay_sync");
       if (op.childRpc) {
         registerOpType(
           op.childRpc.requestType,
@@ -2193,12 +2373,48 @@ export function createDuplexServerHub<
           reported.minBufferedSeq !== undefined &&
           reported.minBufferedSeq > tracked.lastAckedSeq + 1
         ) {
-          tracked.lastAckedSeq = reported.minBufferedSeq - 1;
+          tracked.lastAckedSeq = Math.min(
+            reported.minBufferedSeq - 1,
+            reported.lastSeq,
+          );
         }
         tracked.reattachMaxSeq = Math.max(
           tracked.lastAckedSeq,
           reported.lastSeq,
         );
+        const replaySyncMinVersion = op.replaySyncType !== undefined
+          ? (protocol.clientToServer[op.replaySyncType]?.sinceVersion ??
+            protocol.minVersion)
+          : Number.POSITIVE_INFINITY;
+        const supportsReplaySync = op.replaySyncType !== undefined &&
+          negotiated >= replaySyncMinVersion;
+        tracked.hasReplaySync = supportsReplaySync;
+        if (supportsReplaySync) {
+          tracked.replaying = true;
+          tracked.tailEvictionBoundary = undefined;
+        } else {
+          tracked.replaying = false;
+          if (
+            reported.bufferedCount === 0 &&
+            reported.lastSeq > tracked.lastAckedSeq
+          ) {
+            // Explicit empty buffer on legacy peer: all unacked frames were evicted.
+            tracked.lastAckedSeq = reported.lastSeq;
+            tracked.reattachMaxSeq = reported.lastSeq;
+            tracked.tailEvictionBoundary = undefined;
+          } else if (
+            reported.maxBufferedSeq !== undefined &&
+            reported.maxBufferedSeq < reported.lastSeq
+          ) {
+            tracked.tailEvictionBoundary = Math.max(
+              tracked.lastAckedSeq,
+              reported.maxBufferedSeq,
+            );
+          } else {
+            tracked.tailEvictionBoundary = undefined;
+          }
+        }
+        tracked.reattachAckedSeq = tracked.lastAckedSeq;
         ackedForOp[reported.id] = tracked.lastAckedSeq;
         reattachedForOp.push(reported.id);
         opts.onStreamReattached?.(streamView(tracked));
@@ -2302,6 +2518,38 @@ export function createDuplexServerHub<
     });
   };
 
+  const isStreamSequenceViolation = (
+    stream: {
+      readonly lastAckedSeq: number;
+      readonly reattachMaxSeq: number;
+      readonly hasReplaySync: boolean;
+      readonly replaying: boolean;
+      readonly tailEvictionBoundary: number | undefined;
+    },
+    seq: number,
+  ): boolean => {
+    if (stream.hasReplaySync) {
+      // Exact `DuplexFixed.lean` semantics:
+      // - While `Replaying` (before `replay_sync`), accept monotonic replayed frames.
+      // - Once `Live` (after `replay_sync`), enforce strict `seq === lastAckedSeq + 1`.
+      if (stream.replaying) return false;
+      return seq !== stream.lastAckedSeq + 1;
+    }
+    if (seq === stream.lastAckedSeq + 1) return false;
+    if (seq <= stream.reattachMaxSeq) return false;
+    // For legacy protocols without `replaySync`, only allow jumping across tail-evicted
+    // slots AFTER all surviving buffered frames up to `tailEvictionBoundary` arrived.
+    if (
+      stream.tailEvictionBoundary !== undefined &&
+      stream.lastAckedSeq >= stream.tailEvictionBoundary &&
+      stream.reattachMaxSeq > stream.lastAckedSeq &&
+      seq === stream.reattachMaxSeq + 1
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   const handleOperationFrame = (
     session: InternalPeerSession<TPeerMeta, HelloFrame>,
     conn: InternalTransportConn<TPeerMeta>,
@@ -2402,6 +2650,22 @@ export function createDuplexServerHub<
             continue;
           }
           if (meta.seq <= stream.lastAckedSeq) {
+            if (
+              stream.hasReplaySync &&
+              stream.replaying &&
+              meta.seq > stream.reattachAckedSeq
+            ) {
+              clearConnTimers(conn);
+              try {
+                conn.socket.close(
+                  protocol.closeCodes.SEQUENCE_VIOLATION,
+                  `Non-monotonic replay ${frameType} seq ${meta.seq} after ${stream.lastAckedSeq}`,
+                );
+              } catch {
+                // ignore
+              }
+              return;
+            }
             sendToConn(
               conn,
               op.makeAck(meta.id, stream.lastAckedSeq) as S2CFrame,
@@ -2409,10 +2673,7 @@ export function createDuplexServerHub<
             );
             continue;
           }
-          if (
-            meta.seq !== stream.lastAckedSeq + 1 &&
-            meta.seq > stream.reattachMaxSeq
-          ) {
+          if (isStreamSequenceViolation(stream, meta.seq)) {
             clearConnTimers(conn);
             try {
               conn.socket.close(
@@ -2429,6 +2690,42 @@ export function createDuplexServerHub<
           stream.lastAckedSeq = meta.seq;
           stream.callbacks.onEvent?.(frame);
           sendToConn(conn, op.makeAck(meta.id, meta.seq) as S2CFrame, true);
+        } else if (role === "stream_replay_sync" && op.getReplaySyncMeta) {
+          const meta = op.getReplaySyncMeta(frame);
+          const stream = resumableStreams.get(opKey(opName, meta.id));
+          if (
+            !stream ||
+            stream.peerId !== conn.peerId ||
+            stream.settled ||
+            isEpochStale(stream, meta.epoch)
+          ) {
+            continue;
+          }
+          // Exact `DuplexFixed.serverRecvSync` guard: `replay_sync` is ONLY legal
+          // while `Replaying` and must not regress `syncedSeq < lastAckedSeq`.
+          if (
+            !stream.hasReplaySync ||
+            !stream.replaying ||
+            meta.syncedSeq < stream.lastAckedSeq
+          ) {
+            clearConnTimers(conn);
+            try {
+              conn.socket.close(
+                protocol.closeCodes.SEQUENCE_VIOLATION,
+                `Unexpected ${frameType} (replaying=${stream.replaying}, syncedSeq=${meta.syncedSeq}, lastAckedSeq=${stream.lastAckedSeq})`,
+              );
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          if (meta.syncedSeq > stream.lastAckedSeq) {
+            stream.lastAckedSeq = meta.syncedSeq;
+          }
+          // Collapse `reattachMaxSeq` and enter strict `Live` mode (`DuplexFixed.serverRecvSync`).
+          stream.reattachMaxSeq = stream.lastAckedSeq;
+          stream.tailEvictionBoundary = undefined;
+          stream.replaying = false;
         } else if (role === "stream_child_request" && op.childRpc) {
           const childDef = op.childRpc;
           const meta = childDef.getRequestMeta(frame);
@@ -2514,10 +2811,19 @@ export function createDuplexServerHub<
             );
             continue;
           }
-          if (
-            meta.seq !== stream.lastAckedSeq + 1 &&
-            meta.seq > stream.reattachMaxSeq
-          ) {
+          if (meta.seq <= stream.lastAckedSeq) {
+            clearConnTimers(conn);
+            try {
+              conn.socket.close(
+                protocol.closeCodes.SEQUENCE_VIOLATION,
+                `Out-of-order terminal ${frameType} seq ${meta.seq} (lastAckedSeq=${stream.lastAckedSeq})`,
+              );
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          if (isStreamSequenceViolation(stream, meta.seq)) {
             clearConnTimers(conn);
             try {
               conn.socket.close(
@@ -2554,10 +2860,7 @@ export function createDuplexServerHub<
             );
             continue;
           }
-          if (
-            meta.seq !== stream.lastAckedSeq + 1 &&
-            meta.seq > stream.reattachMaxSeq
-          ) {
+          if (isStreamSequenceViolation(stream, meta.seq)) {
             clearConnTimers(conn);
             try {
               conn.socket.close(
@@ -3271,6 +3574,14 @@ export function createDuplexServerHub<
           metadata: callOpts?.metadata as TStreamMeta,
           lastAckedSeq: 0,
           reattachMaxSeq: 0,
+          reattachAckedSeq: 0,
+          hasReplaySync: op.replaySyncType !== undefined &&
+            conn.negotiatedVersion !== null &&
+            conn.negotiatedVersion >=
+              (protocol.clientToServer[op.replaySyncType]?.sinceVersion ??
+                protocol.minVersion),
+          replaying: false,
+          tailEvictionBoundary: undefined,
           reattached: true,
           settled: false,
           cancelSettleTimer: null,
@@ -3363,6 +3674,10 @@ export function createDuplexServerHub<
           metadata: seed.metadata,
           lastAckedSeq: Math.max(0, seed.lastAckedSeq ?? 0),
           reattachMaxSeq: Math.max(0, seed.lastAckedSeq ?? 0),
+          reattachAckedSeq: Math.max(0, seed.lastAckedSeq ?? 0),
+          hasReplaySync: false,
+          replaying: false,
+          tailEvictionBoundary: undefined,
           reattached: false,
           settled: false,
           cancelSettleTimer: null,
@@ -3691,6 +4006,7 @@ export interface ClientActiveStreamSnapshot<TClientStreamMeta = undefined> {
   readonly id: string;
   readonly lastSeq: number;
   readonly minBufferedSeq?: number | undefined;
+  readonly maxBufferedSeq?: number | undefined;
   readonly epoch?: number | undefined;
   readonly finished: boolean;
   readonly bufferedCount: number;
@@ -3716,6 +4032,7 @@ export interface ClientStreamHandle<
   readonly metadata: TClientStreamMeta;
   readonly lastSeq: number;
   readonly minBufferedSeq: number | undefined;
+  readonly maxBufferedSeq: number | undefined;
   readonly bufferedCount: number;
   readonly finished: boolean;
   emitEvent(build: (seq: number) => TC2SFrame): number;
@@ -4043,6 +4360,7 @@ export function createDuplexClientPeer<
         id: s.id,
         lastSeq: s.nextSeq,
         minBufferedSeq: s.replayBuffer.minBufferedSeq,
+        maxBufferedSeq: s.replayBuffer.maxBufferedSeq,
         epoch: s.epoch,
         finished: s.finished,
         bufferedCount: s.replayBuffer.size,
@@ -4191,6 +4509,24 @@ export function createDuplexClientPeer<
       }
       for (const pendingChild of stream.pendingChildRpcs.values()) {
         sendRaw(pendingChild.frame, true);
+      }
+      const streamOp = protocol.operations[stream.opName];
+      if (
+        streamOp?.kind === "resumable_stream" &&
+        streamOp.replaySyncType !== undefined &&
+        streamOp.makeReplaySync &&
+        negotiatedVersion >=
+          (protocol.clientToServer[streamOp.replaySyncType]?.sinceVersion ??
+            protocol.minVersion)
+      ) {
+        sendRaw(
+          streamOp.makeReplaySync(
+            stream.id,
+            stream.nextSeq,
+            stream.epoch,
+          ) as C2SFrame,
+          true,
+        );
       }
       if (stream.finished && stream.replayBuffer.size === 0) {
         streams.delete(key);
@@ -4408,6 +4744,9 @@ export function createDuplexClientPeer<
           },
           get minBufferedSeq() {
             return stream.replayBuffer.minBufferedSeq;
+          },
+          get maxBufferedSeq() {
+            return stream.replayBuffer.maxBufferedSeq;
           },
           get bufferedCount() {
             return stream.replayBuffer.size;

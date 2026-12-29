@@ -250,9 +250,37 @@ Deno.test("select: the selected type is what the selected value has", () => {
   assertEquals(c.title, "T");
   assertEquals(Object.keys(c).sort(), Object.keys(post).sort());
 
-  // The order of the string does not matter; a name listed twice counts
-  // once, the last selection winning.
+  // The order of the string does not matter; duplicate sibling fields merge
+  // canonically to match the type-level `Selected<T, TNodes>` semantics.
   assertEquals(pick("title,id"), { id: "p1", title: "T" });
+
+  // Theorem 4b (QueryEvolution.lean): duplicate field selection soundness!
+  const dupMerged = pick("author(id),author(name)");
+  assertType<
+    Equal<typeof dupMerged, { author: { id: string; name: string } }>
+  >();
+  assertEquals(dupMerged, { author: { id: "u1", name: "Ada" } });
+
+  const dupWholeFirst = pick("author,author(name)");
+  assertType<
+    Equal<typeof dupWholeFirst, { author: { id: string; name: string } }>
+  >();
+  assertEquals(dupWholeFirst, { author: { id: "u1", name: "Ada" } });
+
+  const dupWholeSecond = pick("author(name),author");
+  assertType<
+    Equal<typeof dupWholeSecond, { author: { id: string; name: string } }>
+  >();
+  assertEquals(dupWholeSecond, { author: { id: "u1", name: "Ada" } });
+
+  const dupNested = pick("comments(by(id)),comments(by(name))");
+  assertType<
+    Equal<
+      typeof dupNested,
+      { comments: { by: { id: string; name: string } }[] }
+    >
+  >();
+  assertEquals(dupNested, { comments: [{ by: { id: "u2", name: "Grace" } }] });
 });
 
 // -----------------------------------------------------------------------------
@@ -351,4 +379,62 @@ Deno.test("selectOf rejects Object.prototype keys like toString and constructor"
   assertEquals(s.safeParse("toString").success, false);
   assertEquals(s.safeParse("constructor").success, false);
   assertEquals(s.safeParse("id,hasOwnProperty").success, false);
+});
+
+Deno.test("selection: ignores inherited Object.prototype keys and handles own __proto__ safely", () => {
+  const plain = { id: "p1", title: "Safe" };
+  const pickedInherited = applySelection(
+    plain,
+    parseSelect("id,toString,constructor,valueOf"),
+  ) as Record<string, unknown>;
+  assertEquals(Object.keys(pickedInherited), ["id"]);
+  assertEquals(Object.hasOwn(pickedInherited, "toString"), false);
+  assertEquals(Object.hasOwn(pickedInherited, "constructor"), false);
+  assertEquals(Object.hasOwn(pickedInherited, "valueOf"), false);
+
+  // JSON.parse produces an own enumerable "__proto__" data property.
+  const withOwnProto = JSON.parse(
+    '{"id":"p1","__proto__":{"polluted":true}}',
+  ) as Record<string, unknown>;
+  const pickedExplicit = applySelection(
+    withOwnProto,
+    parseSelect("id,__proto__"),
+  ) as Record<string, unknown>;
+  assertEquals(Object.getPrototypeOf(pickedExplicit), Object.prototype);
+  assertEquals(Object.hasOwn(pickedExplicit, "__proto__"), true);
+  assertEquals(
+    Object.getOwnPropertyDescriptor(pickedExplicit, "__proto__")?.value,
+    { polluted: true },
+  );
+  assertEquals(({} as Record<string, unknown>).polluted, undefined);
+
+  const pickedWildcard = applySelection(
+    withOwnProto,
+    parseSelect("*,id"),
+  ) as Record<string, unknown>;
+  assertEquals(Object.getPrototypeOf(pickedWildcard), Object.prototype);
+  assertEquals(Object.hasOwn(pickedWildcard, "__proto__"), true);
+  assertEquals(
+    Object.getOwnPropertyDescriptor(pickedWildcard, "__proto__")?.value,
+    { polluted: true },
+  );
+
+  // L1: Type-level `SelectProblem` treats TypeScript tuples as opaque leaf values
+  // (matching runtime `selectionIssues`), rejecting sub-selection into tuple fields!
+  const WithTuple = z.object({
+    id: z.string(),
+    pair: z.tuple([Author, z.number()]),
+  });
+  type WithTuple = z.output<typeof WithTuple>;
+  assertType<
+    Equal<
+      SelectProblem<WithTuple, "pair(id)">,
+      SelectError<'"pair" has no fields to select'>
+    >
+  >();
+  assertEquals(selectionIssues(WithTuple, parseSelect("pair(id)")), [
+    '"pair" has no fields to select',
+  ]);
+  assertType<Equal<SelectProblem<WithTuple, "id,pair">, never>>();
+  assertEquals(selectionIssues(WithTuple, parseSelect("id,pair")), []);
 });

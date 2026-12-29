@@ -7,6 +7,7 @@ import {
   ProtocolConflictError,
   type ProtocolRecord,
   serverProtocol,
+  StepNotAvailableError,
   StepRefusedError,
   type SyncServerProtocolStore,
 } from "./server.ts";
@@ -208,6 +209,170 @@ Deno.test("executeSync: runs synchronously in a single SQLite BEGIN IMMEDIATE tr
     assertEquals(done, { workerId: "w_1", nextEpoch: 2 });
   } finally {
     onBindProofHook = null;
+    db.close();
+  }
+});
+
+Deno.test("executeSync (BasisEngineFixed parity): ABA A->B->A, SQLite basisEpoch persistence, revokeFacts on absent fact, and InvalidResponseError atomicity", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE protocol_state (
+      key TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL
+    );
+  `);
+
+  type SyncPhase = "open" | "closed";
+  interface SyncBasis {
+    readonly rev: string;
+  }
+  interface SyncFacts {
+    readonly checks: { readonly passed: true };
+    readonly approved: { readonly by: string };
+  }
+
+  const proto = serverProtocol<SyncPhase, SyncBasis>()({
+    name: "SyncBasisFixed",
+    basisId: (b) => b.rev,
+    facts: {
+      checks: defineFact(z.object({ passed: z.literal(true) })),
+      approved: defineFact(z.object({ by: z.string() })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({
+        rev: z.string(),
+        withChecks: z.boolean().default(true),
+      }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: { rev: input.rev },
+        facts: input.withChecks
+          ? { checks: { passed: true }, approved: { by: "alice" } }
+          : { approved: { by: "alice" } },
+        response: { ok: true },
+      }),
+    }),
+    move: t.step({
+      name: "move",
+      allowedPhases: ["open"],
+      request: z.object({ rev: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      apply: ({ input }) => ({
+        nextBasis: { rev: input.rev },
+        response: { ok: true },
+      }),
+    }),
+    revokeChecks: t.step({
+      name: "revokeChecks",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      apply: () => ({
+        revokeFacts: ["checks"],
+        response: { ok: true },
+      }),
+    }),
+    commit: t.step({
+      name: "commit",
+      allowedPhases: ["open"],
+      requires: ["checks"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      apply: () => ({
+        nextPhase: "closed",
+        response: { ok: true },
+      }),
+    }),
+    badResponse: t.step({
+      name: "badResponse",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      apply: () => ({
+        nextPhase: "closed",
+        response: { ok: false } as unknown as { readonly ok: true },
+      }),
+    }),
+  }));
+
+  const store: SyncServerProtocolStore<
+    string,
+    SyncPhase,
+    SyncBasis,
+    SyncFacts
+  > = {
+    transactSync(key, fn) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db.prepare(
+          "SELECT record_json FROM protocol_state WHERE key = ?",
+        ).get(key) as { record_json: string } | undefined;
+        const cur = row
+          ? (JSON.parse(row.record_json) as ProtocolRecord<
+            SyncPhase,
+            SyncBasis,
+            SyncFacts
+          >)
+          : null;
+        const { record, result } = fn(cur);
+        if (record === null) {
+          db.prepare("DELETE FROM protocol_state WHERE key = ?").run(key);
+        } else {
+          db.prepare(
+            "INSERT INTO protocol_state(key, record_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET record_json = excluded.record_json",
+          ).run(key, JSON.stringify(record));
+        }
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+
+  const readRecord = (key: string) => {
+    const row = db.prepare(
+      "SELECT record_json FROM protocol_state WHERE key = ?",
+    ).get(key) as { record_json: string };
+    return JSON.parse(row.record_json) as ProtocolRecord<
+      SyncPhase,
+      SyncBasis,
+      SyncFacts
+    >;
+  };
+
+  const engine = createSyncServerProtocolEngine(proto, store);
+  try {
+    // 1. ABA A -> B -> A must NOT resurrect `checks` persisted in SQLite!
+    engine.executeSync("open", "k1", { rev: "sha-A" });
+    assertEquals(readRecord("k1").basisEpoch, 1);
+    engine.executeSync("move", "k1", { rev: "sha-B" });
+    assertEquals(readRecord("k1").basisEpoch, 2);
+    engine.executeSync("move", "k1", { rev: "sha-A" });
+    assertEquals(readRecord("k1").basisEpoch, 3);
+    assertThrows(
+      () => engine.executeSync("commit", "k1", {}),
+      StepNotAvailableError,
+    );
+
+    // 2. Revoking an ABSENT bound fact (`checks`) still bumps `basisEpoch` (1 -> 2)
+    //    and migrates surviving active bound facts (`approved`) to epoch 2!
+    engine.executeSync("open", "k2", { rev: "sha-X", withChecks: false });
+    assertEquals(readRecord("k2").basisEpoch, 1);
+    engine.executeSync("revokeChecks", "k2", {});
+    const afterRevoke = readRecord("k2");
+    assertEquals(afterRevoke.basisEpoch, 2);
+    assertEquals(afterRevoke.facts.approved?.basisEpoch, 2);
+    assertEquals(engine.activeFactsOf(afterRevoke).approved, { by: "alice" });
+
+    // 3. Invalid response rolls back SQLite transaction atomically!
+    assertThrows(() => engine.executeSync("badResponse", "k2", {}));
+    assertEquals(readRecord("k2").phase, "open");
+  } finally {
     db.close();
   }
 });

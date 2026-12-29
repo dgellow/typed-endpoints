@@ -20,6 +20,8 @@ import {
   exceedsUtf8Bytes,
   formatDuplexFuzzReport,
   fuzzDuplexProtocol,
+  parseDuplexInboundFrame,
+  prepareDuplexOutboundFrame,
   PriorityReplayBuffer,
   resumableRpc,
   resumableStream,
@@ -1490,4 +1492,1269 @@ Deno.test("fuzzDuplexProtocol: 30 adversarial walks across drops, priority evict
   assert(report.faultCounts.priority_eviction_burst === 30);
   assert(report.faultCounts.durable_outbox_retry_and_restart === 30);
   assert(report.faultCounts.event_loop_stall_vs_timeout_4006 === 30);
+});
+
+Deno.test("duplex (DuplexFixed Theorem 10): tail priority eviction & in-RTT replaySync barrier avoid false 4005", async () => {
+  const SyncProto = defineDuplexProtocol({
+    name: "TailEvictionSyncProto",
+    minVersion: 1,
+    maxVersion: 2,
+    clientToServer: {
+      hello: {
+        schema: z.strictObject({
+          type: z.literal("hello"),
+          protocolVersion: z.number().int().positive(),
+          peerId: z.string().min(1),
+          activeTurns: z.array(z.strictObject({
+            id: z.string().min(1),
+            epoch: z.number().int().positive(),
+            lastSeq: z.number().int().nonnegative(),
+            minBufferedSeq: z.number().int().positive().optional(),
+          })).optional(),
+        }),
+      },
+      turn_event: {
+        schema: z.strictObject({
+          type: z.literal("turn_event"),
+          turnId: z.string().min(1),
+          epoch: z.number().int().positive(),
+          seq: z.number().int().positive(),
+          kind: z.enum(["step", "stderr"]),
+        }),
+      },
+      turn_replay_sync: {
+        schema: z.strictObject({
+          type: z.literal("turn_replay_sync"),
+          turnId: z.string().min(1),
+          epoch: z.number().int().positive(),
+          syncedSeq: z.number().int().nonnegative(),
+        }),
+      },
+      turn_complete: {
+        schema: z.strictObject({
+          type: z.literal("turn_complete"),
+          turnId: z.string().min(1),
+          epoch: z.number().int().positive(),
+          seq: z.number().int().positive(),
+        }),
+      },
+    },
+    serverToClient: {
+      welcome: {
+        schema: z.strictObject({
+          type: z.literal("welcome"),
+          serverProtocolVersion: z.number().int().positive(),
+          peerId: z.string().min(1),
+          ackedTurnSeqs: z.record(z.string(), z.number().int().nonnegative()),
+        }),
+      },
+      start_turn: {
+        schema: z.strictObject({
+          type: z.literal("start_turn"),
+          turnId: z.string().min(1),
+          epoch: z.number().int().positive(),
+        }),
+      },
+      turn_ack: {
+        schema: z.strictObject({
+          type: z.literal("turn_ack"),
+          turnId: z.string().min(1),
+          seq: z.number().int().nonnegative(),
+        }),
+      },
+    },
+    handshake: {
+      helloType: "hello",
+      welcomeType: "welcome",
+      extractHello: (h) => ({
+        peerId: h.peerId,
+        protocolVersion: h.protocolVersion,
+        activeStreams: { turns: h.activeTurns ?? [] },
+      }),
+      extractWelcome: (w) => ({
+        peerId: w.peerId,
+        protocolVersion: w.serverProtocolVersion,
+        ackedStreamSeqs: { turns: w.ackedTurnSeqs },
+      }),
+    },
+    operations: {
+      turns: resumableStream({
+        requestType: "start_turn",
+        eventType: "turn_event",
+        completeType: "turn_complete",
+        ackType: "turn_ack",
+        replaySyncType: "turn_replay_sync",
+        getRequestMeta: (m) => ({ id: m.turnId, epoch: m.epoch }),
+        getEventMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+        getCompleteMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+        getAckMeta: (m) => ({ id: m.turnId, seq: m.seq }),
+        makeAck: (id, seq) => ({ type: "turn_ack", turnId: id, seq }),
+        getReplaySyncMeta: (m) => ({
+          id: m.turnId,
+          syncedSeq: m.syncedSeq,
+          epoch: m.epoch,
+        }),
+        makeReplaySync: (id, syncedSeq, epoch) => ({
+          type: "turn_replay_sync",
+          turnId: id,
+          epoch: epoch ?? 1,
+          syncedSeq,
+        }),
+      }),
+    },
+  });
+
+  const delivered: string[] = [];
+  const hub = createDuplexServerHub({
+    protocol: SyncProto,
+    pingIntervalMs: 0,
+    buildWelcome: ({ peerId, negotiatedVersion, ackedStreamSeqs }) => ({
+      type: "welcome" as const,
+      serverProtocolVersion: negotiatedVersion,
+      peerId,
+      ackedTurnSeqs: ackedStreamSeqs.turns ?? {},
+    }),
+  });
+  // Buffer capacity = 1 so low-priority tail frames (`stderr`) are immediately evicted!
+  const peer = createDuplexClientPeer({
+    protocol: SyncProto,
+    maxReplayFramesPerStream: 1,
+    replayEvictionPriorities: [
+      (f) => f.type === "turn_event" && f.kind === "stderr",
+    ],
+    enableWatchdogTimer: false,
+  });
+
+  try {
+    const pair1 = createInMemoryDuplexSocketPair();
+    hub.attachSocket({ peerId: "p1", meta: undefined }, pair1.server);
+    peer.attachSocket(pair1.client, () => ({
+      type: "hello",
+      protocolVersion: 2,
+      peerId: "p1",
+      activeTurns: [],
+    }));
+    await flushMicrotasks();
+
+    const stream = peer.openStream("turns", {
+      id: "t1",
+      epoch: 1,
+      metadata: undefined,
+    });
+    const turnPromise = hub.callResumableStream(
+      "p1",
+      "turns",
+      { type: "start_turn", turnId: "t1", epoch: 1 },
+      {
+        onEvent: (ev) => {
+          if (ev.type === "turn_event") delivered.push(`${ev.seq}:${ev.kind}`);
+        },
+      },
+    );
+
+    // Disconnect before emitting frames!
+    pair1.server.close(1012, "drop");
+    await flushMicrotasks();
+
+    // 1. Pre-hello tail eviction: emit seq=1 (step, kept) then seq=2 (stderr, evicted from tail!).
+    stream.emitEvent((seq) => ({
+      type: "turn_event",
+      turnId: "t1",
+      epoch: 1,
+      seq,
+      kind: "step",
+    }));
+    stream.emitEvent((seq) => ({
+      type: "turn_event",
+      turnId: "t1",
+      epoch: 1,
+      seq,
+      kind: "stderr",
+    }));
+    assertEquals(stream.lastSeq, 2);
+    assertEquals(stream.bufferedCount, 1);
+
+    // 2. Reconnect, pause server welcome delivery so we can trigger IN-RTT tail eviction
+    //    (emit seq=3 stderr and evict it during the hello <-> welcome RTT)!
+    const pair2 = createInMemoryDuplexSocketPair();
+    const heldS2C: string[] = [];
+    const origServerSend = pair2.server.send.bind(pair2.server);
+    pair2.server.send = (data: string) => {
+      heldS2C.push(data);
+    };
+    hub.attachSocket({ peerId: "p1", meta: undefined }, pair2.server);
+    peer.attachSocket(pair2.client, (snap) => ({
+      type: "hello",
+      protocolVersion: 2,
+      peerId: "p1",
+      activeTurns: (snap.activeStreams.turns ?? []).map((s) => ({
+        id: s.id,
+        epoch: s.epoch ?? 1,
+        lastSeq: s.lastSeq,
+        ...(s.minBufferedSeq !== undefined
+          ? { minBufferedSeq: s.minBufferedSeq }
+          : {}),
+      })),
+    }));
+    await flushMicrotasks();
+
+    // While welcome is still in flight, emit seq=3 (stderr -> evicted!) so nextSeq=3 > hello.lastSeq=2!
+    stream.emitEvent((seq) => ({
+      type: "turn_event",
+      turnId: "t1",
+      epoch: 1,
+      seq,
+      kind: "stderr",
+    }));
+    assertEquals(stream.lastSeq, 3);
+
+    // Release welcome -> client drains [1], sends `turn_replay_sync(syncedSeq=3)`, opens welcomed!
+    pair2.server.send = origServerSend;
+    for (const msg of heldS2C) origServerSend(msg);
+    await flushMicrotasks();
+
+    // Emit live seq=4 (step) and seq=5 (complete): ZERO 4005 sequence violations!
+    stream.emitEvent((seq) => ({
+      type: "turn_event",
+      turnId: "t1",
+      epoch: 1,
+      seq,
+      kind: "step",
+    }));
+    stream.emitComplete((seq) => ({
+      type: "turn_complete",
+      turnId: "t1",
+      epoch: 1,
+      seq,
+    }));
+    await turnPromise;
+    assertEquals(pair2.serverCloseEvents.length, 0);
+    assertEquals(delivered, ["1:step", "4:step"]);
+  } finally {
+    peer.close();
+    hub.close();
+  }
+});
+
+Deno.test("duplex (QueryEvolution Theorem 5): onOlderPeer omit_if_default rejects semantic drift and omit refuses wire-required fields", () => {
+  const catalog = {
+    deploy: {
+      schema: z.strictObject({
+        type: z.literal("deploy"),
+        dryRun: z.boolean().default(false),
+        requiredV2: z.string(),
+      }),
+      fields: {
+        dryRun: { sinceVersion: 2, onOlderPeer: "omit_if_default" as const },
+        requiredV2: { sinceVersion: 2, onOlderPeer: "omit" as const },
+      },
+    },
+  };
+
+  // Default value (`dryRun: false`) cleanly omits on v1 peer when required field is omitted from test catalog:
+  const safeCatalog = {
+    deploy: {
+      schema: z.strictObject({
+        type: z.literal("deploy"),
+        dryRun: z.boolean().default(false),
+      }),
+      fields: {
+        dryRun: { sinceVersion: 2, onOlderPeer: "omit_if_default" as const },
+      },
+    },
+  };
+  const okDowngrade = prepareDuplexOutboundFrame(
+    safeCatalog,
+    { type: "deploy", dryRun: false },
+    { negotiatedVersion: 1 },
+  );
+  assertEquals(okDowngrade.ok, true);
+  if (okDowngrade.ok) {
+    assertEquals(JSON.parse(okDowngrade.serialized), { type: "deploy" });
+  }
+
+  // Non-default value (`dryRun: true`) MUST fail closed with DuplexVersionError on v1 peer!
+  const unsafeDowngrade = prepareDuplexOutboundFrame(
+    safeCatalog,
+    { type: "deploy", dryRun: true },
+    { negotiatedVersion: 1 },
+  );
+  assertEquals(unsafeDowngrade.ok, false);
+  if (!unsafeDowngrade.ok) {
+    assertInstanceOf(unsafeDowngrade.error, DuplexVersionError);
+  }
+
+  // `onOlderPeer: "omit"` on a wire-required field MUST fail closed with DuplexVersionError!
+  const unsafeRequired = prepareDuplexOutboundFrame(
+    catalog,
+    { type: "deploy", dryRun: false, requiredV2: "must-keep" },
+    { negotiatedVersion: 1 },
+  );
+  assertEquals(unsafeRequired.ok, false);
+  if (!unsafeRequired.ok) {
+    assertInstanceOf(unsafeRequired.error, DuplexVersionError);
+  }
+
+  // Finding 3 + 8: `validateOutbound: true` MUST validate BEFORE version downgrade so Zod
+  // `.default(false)` never re-injects stripped v2 fields, and `.nullable()` unwraps cleanly!
+  const nullableDefaultCatalog = {
+    deploy: {
+      schema: z.strictObject({
+        type: z.literal("deploy"),
+        dryRun: z.boolean().default(false).nullable(),
+        extraNote: z.string().optional(),
+      }),
+      fields: {
+        dryRun: { sinceVersion: 2, onOlderPeer: "omit_if_default" as const },
+        extraNote: { sinceVersion: 2, onOlderPeer: "omit" as const },
+      },
+    },
+  };
+  const okValidated = prepareDuplexOutboundFrame(
+    nullableDefaultCatalog,
+    { type: "deploy", dryRun: false },
+    { negotiatedVersion: 1, validateOutbound: true },
+  );
+  assertEquals(okValidated.ok, true);
+  if (okValidated.ok) {
+    assertEquals(JSON.parse(okValidated.serialized), { type: "deploy" });
+  }
+  const rejectNull = prepareDuplexOutboundFrame(
+    nullableDefaultCatalog,
+    { type: "deploy", dryRun: null },
+    { negotiatedVersion: 1, validateOutbound: true },
+  );
+  assertEquals(rejectNull.ok, false);
+  if (!rejectNull.ok) {
+    assertInstanceOf(rejectNull.error, DuplexVersionError);
+  }
+  const rejectTrue = prepareDuplexOutboundFrame(
+    nullableDefaultCatalog,
+    { type: "deploy", dryRun: true },
+    { negotiatedVersion: 1, validateOutbound: true },
+  );
+  assertEquals(rejectTrue.ok, false);
+  if (!rejectTrue.ok) {
+    assertInstanceOf(rejectTrue.error, DuplexVersionError);
+  }
+
+  // Finding 8: Inbound v2 fields received on a v1 connection MUST fail closed regardless of `onOlderPeer`.
+  const inboundV2Omit = parseDuplexInboundFrame(
+    nullableDefaultCatalog,
+    JSON.stringify({ type: "deploy", extraNote: "sneaky-v2" }),
+    { negotiatedVersion: 1 },
+  );
+  assertEquals(inboundV2Omit.ok, false);
+  if (!inboundV2Omit.ok) {
+    assertEquals(inboundV2Omit.reason, "version_violation");
+  }
+  const inboundV2OmitIfDefault = parseDuplexInboundFrame(
+    nullableDefaultCatalog,
+    JSON.stringify({ type: "deploy", dryRun: false }),
+    { negotiatedVersion: 1 },
+  );
+  assertEquals(inboundV2OmitIfDefault.ok, false);
+  if (!inboundV2OmitIfDefault.ok) {
+    assertEquals(inboundV2OmitIfDefault.reason, "version_violation");
+  }
+});
+
+Deno.test("duplex (review hardening Finding 4): rejects skipped-replay loophole and enforces strict Live seq after replaySync", async () => {
+  // Part A: Legacy (no `replaySync`) protocol — skipping unevicted buffered frames
+  // `[1, 2, 3]` straight to `seq = 4` MUST trigger `4005` (`SEQUENCE_VIOLATION`)!
+  {
+    const LegacyProto = defineDuplexProtocol({
+      name: "LegacySkipGuardProto",
+      minVersion: 1,
+      maxVersion: 1,
+      clientToServer: {
+        hello: {
+          schema: z.strictObject({
+            type: z.literal("hello"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            activeTurns: z.array(
+              z.strictObject({
+                id: z.string().min(1),
+                epoch: z.number().int().positive(),
+                lastSeq: z.number().int().nonnegative(),
+                minBufferedSeq: z.number().int().positive().optional(),
+                maxBufferedSeq: z.number().int().positive().optional(),
+              }),
+            ).default([]),
+          }),
+        },
+        turn_event: {
+          schema: z.strictObject({
+            type: z.literal("turn_event"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+        turn_complete: {
+          schema: z.strictObject({
+            type: z.literal("turn_complete"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+      },
+      serverToClient: {
+        welcome: {
+          schema: z.strictObject({
+            type: z.literal("welcome"),
+            serverProtocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            ackedTurnSeqs: z.record(z.string(), z.number().int().nonnegative()),
+          }),
+        },
+        start_turn: {
+          schema: z.strictObject({
+            type: z.literal("start_turn"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+          }),
+        },
+        turn_ack: {
+          schema: z.strictObject({
+            type: z.literal("turn_ack"),
+            turnId: z.string().min(1),
+            seq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      handshake: {
+        helloType: "hello",
+        welcomeType: "welcome",
+        extractHello: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.protocolVersion,
+          activeStreams: { turns: m.activeTurns },
+        }),
+        extractWelcome: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.serverProtocolVersion,
+          ackedStreamSeqs: { turns: m.ackedTurnSeqs },
+        }),
+      },
+      operations: {
+        turns: resumableStream({
+          requestType: "start_turn",
+          eventType: "turn_event",
+          completeType: "turn_complete",
+          ackType: "turn_ack",
+          getRequestMeta: (m) => ({ id: m.turnId, epoch: m.epoch }),
+          getEventMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+          getCompleteMeta: (m) => ({
+            id: m.turnId,
+            seq: m.seq,
+            epoch: m.epoch,
+          }),
+          getAckMeta: (m) => ({ id: m.turnId, seq: m.seq }),
+          makeAck: (id, seq) => ({
+            type: "turn_ack" as const,
+            turnId: id,
+            seq,
+          }),
+        }),
+      },
+    });
+
+    const hub = createDuplexServerHub({
+      protocol: LegacyProto,
+      pingIntervalMs: 0,
+      buildWelcome: ({ peerId, negotiatedVersion, ackedStreamSeqs }) => ({
+        type: "welcome" as const,
+        serverProtocolVersion: negotiatedVersion,
+        peerId,
+        ackedTurnSeqs: ackedStreamSeqs.turns ?? {},
+      }),
+    });
+    const pair1 = createInMemoryDuplexSocketPair();
+    try {
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair1.server);
+      pair1.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+
+      const turnPromise = hub.callResumableStream("p1", "turns", {
+        type: "start_turn",
+        turnId: "t1",
+        epoch: 1,
+      });
+      await flushMicrotasks();
+      pair1.server.close(1012, "drop");
+      await flushMicrotasks();
+
+      // Reconnect declaring `lastSeq: 3, minBufferedSeq: 1, maxBufferedSeq: 3` (none evicted!),
+      // then jump directly to `seq: 4` skipping `[1, 2, 3]`: server MUST close with 4005!
+      const pair2 = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair2.server);
+      pair2.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: [{
+          id: "t1",
+          epoch: 1,
+          lastSeq: 3,
+          minBufferedSeq: 1,
+          maxBufferedSeq: 3,
+        }],
+      }));
+      await flushMicrotasks();
+      pair2.client.send(JSON.stringify({
+        type: "turn_event",
+        turnId: "t1",
+        epoch: 1,
+        seq: 4,
+      }));
+      await flushMicrotasks();
+
+      assertEquals(pair2.serverCloseEvents.length, 1);
+      assertEquals(
+        pair2.serverCloseEvents[0]!.code,
+        DUPLEX_CLOSE_CODES.SEQUENCE_VIOLATION,
+      );
+      hub.close();
+      await assertRejects(() => turnPromise);
+    } finally {
+      hub.close();
+    }
+  }
+
+  // Part B: `replaySync` protocol — (1) `makeReplaySync` sent unconditionally even when
+  // `nextSeq === ackedSeq`, and (2) once in `Live`, a gap (`seq = 2` after `syncedSeq = 0`)
+  // MUST fail with `4005`!
+  {
+    const SyncProto = defineDuplexProtocol({
+      name: "StrictLiveReplaySyncProto",
+      minVersion: 1,
+      maxVersion: 1,
+      clientToServer: {
+        hello: {
+          schema: z.strictObject({
+            type: z.literal("hello"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            activeTurns: z.array(
+              z.strictObject({
+                id: z.string().min(1),
+                epoch: z.number().int().positive(),
+                lastSeq: z.number().int().nonnegative(),
+              }),
+            ).default([]),
+          }),
+        },
+        turn_event: {
+          schema: z.strictObject({
+            type: z.literal("turn_event"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+        turn_complete: {
+          schema: z.strictObject({
+            type: z.literal("turn_complete"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+        turn_replay_sync: {
+          schema: z.strictObject({
+            type: z.literal("turn_replay_sync"),
+            turnId: z.string().min(1),
+            syncedSeq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      serverToClient: {
+        welcome: {
+          schema: z.strictObject({
+            type: z.literal("welcome"),
+            serverProtocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            ackedTurnSeqs: z.record(z.string(), z.number().int().nonnegative()),
+          }),
+        },
+        start_turn: {
+          schema: z.strictObject({
+            type: z.literal("start_turn"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+          }),
+        },
+        turn_ack: {
+          schema: z.strictObject({
+            type: z.literal("turn_ack"),
+            turnId: z.string().min(1),
+            seq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      handshake: {
+        helloType: "hello",
+        welcomeType: "welcome",
+        extractHello: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.protocolVersion,
+          activeStreams: { turns: m.activeTurns },
+        }),
+        extractWelcome: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.serverProtocolVersion,
+          ackedStreamSeqs: { turns: m.ackedTurnSeqs },
+        }),
+      },
+      operations: {
+        turns: resumableStream({
+          requestType: "start_turn",
+          eventType: "turn_event",
+          completeType: "turn_complete",
+          ackType: "turn_ack",
+          replaySyncType: "turn_replay_sync",
+          getRequestMeta: (m) => ({ id: m.turnId, epoch: m.epoch }),
+          getEventMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+          getCompleteMeta: (m) => ({
+            id: m.turnId,
+            seq: m.seq,
+            epoch: m.epoch,
+          }),
+          getAckMeta: (m) => ({ id: m.turnId, seq: m.seq }),
+          makeAck: (id, seq) => ({
+            type: "turn_ack" as const,
+            turnId: id,
+            seq,
+          }),
+          getReplaySyncMeta: (m) => ({
+            id: m.turnId,
+            syncedSeq: m.syncedSeq,
+          }),
+          makeReplaySync: (id, syncedSeq) => ({
+            type: "turn_replay_sync" as const,
+            turnId: id,
+            syncedSeq,
+          }),
+        }),
+      },
+    });
+
+    const hub = createDuplexServerHub({
+      protocol: SyncProto,
+      pingIntervalMs: 0,
+      buildWelcome: ({ peerId, negotiatedVersion, ackedStreamSeqs }) => ({
+        type: "welcome" as const,
+        serverProtocolVersion: negotiatedVersion,
+        peerId,
+        ackedTurnSeqs: ackedStreamSeqs.turns ?? {},
+      }),
+    });
+    const peer = createDuplexClientPeer({
+      protocol: SyncProto,
+      enableWatchdogTimer: false,
+    });
+    const pair1 = createInMemoryDuplexSocketPair();
+    try {
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair1.server);
+      peer.attachSocket(pair1.client, () => ({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+
+      peer.openStream("turns", {
+        id: "t1",
+        epoch: 1,
+        metadata: undefined,
+      });
+      const turnPromise = hub.callResumableStream("p1", "turns", {
+        type: "start_turn",
+        turnId: "t1",
+        epoch: 1,
+      });
+      await flushMicrotasks();
+
+      // Disconnect with zero frames emitted (`nextSeq === ackedSeq === 0`).
+      pair1.server.close(1012, "drop");
+      await flushMicrotasks();
+
+      // Reconnect: peer MUST still send `turn_replay_sync(syncedSeq: 0)` to move server to Live!
+      const pair2 = createInMemoryDuplexSocketPair();
+      const sentByClient: unknown[] = [];
+      const origClientSend = pair2.client.send.bind(pair2.client);
+      pair2.client.send = (data: string) => {
+        sentByClient.push(JSON.parse(data));
+        origClientSend(data);
+      };
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair2.server);
+      peer.attachSocket(pair2.client, (snap) => ({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: (snap.activeStreams.turns ?? []).map((s) => ({
+          id: s.id,
+          epoch: s.epoch ?? 1,
+          lastSeq: s.lastSeq,
+        })),
+      }));
+      await flushMicrotasks();
+
+      assert(
+        sentByClient.some((m) =>
+          (m as { type?: string; syncedSeq?: number }).type ===
+            "turn_replay_sync" &&
+          (m as { syncedSeq?: number }).syncedSeq === 0
+        ),
+        "client must emit replaySync barrier even when nextSeq === ackedSeq",
+      );
+
+      // Now server is in Live with lastAckedSeq = 0; injecting a gap (`seq = 2`) MUST close with 4005!
+      origClientSend(JSON.stringify({
+        type: "turn_event",
+        turnId: "t1",
+        epoch: 1,
+        seq: 2,
+      }));
+      await flushMicrotasks();
+      assertEquals(pair2.serverCloseEvents.length, 1);
+      assertEquals(
+        pair2.serverCloseEvents[0]!.code,
+        DUPLEX_CLOSE_CODES.SEQUENCE_VIOLATION,
+      );
+      hub.close();
+      await assertRejects(() => turnPromise);
+    } finally {
+      peer.close();
+      hub.close();
+    }
+  }
+});
+
+Deno.test("duplex (second-pass hardening C1/H2/M3): legacy hello without min/maxBufferedSeq preserves frames, replaySync version/Live/monotonic guards, and validateOutbound default handling", async () => {
+  // C1: Legacy protocol whose `hello` activeTurns only transmits `{ id, epoch, lastSeq }`
+  // (omitting optional `minBufferedSeq` / `maxBufferedSeq`) MUST NOT drop unacked buffered
+  // events or terminal complete frames on reconnect!
+  {
+    const MinimalHelloProto = defineDuplexProtocol({
+      name: "MinimalHelloLegacyProto",
+      minVersion: 1,
+      maxVersion: 1,
+      clientToServer: {
+        hello: {
+          schema: z.strictObject({
+            type: z.literal("hello"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            activeTurns: z.array(
+              z.strictObject({
+                id: z.string().min(1),
+                epoch: z.number().int().positive(),
+                lastSeq: z.number().int().nonnegative(),
+              }),
+            ).default([]),
+          }),
+        },
+        turn_event: {
+          schema: z.strictObject({
+            type: z.literal("turn_event"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+            text: z.string(),
+          }),
+        },
+        turn_complete: {
+          schema: z.strictObject({
+            type: z.literal("turn_complete"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+      },
+      serverToClient: {
+        welcome: {
+          schema: z.strictObject({
+            type: z.literal("welcome"),
+            serverProtocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            ackedTurnSeqs: z.record(z.string(), z.number().int().nonnegative()),
+          }),
+        },
+        start_turn: {
+          schema: z.strictObject({
+            type: z.literal("start_turn"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+          }),
+        },
+        turn_ack: {
+          schema: z.strictObject({
+            type: z.literal("turn_ack"),
+            turnId: z.string().min(1),
+            seq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      handshake: {
+        helloType: "hello",
+        welcomeType: "welcome",
+        extractHello: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.protocolVersion,
+          activeStreams: { turns: m.activeTurns },
+        }),
+        extractWelcome: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.serverProtocolVersion,
+          ackedStreamSeqs: { turns: m.ackedTurnSeqs },
+        }),
+      },
+      operations: {
+        turns: resumableStream({
+          requestType: "start_turn",
+          eventType: "turn_event",
+          completeType: "turn_complete",
+          ackType: "turn_ack",
+          getRequestMeta: (m) => ({ id: m.turnId, epoch: m.epoch }),
+          getEventMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+          getCompleteMeta: (m) => ({
+            id: m.turnId,
+            seq: m.seq,
+            epoch: m.epoch,
+          }),
+          getAckMeta: (m) => ({ id: m.turnId, seq: m.seq }),
+          makeAck: (id, seq) => ({
+            type: "turn_ack" as const,
+            turnId: id,
+            seq,
+          }),
+        }),
+      },
+    });
+
+    const delivered: string[] = [];
+    const hub = createDuplexServerHub({
+      protocol: MinimalHelloProto,
+      pingIntervalMs: 0,
+      buildWelcome: ({ peerId, negotiatedVersion, ackedStreamSeqs }) => ({
+        type: "welcome" as const,
+        serverProtocolVersion: negotiatedVersion,
+        peerId,
+        ackedTurnSeqs: ackedStreamSeqs.turns ?? {},
+      }),
+    });
+    const peer = createDuplexClientPeer({
+      protocol: MinimalHelloProto,
+      enableWatchdogTimer: false,
+    });
+    try {
+      const pair1 = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair1.server);
+      peer.attachSocket(pair1.client, () => ({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+
+      const stream = peer.openStream("turns", {
+        id: "t1",
+        epoch: 1,
+        metadata: undefined,
+      });
+      const turnPromise = hub.callResumableStream(
+        "p1",
+        "turns",
+        { type: "start_turn", turnId: "t1", epoch: 1 },
+        {
+          onEvent: (ev) => {
+            if (ev.type === "turn_event") {
+              delivered.push(`${ev.seq}:${ev.text}`);
+            }
+          },
+        },
+      );
+      await flushMicrotasks();
+
+      // Disconnect, buffer 2 events + terminal complete while disconnected!
+      pair1.server.close(1012, "drop");
+      await flushMicrotasks();
+      stream.emitEvent((seq) => ({
+        type: "turn_event",
+        turnId: "t1",
+        epoch: 1,
+        seq,
+        text: "a",
+      }));
+      stream.emitEvent((seq) => ({
+        type: "turn_event",
+        turnId: "t1",
+        epoch: 1,
+        seq,
+        text: "b",
+      }));
+      stream.emitComplete((seq) => ({
+        type: "turn_complete",
+        turnId: "t1",
+        epoch: 1,
+        seq,
+      }));
+
+      // Reconnect sending ONLY `{ id, epoch, lastSeq }` (no min/maxBufferedSeq)!
+      const pair2 = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "p1", meta: undefined }, pair2.server);
+      peer.attachSocket(pair2.client, (snap) => ({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "p1",
+        activeTurns: (snap.activeStreams.turns ?? []).map((s) => ({
+          id: s.id,
+          epoch: s.epoch ?? 1,
+          lastSeq: s.lastSeq,
+        })),
+      }));
+      await flushMicrotasks();
+
+      const done = await turnPromise as {
+        readonly type: "turn_complete";
+        readonly seq: number;
+      };
+      assertEquals(done.seq, 3);
+      assertEquals(delivered, ["1:a", "2:b"]);
+    } finally {
+      peer.close();
+      hub.close();
+    }
+  }
+
+  // H2: (a) rolling-upgrade v1 peer when `replaySyncType` has `sinceVersion: 2` still enforces 4005,
+  //     (b) `stream_replay_sync` in `Live` mode triggers `4005`,
+  //     (c) non-monotonic replay (`[seq=5, seq=3]`) while `Replaying` triggers `4005`.
+  {
+    const RollingSyncProto = defineDuplexProtocol({
+      name: "RollingReplaySyncProto",
+      minVersion: 1,
+      maxVersion: 2,
+      clientToServer: {
+        hello: {
+          schema: z.strictObject({
+            type: z.literal("hello"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            activeTurns: z.array(
+              z.strictObject({
+                id: z.string().min(1),
+                epoch: z.number().int().positive(),
+                lastSeq: z.number().int().nonnegative(),
+              }),
+            ).default([]),
+          }),
+        },
+        turn_event: {
+          schema: z.strictObject({
+            type: z.literal("turn_event"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+        turn_complete: {
+          schema: z.strictObject({
+            type: z.literal("turn_complete"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+            seq: z.number().int().positive(),
+          }),
+        },
+        turn_replay_sync: {
+          sinceVersion: 2,
+          schema: z.strictObject({
+            type: z.literal("turn_replay_sync"),
+            turnId: z.string().min(1),
+            syncedSeq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      serverToClient: {
+        welcome: {
+          schema: z.strictObject({
+            type: z.literal("welcome"),
+            serverProtocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+            ackedTurnSeqs: z.record(z.string(), z.number().int().nonnegative()),
+          }),
+        },
+        start_turn: {
+          schema: z.strictObject({
+            type: z.literal("start_turn"),
+            turnId: z.string().min(1),
+            epoch: z.number().int().positive(),
+          }),
+        },
+        turn_ack: {
+          schema: z.strictObject({
+            type: z.literal("turn_ack"),
+            turnId: z.string().min(1),
+            seq: z.number().int().nonnegative(),
+          }),
+        },
+      },
+      handshake: {
+        helloType: "hello",
+        welcomeType: "welcome",
+        extractHello: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.protocolVersion,
+          activeStreams: { turns: m.activeTurns },
+        }),
+        extractWelcome: (m) => ({
+          peerId: m.peerId,
+          protocolVersion: m.serverProtocolVersion,
+          ackedStreamSeqs: { turns: m.ackedTurnSeqs },
+        }),
+      },
+      operations: {
+        turns: resumableStream({
+          requestType: "start_turn",
+          eventType: "turn_event",
+          completeType: "turn_complete",
+          ackType: "turn_ack",
+          replaySyncType: "turn_replay_sync",
+          getRequestMeta: (m) => ({ id: m.turnId, epoch: m.epoch }),
+          getEventMeta: (m) => ({ id: m.turnId, seq: m.seq, epoch: m.epoch }),
+          getCompleteMeta: (m) => ({
+            id: m.turnId,
+            seq: m.seq,
+            epoch: m.epoch,
+          }),
+          getAckMeta: (m) => ({ id: m.turnId, seq: m.seq }),
+          makeAck: (id, seq) => ({
+            type: "turn_ack" as const,
+            turnId: id,
+            seq,
+          }),
+          getReplaySyncMeta: (m) => ({
+            id: m.turnId,
+            syncedSeq: m.syncedSeq,
+          }),
+          makeReplaySync: (id, syncedSeq) => ({
+            type: "turn_replay_sync" as const,
+            turnId: id,
+            syncedSeq,
+          }),
+        }),
+      },
+    });
+
+    // H2a: v1 peer reconnect does NOT enter `replaying` forever -> gap `seq = 5` closes with 4005!
+    const hub = createDuplexServerHub({
+      protocol: RollingSyncProto,
+      pingIntervalMs: 0,
+      buildWelcome: ({ peerId, negotiatedVersion, ackedStreamSeqs }) => ({
+        type: "welcome" as const,
+        serverProtocolVersion: negotiatedVersion,
+        peerId,
+        ackedTurnSeqs: ackedStreamSeqs.turns ?? {},
+      }),
+    });
+    try {
+      const p1a = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "v1-peer", meta: undefined }, p1a.server);
+      p1a.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "v1-peer",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+      const tV1 = hub.callResumableStream("v1-peer", "turns", {
+        type: "start_turn",
+        turnId: "t-v1",
+        epoch: 1,
+      });
+      await flushMicrotasks();
+      p1a.server.close(1012, "drop");
+      await flushMicrotasks();
+
+      const p1b = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "v1-peer", meta: undefined }, p1b.server);
+      p1b.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        peerId: "v1-peer",
+        activeTurns: [{ id: "t-v1", epoch: 1, lastSeq: 0 }],
+      }));
+      await flushMicrotasks();
+      p1b.client.send(JSON.stringify({
+        type: "turn_event",
+        turnId: "t-v1",
+        epoch: 1,
+        seq: 5,
+      }));
+      await flushMicrotasks();
+      assertEquals(
+        p1b.serverCloseEvents[0]?.code,
+        DUPLEX_CLOSE_CODES.SEQUENCE_VIOLATION,
+      );
+
+      // H2b: v2 peer in Live mode sending forged `turn_replay_sync(9999)` closes with 4005!
+      const p2a = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "v2-live", meta: undefined }, p2a.server);
+      p2a.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 2,
+        peerId: "v2-live",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+      const tV2Live = hub.callResumableStream("v2-live", "turns", {
+        type: "start_turn",
+        turnId: "t-live",
+        epoch: 1,
+      });
+      await flushMicrotasks();
+      p2a.client.send(JSON.stringify({
+        type: "turn_replay_sync",
+        turnId: "t-live",
+        syncedSeq: 9999,
+      }));
+      await flushMicrotasks();
+      assertEquals(
+        p2a.serverCloseEvents[0]?.code,
+        DUPLEX_CLOSE_CODES.SEQUENCE_VIOLATION,
+      );
+
+      // H2c: v2 peer sending non-monotonic `[seq=5, seq=3]` while `Replaying` closes with 4005!
+      const p2b1 = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "v2-mono", meta: undefined }, p2b1.server);
+      p2b1.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 2,
+        peerId: "v2-mono",
+        activeTurns: [],
+      }));
+      await flushMicrotasks();
+      const tV2Mono = hub.callResumableStream("v2-mono", "turns", {
+        type: "start_turn",
+        turnId: "t-mono",
+        epoch: 1,
+      });
+      await flushMicrotasks();
+      p2b1.server.close(1012, "drop");
+      await flushMicrotasks();
+      const p2b2 = createInMemoryDuplexSocketPair();
+      hub.attachSocket({ peerId: "v2-mono", meta: undefined }, p2b2.server);
+      p2b2.client.send(JSON.stringify({
+        type: "hello",
+        protocolVersion: 2,
+        peerId: "v2-mono",
+        activeTurns: [{ id: "t-mono", epoch: 1, lastSeq: 5 }],
+      }));
+      await flushMicrotasks();
+      p2b2.client.send(JSON.stringify({
+        type: "turn_event",
+        turnId: "t-mono",
+        epoch: 1,
+        seq: 5,
+      }));
+      p2b2.client.send(JSON.stringify({
+        type: "turn_event",
+        turnId: "t-mono",
+        epoch: 1,
+        seq: 3,
+      }));
+      await flushMicrotasks();
+      assertEquals(
+        p2b2.serverCloseEvents[0]?.code,
+        DUPLEX_CLOSE_CODES.SEQUENCE_VIOLATION,
+      );
+
+      hub.close();
+      await assertRejects(() => tV1);
+      await assertRejects(() => tV2Live);
+      await assertRejects(() => tV2Mono);
+    } finally {
+      hub.close();
+    }
+  }
+
+  // M3: `validateOutbound: true` with omitted `.default(...)` under `onOlderPeer: "reject"`,
+  // non-deterministic default factory under `"omit_if_default"`, and `.pipe`/`.transform` unwrapping!
+  {
+    let seqCounter = 0;
+    const defaultCatalog = {
+      deploy: {
+        schema: z.strictObject({
+          type: z.literal("deploy"),
+          v2RejectDefault: z.boolean().default(false),
+          v2RandomDefault: z.string().default(() => `id-${++seqCounter}`),
+          v2PipedDefault: z.boolean().default(false).transform((v) => v),
+        }),
+        fields: {
+          v2RejectDefault: { sinceVersion: 2, onOlderPeer: "reject" as const },
+          v2RandomDefault: {
+            sinceVersion: 2,
+            onOlderPeer: "omit_if_default" as const,
+          },
+          v2PipedDefault: {
+            sinceVersion: 2,
+            onOlderPeer: "omit_if_default" as const,
+          },
+        },
+      },
+    };
+    // Omitting all 3 v2 fields on input with `validateOutbound: true` strips materialized
+    // Zod defaults cleanly on v1 without falsely tripping `reject` or double-calling factory!
+    const okOmitted = prepareDuplexOutboundFrame(
+      defaultCatalog,
+      { type: "deploy" },
+      { negotiatedVersion: 1, validateOutbound: true },
+    );
+    assertEquals(okOmitted.ok, true);
+    if (okOmitted.ok) {
+      assertEquals(JSON.parse(okOmitted.serialized), { type: "deploy" });
+    }
+    // Explicitly providing `v2PipedDefault: false` matches unwrapped default -> strips cleanly!
+    const okPipedDefault = prepareDuplexOutboundFrame(
+      defaultCatalog,
+      { type: "deploy", v2PipedDefault: false },
+      { negotiatedVersion: 1, validateOutbound: true },
+    );
+    assertEquals(okPipedDefault.ok, true);
+    if (okPipedDefault.ok) {
+      assertEquals(JSON.parse(okPipedDefault.serialized), { type: "deploy" });
+    }
+    // Explicitly providing `v2PipedDefault: true` fails closed!
+    const badPiped = prepareDuplexOutboundFrame(
+      defaultCatalog,
+      { type: "deploy", v2PipedDefault: true },
+      { negotiatedVersion: 1, validateOutbound: true },
+    );
+    assertEquals(badPiped.ok, false);
+    if (!badPiped.ok) {
+      assertInstanceOf(badPiped.error, DuplexVersionError);
+    }
+    // Explicitly providing `v2RejectDefault: false` fails closed under `"reject"`!
+    const badReject = prepareDuplexOutboundFrame(
+      defaultCatalog,
+      { type: "deploy", v2RejectDefault: false },
+      { negotiatedVersion: 1, validateOutbound: true },
+    );
+    assertEquals(badReject.ok, false);
+    if (!badReject.ok) {
+      assertInstanceOf(badReject.error, DuplexVersionError);
+    }
+  }
 });

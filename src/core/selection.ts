@@ -190,9 +190,76 @@ function setOwn(
 }
 
 /**
+ * Canonicalize sibling selection nodes so duplicate field names merge
+ * consistently with `Selected<T, TNodes>` type-level semantics:
+ * - A whole-field entry (`author`) subsumes any sub-selection (`author(name)`).
+ * - Two sub-selections (`author(id)` and `author(name)`) merge recursively.
+ * - `*` is preserved so `*,author(id)` still selects all top-level fields
+ *   while narrowing `author`.
+ */
+export function mergeSelectionNodes(
+  nodes: readonly SelectNode[],
+): SelectNode[] {
+  const order: string[] = [];
+  const merged = new Map<string, SelectNode>();
+  let hasStar = false;
+
+  for (const node of nodes) {
+    if (node.name === "*") {
+      hasStar = true;
+      continue;
+    }
+    const existing = merged.get(node.name);
+    if (!existing) {
+      order.push(node.name);
+      merged.set(
+        node.name,
+        node.children
+          ? { name: node.name, children: mergeSelectionNodes(node.children) }
+          : { name: node.name, children: undefined },
+      );
+    } else if (existing.children === undefined || node.children === undefined) {
+      merged.set(node.name, { name: node.name, children: undefined });
+    } else {
+      merged.set(node.name, {
+        name: node.name,
+        children: mergeSelectionNodes([...existing.children, ...node.children]),
+      });
+    }
+  }
+
+  const result: SelectNode[] = [];
+  if (hasStar) result.push({ name: "*", children: undefined });
+  for (const name of order) {
+    result.push(merged.get(name)!);
+  }
+  return result;
+}
+
+const mergedSelectionCache = new WeakMap<
+  readonly SelectNode[],
+  readonly SelectNode[]
+>();
+
+function canonicalSelectionNodes(
+  nodes: readonly SelectNode[],
+): readonly SelectNode[] {
+  const cached = mergedSelectionCache.get(nodes);
+  if (cached) return cached;
+  const merged = mergeSelectionNodes(nodes);
+  mergedSelectionCache.set(nodes, merged);
+  mergedSelectionCache.set(merged, merged);
+  return merged;
+}
+
+/**
  * A value cut down to a selection: the listed properties, and inside
  * those with a selection of their own, the same again. Arrays are cut
  * down element by element; anything that is not an object stays.
+ *
+ * Duplicate sibling field names are merged canonically (so `author(id),author(name)`
+ * retains both `id` and `name`, and `author,author(name)` retains all of `author`),
+ * preserving exact soundness with the type-level `Selected<T, TNodes>`.
  *
  * @param value The complete value.
  * @param nodes The selection.
@@ -201,11 +268,24 @@ export function applySelection(
   value: unknown,
   nodes: readonly SelectNode[],
 ): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (
+    nodes.length === 1 && nodes[0]?.name === "*" && !nodes[0].children
+  ) {
+    return value;
+  }
+  const canonical = canonicalSelectionNodes(nodes);
+  if (
+    canonical.length === 1 && canonical[0]?.name === "*" &&
+    !canonical[0].children
+  ) {
+    return value;
+  }
   if (Array.isArray(value)) {
     let out: unknown[] | undefined;
     for (let i = 0; i < value.length; i++) {
       const item = value[i];
-      const next = applySelection(item, nodes);
+      const next = applySelection(item, canonical);
       if (next !== item) {
         out ??= value.slice();
         out[i] = next;
@@ -213,20 +293,15 @@ export function applySelection(
     }
     return out ?? value;
   }
-  if (value === null || typeof value !== "object") return value;
-
-  if (nodes.length === 1 && nodes[0]?.name === "*" && !nodes[0].children) {
-    return value;
-  }
 
   const object = value as Record<string, unknown>;
   const picked: Record<string, unknown> = {};
-  if (nodes.some((node) => node.name === "*")) {
+  if (canonical.some((node) => node.name === "*")) {
     for (const key of Object.keys(object)) {
       setOwn(picked, key, object[key]);
     }
   }
-  for (const node of nodes) {
+  for (const node of canonical) {
     if (node.name === "*" || !Object.hasOwn(object, node.name)) continue;
     const val = node.children
       ? applySelection(object[node.name], node.children)
