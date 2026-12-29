@@ -213,14 +213,6 @@ export {
   scopePolicy,
 } from "./core/policy.ts";
 
-// Route file layouts
-export {
-  ROUTE_CONVENTIONS,
-  type RouteConvention,
-  type RouteOfFile,
-  routeOfFile,
-} from "./core/routes.ts";
-
 // Fresh adapter
 export {
   type ApiDefOf,

@@ -1,15 +1,9 @@
 /**
- * The few places where the JavaScript runtime matters.
+ * The few places where the Deno runtime API is used.
  *
- * The library runs on Deno and Bun (both are tested); nothing in it is
- * specific to either beyond this module, so Node is expected to behave as
- * Bun does. File access goes through `node:` modules, which all three
- * provide. What differs is module
- * resolution: Deno resolves a project's bare imports through the import map
- * in its `deno.json`, which a running process cannot adopt, so user modules
- * are imported in a subprocess started with that config. Bun and Node
- * resolve from the importing file, so the same modules can be imported in
- * process.
+ * Keeping Deno-specific subprocess and module-preloading helpers isolated
+ * here keeps the rest of the library portable across browsers (typed client)
+ * and standard `node:` module environments.
  *
  * @module
  */
@@ -74,8 +68,8 @@ export async function denoEval(
  * so importing route files one at a time grows faster than their number:
  * measured with Deno 2.9.6, 1,395 route files take 11.5 to 15 s imported
  * one after another and 2.0 to 2.6 s as the imports of one module. That
- * module is a blob URL (a `data:` URL is as slow as the imports one by one).
- * Bun and Node load them as they did: nothing is measured there.
+ * that module is a blob URL (a `data:` URL is as slow as the imports one by
+ * one).
  *
  * A module that fails to load or run is not reported here: its own
  * `import()` fails again, with an error that can name its file.

@@ -3,7 +3,6 @@
 import { readFile, stat, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { parseArgs } from "node:util";
-import { ROUTE_CONVENTIONS, type RouteConvention } from "./core/routes.ts";
 import { generateContract } from "./contract/index.ts";
 import type { UnportableChecks } from "./contract/checks.ts";
 import { generateOpenApiSpec } from "./core/openapi.ts";
@@ -43,8 +42,6 @@ Options:
                         (default: 3.1.0)
   --check               Write nothing; exit 1 if the output file is not what
                         would be written (for CI: a generated file is current)
-  --convention <name>   Route file layout: fresh, next, sveltekit, astro, or nitro
-                        (default: fresh; also the layout for Bun, Hono and fetch)
   -p, --protocol <file> Protocol module: the one of --format protocol, or, with
                         --format openapi, one whose protocol the spec lists in
                         x-protocols (repeatable)
@@ -77,7 +74,6 @@ Examples:
   typed-endpoints -r routes/api -o static/openapi.json --format openapi
   typed-endpoints -r routes/api -o static/openapi.json --format openapi -p src/checkout.ts
   typed-endpoints -r routes/api -o src/api-client.ts --format client --check
-  typed-endpoints -r app/api -o src/api-client.ts --format client --convention next
   typed-endpoints --format protocol --protocol ./my-protocol.ts -o src/protocol-types.ts
   typed-endpoints -r routes/api -o server/api_generated.py --format fastapi
   typed-endpoints -r routes/api -o client/api_client.py --format python-client
@@ -121,7 +117,6 @@ async function main() {
         format: { type: "string", short: "f" },
         protocol: { type: "string", short: "p", multiple: true },
         "client-import": { type: "string" },
-        convention: { type: "string" },
         openapi: { type: "string" },
         check: { type: "boolean" },
         "unportable-checks": { type: "string" },
@@ -163,15 +158,6 @@ async function main() {
     fail(`Invalid format "${format}". Must be: ${FORMATS.join(", ")}`);
   }
 
-  const convention = args.convention as RouteConvention | undefined;
-  if (convention && !ROUTE_CONVENTIONS.includes(convention)) {
-    fail(
-      `Invalid convention "${convention}". Must be: ${
-        ROUTE_CONVENTIONS.join(", ")
-      }`,
-    );
-  }
-
   const openapi = args.openapi;
   if (openapi !== undefined) {
     if (format !== "openapi") fail("--openapi needs --format openapi");
@@ -211,7 +197,6 @@ async function main() {
         "routes/api",
       ],
       config,
-      convention,
       protocols,
       clientImport: args["client-import"],
       openapi: openapi as "3.1.0" | "3.2.0" | undefined,
@@ -255,15 +240,14 @@ async function generate(
   options: {
     readonly routesDirs: readonly string[];
     readonly config: string | undefined;
-    readonly convention: RouteConvention | undefined;
     readonly protocols: readonly string[];
     readonly clientImport: string | undefined;
     readonly openapi: "3.1.0" | "3.2.0" | undefined;
     readonly unportableChecks: UnportableChecks | undefined;
   },
 ): Promise<string> {
-  const { routesDirs, config, convention } = options;
-  const routes = { routesDirs: [...routesDirs], config, convention };
+  const { routesDirs, config } = options;
+  const routes = { routesDirs: [...routesDirs], config };
   switch (format) {
     case "protocol":
       return await generateProtocolTypesFromModule(
@@ -279,7 +263,6 @@ async function generate(
         await generateOpenApiSpec({
           routesDirs,
           config,
-          convention,
           openapi: options.openapi,
           protocols: options.protocols,
           strict: true,

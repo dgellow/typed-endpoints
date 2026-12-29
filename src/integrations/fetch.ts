@@ -2,8 +2,7 @@
  * Plain fetch handlers
  *
  * For anything that serves `(request: Request) => Response`: `Deno.serve`,
- * Cloudflare Workers, `Bun.serve({ fetch })`, a test. No framework: this
- * module brings a small router.
+ * Cloudflare Workers, a test. No framework: this module brings a small router.
  *
  * - endpoint() / sseEndpoint() — define typed API methods
  * - ok() / fail() — answer with a success or an error the endpoint declares

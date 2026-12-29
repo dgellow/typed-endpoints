@@ -1,7 +1,7 @@
 /**
- * The published sources run on Deno and on Bun. These checks keep the
- * things out that would tie them to Deno; scripts/test-bun proves the
- * result under Bun.
+ * The published sources must be JSR-publishable and keep runtime-specific
+ * APIs isolated so browser client code stays portable. These checks keep
+ * `Deno.*` confined to `core/runtime.ts` and forbid workspace-only imports.
  */
 
 import { assertEquals } from "@std/assert";

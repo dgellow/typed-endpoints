@@ -11,7 +11,7 @@ on:
 # Every tool is installed at the version a file of the repository names,
 # the same file a development machine reads:
 #
-#   Deno, Bun    .tool-versions
+#   Deno         .tool-versions
 #   uv, Python   e2e_tests/python/pyproject.toml, .python-version
 #   Rust         e2e_tests/rust/rust-toolchain.toml
 #
@@ -62,22 +62,6 @@ jobs:
 
       - name: Run tests
         run: ./scripts/test
-
-  test-bun:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Pinned versions
-        id: versions
-        run: sed -n 's/^\([a-z]*\) \(.*\)$/\1=\2/p' .tool-versions >> "$GITHUB_OUTPUT"
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ steps.versions.outputs.bun }}
-
-      - name: Run tests under Bun
-        run: ./scripts/test-bun
 
   test-python:
     runs-on: ubuntu-24.04
@@ -139,19 +123,3 @@ jobs:
 
       - name: Run the generated axum server against the conformance tests
         run: ./scripts/test-rust
-
-  framework-types:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Pinned versions
-        id: versions
-        run: sed -n 's/^\([a-z]*\) \(.*\)$/\1=\2/p' .tool-versions >> "$GITHUB_OUTPUT"
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ steps.versions.outputs.bun }}
-
-      - name: Type-check the integrations against the frameworks
-        run: ./scripts/check-framework-types

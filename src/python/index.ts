@@ -57,7 +57,6 @@ export async function generateFastApi(
   const contract = await generateContract({
     routesDirs: options.routesDirs,
     config: options.config,
-    convention: options.convention,
   });
   const source = renderFastApi(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),
@@ -85,7 +84,6 @@ export async function generatePythonClient(
   const contract = await generateContract({
     routesDirs: options.routesDirs,
     config: options.config,
-    convention: options.convention,
   });
   const source = renderPythonClient(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),

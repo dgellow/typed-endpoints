@@ -19,7 +19,6 @@ import {
   filePathToApiPath,
   fileUrlOf,
   HTTP_METHODS,
-  type RouteConvention,
   routeSources,
 } from "./routes.ts";
 
@@ -74,11 +73,6 @@ export interface GeneratorOptions {
    * generators do; elsewhere, and without it, in this process.
    */
   readonly config?: string | undefined;
-  /**
-   * The framework whose route file layout `routesDir` follows. Default:
-   * `"fresh"`. See `RouteConvention`.
-   */
-  readonly convention?: RouteConvention | undefined;
   /** Contents of the `info` object. */
   readonly info?: OpenApiInfo | undefined;
   /** Contents of the `servers` list. Left out of the spec when empty. */
@@ -157,7 +151,6 @@ export async function generateOpenApiSpec(
     info = {},
     servers = [],
     strict = false,
-    convention = "fresh",
     openapi = "3.1.0",
     config,
   } = options;
@@ -173,7 +166,7 @@ export async function generateOpenApiSpec(
   const operations: Operation[] = [];
   const methodsOfPath = new Map<string, HttpMethod[]>();
 
-  const sources = await routeSources(routesDirs, convention, true);
+  const sources = await routeSources(routesDirs, true);
   await preloadModules(sources.map((source) => source.url));
   for (const source of sources) {
     const { filePath, apiPath } = source;

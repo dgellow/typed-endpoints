@@ -56,7 +56,6 @@ export async function generateAxum(
   const contract = await generateContract({
     routesDirs: options.routesDirs,
     config: options.config,
-    convention: options.convention,
   });
   const source = renderAxum(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),
@@ -87,7 +86,6 @@ export async function generateRustClient(
   const contract = await generateContract({
     routesDirs: options.routesDirs,
     config: options.config,
-    convention: options.convention,
   });
   const source = renderRustClient(contract, {
     source: (options.routesDirs ?? ["routes/api"]).join(", "),

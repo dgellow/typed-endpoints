@@ -165,8 +165,17 @@ const FLAGS = [
 ];
 
 async function measure(tsc: string, file: string): Promise<Measure> {
-  const output = await new Deno.Command("bun", {
-    args: [tsc, ...FLAGS, file],
+  const output = await new Deno.Command("deno", {
+    args: [
+      "run",
+      "--allow-read",
+      "--allow-env",
+      "--allow-sys",
+      "--allow-run",
+      tsc,
+      ...FLAGS,
+      file,
+    ],
     // Where `--types node` looks for node_modules/@types.
     cwd: project,
     stdout: "piped",

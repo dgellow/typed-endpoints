@@ -1,15 +1,14 @@
 /**
  * Loading a directory of route files into a routing table.
  *
- * Shared by the integrations for routers that take their routes from code
- * (`Bun.serve`, Hono, a plain fetch handler): the files follow the `fresh`
- * layout, `routes/api/users/[id].ts`, and export `handler`, an object with
- * one function per HTTP method.
+ * Used by the plain fetch router (`fileRouter()`): route files follow the
+ * Fresh layout (`routes/api/users/[id].ts`) and export `handler`, an object
+ * with one function per HTTP method.
  *
  * @module
  */
 
-import { fileUrlOf, listRouteFiles, routeOfFile } from "./routes.ts";
+import { filePathToApiPath, fileUrlOf, listRouteFiles } from "./routes.ts";
 
 /** One route file: where it is served and what it exports. */
 export interface LoadedRoute<THandlers> {
@@ -38,7 +37,7 @@ export async function loadFileRoutes<THandlers extends object>(
     };
     if (!mod.handler || typeof mod.handler !== "object") continue;
 
-    const { apiPath } = routeOfFile(filePath, "fresh")!;
+    const apiPath = filePathToApiPath(filePath);
     const other = seen.get(apiPath);
     if (other !== undefined) {
       throw new Error(
@@ -66,25 +65,4 @@ export function parseApiPath(apiPath: string): PathSegment[] {
     if (param?.[1]) return { kind: "param", name: param[1] };
     return { kind: "static", value: segment };
   });
-}
-
-/**
- * A path in file-route notation rewritten for a router: `param` and `rest`
- * say how that router spells a parameter and a catch-all.
- */
-export function formatApiPath(
-  apiPath: string,
-  format: {
-    readonly param: (name: string) => string;
-    readonly rest: (name: string) => string;
-  },
-): string {
-  const segments = parseApiPath(apiPath).map((segment) =>
-    segment.kind === "static"
-      ? segment.value
-      : segment.kind === "param"
-      ? format.param(segment.name)
-      : format.rest(segment.name)
-  );
-  return "/" + segments.join("/");
 }

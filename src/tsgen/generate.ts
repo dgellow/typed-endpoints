@@ -9,7 +9,6 @@ import {
   HTTP_METHODS,
   httpMethodToResourceMethod,
   pathToResourceSegments,
-  type RouteConvention,
   routeSources,
 } from "../core/routes.ts";
 import { pathToTypeName } from "./path.ts";
@@ -45,9 +44,6 @@ export interface TypeGenOptions {
    * Path to deno.json config file. When provided, route files are imported
    * in a subprocess that uses the config's import map. This is needed when
    * running the CLI as an external package.
-   *
-   * Deno only. Bun and Node resolve a route file's imports from the file
-   * itself, so the option has no effect there.
    */
   readonly config?: string | undefined;
   /**
@@ -57,12 +53,6 @@ export interface TypeGenOptions {
    * - "routes": Runtime route metadata for use with createHttpExecutor()
    */
   readonly format?: "types" | "client" | "routes" | undefined;
-  /**
-   * The framework whose route file layout `routesDirs` follows. Defaults
-   * to "fresh" (`routes/api/users/[id].ts`), which is also what the Bun,
-   * Hono and fetch integrations read. See `RouteConvention`.
-   */
-  readonly convention?: RouteConvention | undefined;
   /**
    * Module the generated client types import their helper types from.
    * Only used by the "client" format, and only when an endpoint's response
@@ -214,8 +204,7 @@ function assertNoCollisions(
 function buildEndpoints(extraction: Extraction): EndpointType[] {
   const endpoints: EndpointType[] = [];
 
-  // How many methods a path has, across files: one file per method is a
-  // layout too (Nitro's `users.get.ts` next to `users.post.ts`).
+  // How many methods a path has, across route files.
   const methodsOfPath = new Map<string, string[]>();
   for (const { apiPath, methods } of extraction.routes) {
     const defined = HTTP_METHODS.filter((m) => methods[m]);
@@ -278,10 +267,8 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
 export interface RouteOptions {
   /** Directories containing route files. Defaults to ["routes/api"] */
   readonly routesDirs?: readonly string[] | undefined;
-  /** Path to a deno.json whose import map the route files use (Deno). */
+  /** Path to a deno.json whose import map the route files use. */
   readonly config?: string | undefined;
-  /** The framework whose route file layout `routesDirs` follows. */
-  readonly convention?: RouteConvention | undefined;
 }
 
 /**
@@ -297,14 +284,12 @@ export async function loadEndpoints(
   const {
     routesDirs = ["routes/api"],
     config,
-    convention = "fresh",
   } = options;
 
-  // On Deno, a config means the route files resolve their imports through
-  // its import map, which takes a subprocess. Bun and Node resolve from the
-  // importing file, so there the modules are imported into this process.
+  // When a deno.json config is given, import the route files in a subprocess
+  // that uses its import map; otherwise import them into this process.
   const inSubprocess = config !== undefined && isDeno();
-  const sources = await routeSources(routesDirs, convention, !inSubprocess);
+  const sources = await routeSources(routesDirs, !inSubprocess);
 
   const extraction = inSubprocess
     ? await extractWithConfig(sources, config, extractOptions)

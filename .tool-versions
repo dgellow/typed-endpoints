@@ -1,4 +1,3 @@
-# The Deno and Bun the scripts run with. CI installs these versions, mise
+# The Deno version the scripts run with. CI installs this version, mise
 # and asdf read this file, and the scripts stop on any other version.
 deno 2.9.8
-bun 1.4.5
