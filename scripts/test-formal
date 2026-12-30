@@ -36,9 +36,25 @@ lake build TypedEndpoints te-oracle
 
 oracle="$formal/.lake/build/bin/te-oracle"
 "$oracle" --self-test
+"$oracle" gen-kernel basis --check \
+  --ts "$root/src/protocol/basis_kernel_generated.ts" \
+  --rust "$root/e2e_tests/rust/src/basis_kernel_generated.rs" \
+  --python "$root/e2e_tests/python/basis_kernel_generated.py"
+
+regression_dir="$(mktemp -d)"
+cleanup() {
+  rm -rf "$regression_dir"
+}
+trap cleanup EXIT
+regression_ts="$regression_dir/compiler_regression.ts"
+"$oracle" gen-kernel compiler-regression --ts "$regression_ts"
 
 cd "$root"
-TE_ORACLE="$oracle" deno test \
+deno check --config "$root/deno.json" "$regression_ts"
+deno lint --config "$root/deno.json" "$regression_ts"
+TE_ORACLE="$oracle" TE_REGRESSION_TS="$regression_ts" deno test \
   --allow-run="$oracle" \
-  --allow-env=TE_ORACLE \
-  e2e_tests/formal/against_oracle.ts "$@"
+  --allow-read="$regression_ts" \
+  --allow-env=TE_ORACLE,TE_REGRESSION_TS \
+  e2e_tests/formal/against_oracle.ts \
+  e2e_tests/formal/basis_dst.ts "$@"

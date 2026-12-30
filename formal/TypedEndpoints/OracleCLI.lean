@@ -5,17 +5,27 @@ import TypedEndpoints.WireCore.QueryEvolution
 import TypedEndpoints.ContractCore.Trust
 import TypedEndpoints.ContractCore.ResourceLens
 import TypedEndpoints.ContractCore.Protocol
+import TypedEndpoints.KernelIR.Check
+import TypedEndpoints.KernelIR.Eval
+import TypedEndpoints.KernelIR.Json
+import TypedEndpoints.KernelIR.EmitTS
+import TypedEndpoints.KernelIR.EmitRust
+import TypedEndpoints.KernelIR.EmitPython
+import TypedEndpoints.Kernels.BasisKernelIR
 
-/-! # `te-oracle` — Native Compiled Reference Oracle CLI
+/-! # `te-oracle` — Native Compiled Reference Oracle & Verified Kernel Compiler CLI
 
-Executable Lean 4 binary (`lake exe te-oracle`) bridging our verified `WireCore`
-and `ContractCore` kernels directly to real `typed-endpoints` `DuplexContract`
-JSON artifacts:
+Executable Lean 4 binary (`lake exe te-oracle`) bridging our verified `WireCore`,
+`ContractCore`, and `KernelIR` modules directly to real `typed-endpoints`
+artifacts and multi-language runtime kernels:
 
 - `te-oracle --self-test`: executes runtime checks for every verified core
   invariant (SCC layout ranking including unboxed Rust tuple cycles, `Int53`
   safety, 3-valued AOT parity via `compiledEval` including distinct `.dec`
-  numbers, duplicate selection merging, and `omit_if_default` rolling upgrades).
+  numbers, duplicate selection merging, `omit_if_default` rolling upgrades,
+  `BasisKernel` evaluation, and a `KernelIR` compiler regression suite covering
+  lambda-scoped lowering, precedence parenthesization, `Option<String>`/`&T`
+  emission, nested helper detection, and canonical struct field-order rejection).
 - `te-oracle audit-duplex [--json] <contract.json | ->`: parses a real
   `generateDuplexContract()` JSON artifact into `WireCore.TypeGraph` and audits:
   1. Contract envelope validity (`kind == "duplex_websocket"`, `version == 1`),
@@ -29,11 +39,18 @@ JSON artifacts:
   5. Two-sided golden frame verification against proved-sound `compiledEval`
      (every `goldenValid` frame must be accepted; every WireCore-enforced
      `goldenInvalid` frame must be rejected).
+- `te-oracle gen-kernel <basis|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]`:
+  validates a `KernelIR` module (`checkModule`) and emits (or byte-for-byte
+  drift-checks) zero-dependency TypeScript, Rust, and Python kernels.
+- `te-oracle eval-kernel <basis|compiler-regression>`: NDJSON stdin/stdout reference evaluator for
+  cross-language differential testing (`Lean ↔ TS ↔ Rust ↔ Python`).
 -/
 
 open Lean (Json)
 open TypedEndpoints.WireCore
 open TypedEndpoints.ContractCore
+open TypedEndpoints.KernelIR
+open TypedEndpoints.Kernels.BasisKernelIR
 
 namespace TypedEndpoints.OracleCLI
 
@@ -501,7 +518,256 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
 
   return findings
 
-/-- Run self-tests over all computable `WireCore` and `ContractCore` kernels. -/
+/-- Compact `KernelIR` compiler regression module exercising lambda-scoped bindings,
+    fresh temporary allocation against colliding user names, operator precedence
+    across TS/Rust/Python, nested `satSub`/`satMul`/`satNeg`/`listLen` detection,
+    `Option String` equality against `none`, non-`Copy` struct filter/ref calls,
+    `i64::max`/`i64::min` on literals, non-const `optionUnwrapOr`, unused and
+    closure-capturing `optionIsNoneOr`, `listMap` returning `some (structLit ...)`,
+    negated equality/`isSome`, and user variables named `x`/`next`. -/
+def compilerRegressionModule : KModule := {
+  name := "compiler_regression"
+  doc := "Internal `KernelIR` compiler regression suite."
+  consts := [
+    { name := "HEAVY_THRESHOLD", doc := "Weight threshold for heavy items.", ty := .int, val := .litInt 5 },
+    { name := "DOUBLE_THRESHOLD", doc := "Doubled weight threshold.", ty := .int, val := .litInt 10 }
+  ]
+  enums := []
+  structs := [
+    {
+      name := "BoxedItem"
+      doc := "Non-Copy item struct."
+      fields := [
+        { name := "tag", doc := "Item label.", ty := .string },
+        { name := "val", doc := "Numeric weight.", ty := .int }
+      ]
+    },
+    {
+      name := "RegressionInput"
+      doc := "Compiler regression test input."
+      fields := [
+        { name := "a", doc := "First int.", ty := .int },
+        { name := "b", doc := "Second int.", ty := .int },
+        { name := "flag", doc := "Boolean flag.", ty := .bool },
+        { name := "opt_int", doc := "Optional int.", ty := .option .int },
+        { name := "opt_bool", doc := "Optional bool.", ty := .option .bool },
+        { name := "opt_str", doc := "Optional string.", ty := .option .string },
+        { name := "opt_items", doc := "Optional non-Copy item list.", ty := .option (.list (.struct "BoxedItem")) },
+        { name := "items", doc := "Non-Copy items.", ty := .list (.struct "BoxedItem") },
+        { name := "tags", doc := "String tags.", ty := .list .string },
+        { name := "first", doc := "First struct.", ty := .struct "BoxedItem" },
+        { name := "second", doc := "Second struct.", ty := .struct "BoxedItem" }
+      ]
+    },
+    {
+      name := "RegressionOutput"
+      doc := "Compiler regression test output."
+      fields := [
+        { name := "arith", doc := "Nested saturating arithmetic result.", ty := .int },
+        { name := "minmax_sum", doc := "Literal min/max plus non-const `unwrap_or` result.", ty := .int },
+        { name := "prec_ok", doc := "Operator precedence and option/negation check.", ty := .bool },
+        { name := "opt_none", doc := "Optional string absence check.", ty := .bool },
+        { name := "picked_val", doc := "Field access on inline if.", ty := .int },
+        { name := "kept_count", doc := "Filtered non-Copy count.", ty := .int },
+        { name := "rem_count", doc := "Remove-first-where count.", ty := .int },
+        { name := "mapped_count", doc := "Mapped option-struct count.", ty := .int },
+        { name := "opt_list_count", doc := "Unwrapped borrowed Vec loop + concat count.", ty := .int }
+      ]
+    }
+  ]
+  fns := [
+    {
+      name := "is_heavy"
+      doc := "Check whether item weight exceeds threshold."
+      isPublic := false
+      paramStruct := "BoxedItem"
+      retTy := .bool
+      body := .bin .gt (.field (.var "inp") "val") (.constRef "HEAVY_THRESHOLD")
+    },
+    {
+      name := "run_regression"
+      doc := "Exercise `KernelIR` lowering and multi-target emission edge cases."
+      paramStruct := "RegressionInput"
+      retTy := .struct "RegressionOutput"
+      body :=
+        -- Deliberately collide with default loop temp names (`pruned_out`, `pruned_removed`)
+        -- and former Rust temp names (`x`, `next`) to prove zero variable capture.
+        .letIn "pruned_out"
+          (.bin .sub
+            (.bin .mul (.unary .neg (.field (.var "inp") "a")) (.field (.var "inp") "b"))
+            (.listLen (.field (.var "inp") "tags")))
+          (.letIn "x" (.litStr "a")
+            (.letIn "next_tags" (.listPush (.listEmpty .string) (.var "x"))
+              (.letIn "tags_ext" (.listConcat (.var "next_tags") (.listPush (.field (.var "inp") "tags") (.var "x")))
+                (.letIn "minmax_sum"
+                  (.bin .add
+                    (.bin .add
+                      (.bin .max (.litInt 0) (.field (.var "inp") "a"))
+                      (.bin .min (.litInt (-5)) (.field (.var "inp") "b")))
+                    (.matchOption (.field (.var "inp") "opt_int")
+                      (.bin .add (.field (.var "inp") "a") (.litInt 1))
+                      "v_nonconst" (.var "v_nonconst")))
+                  (.letIn "pruned_removed"
+                    (.bin .and
+                      (.bin .eq
+                        (.matchOption (.field (.var "inp") "opt_int") (.litInt 0) "v" (.var "v"))
+                        (.litInt 0))
+                      (.bin .and
+                        (.bin .and
+                          (.matchOption (.field (.var "inp") "opt_bool") (.litBool false) "ob" (.var "ob"))
+                          (.field (.var "inp") "flag"))
+                        (.bin .and
+                          (.bin .and
+                            (.bin .ne (.listContains (.field (.var "inp") "tags") (.litStr "x"))
+                              (.field (.var "inp") "flag"))
+                            (.listContains (.var "tags_ext") (.var "x")))
+                          (.bin .and
+                            (.bin .eq
+                              (.bin .eq (.field (.var "inp") "a") (.field (.var "inp") "b"))
+                              (.bin .eq (.field (.var "inp") "flag")
+                                (.matchOption (.field (.var "inp") "opt_bool") (.litBool false) "ob2" (.var "ob2"))))
+                            (.bin .and
+                              (.matchOption (.field (.var "inp") "opt_str") (.litBool true) "unused_s"
+                                (.field (.var "inp") "flag"))
+                              (.bin .and
+                                (.matchOption (.field (.var "inp") "opt_str") (.litBool true) "os"
+                                  (.listAny (.field (.var "inp") "tags") "tg" (.bin .eq (.var "tg") (.var "os"))))
+                                (.bin .and
+                                  (.unary .not (.bin .ne (.field (.var "inp") "a") (.field (.var "inp") "b")))
+                                  (.unary .not (.matchOption (.field (.var "inp") "opt_str")
+                                    (.litBool false) "s_chk" (.litBool true))))))))))
+                    (.letIn "opt_none"
+                      (.bin .eq (.field (.var "inp") "opt_str") (.none .string))
+                      (.letIn "picked_val"
+                        (.field
+                          (.ifThenElse (.field (.var "inp") "flag")
+                            (.field (.var "inp") "first")
+                            (.field (.var "inp") "second"))
+                          "val")
+                        (.letIn "heavy_items"
+                          (.listFilter (.field (.var "inp") "items") "item"
+                            (.letIn "doubled" (.bin .add (.field (.var "item") "val") (.field (.var "item") "val"))
+                              (.bin .and
+                                (.call "is_heavy" (.var "item"))
+                                (.bin .gt (.var "doubled") (.constRef "DOUBLE_THRESHOLD")))))
+                          (.letIn "pruned"
+                            (.listRemoveFirstWhere (.field (.var "inp") "items") "ritem"
+                              (.letIn "t" (.field (.var "ritem") "tag")
+                                (.bin .eq (.var "t") (.litStr "drop"))))
+                            (.letIn "wrapped_items"
+                              (.listMap (.field (.var "inp") "items") "mi"
+                                (.some (.structLit "BoxedItem" [
+                                  ("tag", .field (.var "mi") "tag"),
+                                  ("val", .field (.var "mi") "val")
+                                ])))
+                              (.letIn "opt_list_count"
+                                (.matchOption (.field (.var "inp") "opt_items")
+                                  (.litInt 0)
+                                  "ys"
+                                  (.letIn "ys_heavy"
+                                    (.listFilter (.var "ys") "yi"
+                                      (.letIn "w" (.field (.var "yi") "val")
+                                        (.bin .and (.call "is_heavy" (.var "yi")) (.bin .gt (.var "w") (.litInt 0)))))
+                                    (.letIn "ys_cat"
+                                      (.listConcat (.var "ys_heavy") (.var "ys"))
+                                      (.listLen (.var "ys_cat")))))
+                                (.structLit "RegressionOutput" [
+                                  ("arith", .var "pruned_out"),
+                                  ("minmax_sum", .var "minmax_sum"),
+                                  ("prec_ok", .var "pruned_removed"),
+                                  ("opt_none", .var "opt_none"),
+                                  ("picked_val", .var "picked_val"),
+                                  ("kept_count", .listLen (.var "heavy_items")),
+                                  ("rem_count", .listLen (.var "pruned")),
+                                  ("mapped_count", .listLen (.var "wrapped_items")),
+                                  ("opt_list_count", .var "opt_list_count")
+                                ]))))))))))))
+    }
+  ]
+}
+
+/-- Struct literal with intentionally swapped field order (must be rejected by `checkModule`). -/
+private def badFieldOrderModule : KModule := {
+  name := "bad_field_order"
+  doc := "Negative checkModule test."
+  consts := []
+  enums := []
+  structs := [
+    {
+      name := "Pair"
+      doc := "Ordered pair."
+      fields := [
+        { name := "first", doc := "First.", ty := .int },
+        { name := "second", doc := "Second.", ty := .int }
+      ]
+    }
+  ]
+  fns := [
+    {
+      name := "swap_fields"
+      doc := "Construct Pair with out-of-order fields."
+      paramStruct := "Pair"
+      retTy := .struct "Pair"
+      body := .structLit "Pair" [
+        ("second", .field (.var "inp") "second"),
+        ("first", .field (.var "inp") "first")
+      ]
+    }
+  ]
+}
+
+/-- Reserved emitter temporary identifier (`k_elem`) must be rejected by `checkModule`. -/
+private def badReservedNameModule : KModule := {
+  name := "bad_reserved_name"
+  doc := "Negative reserved-name checkModule test."
+  consts := []
+  enums := []
+  structs := [
+    { name := "One", doc := "Single int.", fields := [{ name := "x", doc := "x", ty := .int }] }
+  ]
+  fns := [
+    {
+      name := "use_reserved"
+      doc := "Bind reserved k_elem."
+      paramStruct := "One"
+      retTy := .int
+      body := .letIn "k_elem" (.field (.var "inp") "x") (.var "k_elem")
+    }
+  ]
+}
+
+/-- Local binder shadowing a declared function name must be rejected by `checkModule`. -/
+private def badFnShadowModule : KModule := {
+  name := "bad_fn_shadow"
+  doc := "Negative function-shadowing checkModule test."
+  consts := []
+  enums := []
+  structs := [
+    { name := "One", doc := "Single int.", fields := [{ name := "x", doc := "x", ty := .int }] }
+  ]
+  fns := [
+    {
+      name := "helper"
+      doc := "Helper fn."
+      isPublic := false
+      paramStruct := "One"
+      retTy := .int
+      body := .field (.var "inp") "x"
+    },
+    {
+      name := "shadow_helper"
+      doc := "Bind variable with same name as helper."
+      paramStruct := "One"
+      retTy := .int
+      body := .letIn "helper" (.call "helper" (.var "inp")) (.var "helper")
+    }
+  ]
+}
+
+private def strContainsSub (haystack needle : String) : Bool :=
+  (haystack.splitOn needle).length > 1
+
+/-- Run self-tests over all computable `WireCore`, `ContractCore`, and `KernelIR` kernels. -/
 def runSelfTest : IO UInt32 := do
   -- 1. Layout ranker rejects cyclic unboxed structs & tuples, certifies boxed graph
   let badOk := (computeLayoutRank badCyclicGraph).isNone &&
@@ -557,13 +823,271 @@ def runSelfTest : IO UInt32 := do
           safeDowngradeFields 1 [dryRunSafe] [("dryRun", .bool false)] with
     | .error (.nonDefaultCannotOmit "dryRun"), .ok [] => true
     | _, _ => false
+  -- 6. BasisKernel IR validation + evaluator + 3-target emission smoke test
+  let kernelCheckOk :=
+    match checkModule basisModule with
+    | .ok () => true
+    | .error _ => false
+  let kernelEvalOk :=
+    let inp : KVal := .structVal "AdvanceBasisInput" [
+      ("basis_id", .str "b1"),
+      ("basis_epoch", .int 1),
+      ("facts", .listVal [
+        .structVal "FactSlot" [
+          ("name", .str "reviewed"),
+          ("bound_to_basis", .bool true),
+          ("basis_id", .str "b1"),
+          ("basis_epoch", .some (.int 1)),
+          ("origin", .enumVal "FactOrigin" "SetNext")
+        ]
+      ]),
+      ("next_basis_id", .str "b2"),
+      ("renewed_facts", .listVal [])
+    ]
+    match evalModuleFn basisModule "advance_basis" inp with
+    | .ok (.structVal "AdvanceBasisOutput" fields) =>
+      lookupVal fields "basis_epoch" == some (.int 2) &&
+      lookupVal fields "facts" == some (.listVal []) &&
+      lookupVal fields "changed" == some (.bool true)
+    | _ => false
+  let kernelEmitOk :=
+    !(emitTypeScript basisModule).isEmpty &&
+    !(emitRust basisModule).isEmpty &&
+    !(emitPython basisModule).isEmpty
+  -- 7. KernelIR compiler regression suite (lowering, scoping, precedence, and borrow guards)
+  let badOrderRejected :=
+    match checkModule badFieldOrderModule, checkModule badReservedNameModule, checkModule badFnShadowModule with
+    | .error _, .error _, .error _ => true
+    | _, _, _ => false
+  let regCheckOk :=
+    match checkModule compilerRegressionModule with
+    | .ok () => true
+    | .error _ => false
+  let regEvalOk :=
+    let mkItem (t : String) (v : Int) : KVal :=
+      .structVal "BoxedItem" [("tag", .str t), ("val", .int v)]
+    let inp : KVal := .structVal "RegressionInput" [
+      ("a", .int 3),
+      ("b", .int 3),
+      ("flag", .bool true),
+      ("opt_int", .none),
+      ("opt_bool", .some (.bool true)),
+      ("opt_str", .none),
+      ("opt_items", .some (.listVal [mkItem "low" 1, mkItem "hi" 9])),
+      ("items", .listVal [mkItem "drop" 2, mkItem "keep" 8, mkItem "drop" 9]),
+      ("tags", .listVal [.str "a", .str "b"]),
+      ("first", mkItem "f" 42),
+      ("second", mkItem "s" 7)
+    ]
+    match evalModuleFn compilerRegressionModule "run_regression" inp with
+    | .ok (.structVal "RegressionOutput" fields) =>
+      lookupVal fields "arith" == some (.int (-11)) &&
+      lookupVal fields "minmax_sum" == some (.int 2) &&
+      lookupVal fields "prec_ok" == some (.bool true) &&
+      lookupVal fields "opt_none" == some (.bool true) &&
+      lookupVal fields "picked_val" == some (.int 42) &&
+      lookupVal fields "kept_count" == some (.int 2) &&
+      lookupVal fields "rem_count" == some (.int 2) &&
+      lookupVal fields "mapped_count" == some (.int 3) &&
+      lookupVal fields "opt_list_count" == some (.int 3)
+    | _ => false
+  let regTS := emitTypeScript compilerRegressionModule
+  let regRust := emitRust compilerRegressionModule
+  let regPy := emitPython compilerRegressionModule
+  let regHelpersOk :=
+    -- Nested helpers emitted in all 3 targets
+    strContainsSub regTS "function satMul(" &&
+    strContainsSub regTS "function satSub(" &&
+    strContainsSub regTS "function satNeg(" &&
+    strContainsSub regRust "fn sat_mul(" &&
+    strContainsSub regRust "const fn sat_sub(" &&
+    strContainsSub regRust "const fn sat_neg(" &&
+    strContainsSub regPy "def _sat_mul(" &&
+    strContainsSub regPy "def _sat_sub(" &&
+    strContainsSub regPy "def _sat_neg("
+  let regFreshOk :=
+    -- Fresh temp allocation avoids colliding user names `pruned_out` / `pruned_removed`
+    -- and Rust uses reserved `k_elem` / `k_next` so user `x` / `next` are never captured
+    strContainsSub regTS "pruned_out_" &&
+    strContainsSub regTS "pruned_removed_" &&
+    !(strContainsSub regTS "const pruned_out: BoxedItem[]") &&
+    !(strContainsSub regTS "let pruned_removed = false;") &&
+    strContainsSub regRust "|k_elem| k_elem.as_str() == x.as_str()" &&
+    strContainsSub regRust "let mut k_next ="
+  let regOptStrOk :=
+    -- Rust `Option<String>` == `none` emits `.is_none()` (satisfies `clippy::partialeq_to_none`),
+    -- negated `is_some`/`!=` simplify cleanly (satisfies `clippy::nonminimal_bool`),
+    -- plus `i64::max`/`i64::min` and `refVars`, `|_|`, `.unwrap_or_else`
+    strContainsSub regRust "inp.opt_str.is_none()" &&
+    !(strContainsSub regRust "None.as_deref()") &&
+    !(strContainsSub regRust "!inp.opt_str.is_some()") &&
+    !(strContainsSub regRust "!(inp.a != inp.b)") &&
+    strContainsSub regRust "i64::max(0, inp.a)" &&
+    strContainsSub regRust "i64::min(-5, inp.b)" &&
+    strContainsSub regRust "inp.opt_int.unwrap_or_else(|| sat_add(inp.a, 1))" &&
+    strContainsSub regRust "inp.opt_str.as_ref().is_none_or(|_| inp.flag)" &&
+    strContainsSub regRust "is_heavy(item)" &&
+    strContainsSub regRust "for yi in ys" &&
+    strContainsSub regRust "k_next.extend_from_slice(ys)"
+  let regTSPrecOk :=
+    -- TS parenthesizes `??` inside `===` and `&&`, wraps `listMap` `.some (.structLit)`,
+    -- and avoids lowering closure-using `matchOption` to `optionIsNoneOr`
+    strContainsSub regTS "(inp.opt_int ?? 0) === 0" &&
+    strContainsSub regTS "(inp.opt_bool ?? false) &&" &&
+    strContainsSub regTS "=> ({\n" &&
+    !(strContainsSub regTS "inp.opt_str === null || inp.tags.some")
+  let regPyPrecOk :=
+    -- Python parenthesizes nested comparisons and simplifies negated eq/isSome & `== None`
+    strContainsSub regPy "(\"x\" in inp.tags) != inp.flag" &&
+    strContainsSub regPy "(inp.a == inp.b) == (inp.flag == (inp.opt_bool if inp.opt_bool is not None else False))" &&
+    strContainsSub regPy "inp.opt_str is None" &&
+    !(strContainsSub regPy "== None") &&
+    !(strContainsSub regPy "not (inp.opt_str is not None)") &&
+    !(strContainsSub regPy "not (inp.a != inp.b)")
+  let regRustPrecOk :=
+    -- Rust parenthesizes chained comparisons and `.field` on inline `if`
+    strContainsSub regRust "(inp.a == inp.b) == (inp.flag == inp.opt_bool.unwrap_or(false))" &&
+    strContainsSub regRust "(if inp.flag { inp.first.clone() } else { inp.second.clone() }).val"
+  let regEmitOk :=
+    regHelpersOk && regFreshOk && regOptStrOk &&
+    regTSPrecOk && regPyPrecOk && regRustPrecOk
 
-  if badOk && goodOk && int53Ok && canonOk && decSepOk && selOk && upgOk then
-    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval+dec, select-merge, omit-if-default)"
+  if badOk && goodOk && int53Ok && canonOk && decSepOk && selOk && upgOk &&
+      kernelCheckOk && kernelEvalOk && kernelEmitOk &&
+      badOrderRejected && regCheckOk && regEvalOk && regEmitOk then
+    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval+dec, select-merge, omit-if-default, basis-kernel, kernelir-regression)"
     return 0
   else
-    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} decSep={decSepOk} sel={selOk} upg={upgOk})"
+    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} decSep={decSepOk} sel={selOk} upg={upgOk} kcheck={kernelCheckOk} keval={kernelEvalOk} kemit={kernelEmitOk} badOrd={badOrderRejected} rcheck={regCheckOk} reval={regEvalOk} rh={regHelpersOk} rf={regFreshOk} ro={regOptStrOk} rts={regTSPrecOk} rpy={regPyPrecOk} rrs={regRustPrecOk})"
     return 1
+
+def findKernelModule (name : String) : Option KModule :=
+  match name with
+  | "basis" => some basisModule
+  | "compiler-regression" => some compilerRegressionModule
+  | _ => none
+
+structure GenKernelArgs where
+  tsPath : Option String := none
+  rustPath : Option String := none
+  pythonPath : Option String := none
+  checkMode : Bool := false
+
+def parseGenKernelArgs : List String → Except String GenKernelArgs
+  | [] => .ok {}
+  | "--check" :: rest => do
+    let parsed ← parseGenKernelArgs rest
+    pure { parsed with checkMode := true }
+  | "--ts" :: p :: rest => do
+    let parsed ← parseGenKernelArgs rest
+    pure { parsed with tsPath := some p }
+  | "--rust" :: p :: rest => do
+    let parsed ← parseGenKernelArgs rest
+    pure { parsed with rustPath := some p }
+  | "--python" :: p :: rest => do
+    let parsed ← parseGenKernelArgs rest
+    pure { parsed with pythonPath := some p }
+  | bad :: _ => .error s!"unexpected or incomplete argument '{bad}'"
+
+def writeOrCheckFile (label : String) (path : String) (content : String) (checkMode : Bool) : IO Bool := do
+  if checkMode then
+    let existing? ← try
+      let s ← IO.FS.readFile path
+      pure (some s)
+    catch _ =>
+      pure none
+    match existing? with
+    | none =>
+      IO.eprintln s!"gen-kernel --check FAIL ({label}): missing file '{path}'"
+      return false
+    | some existing =>
+      if existing == content then
+        return true
+      else
+        IO.eprintln s!"gen-kernel --check FAIL ({label}): '{path}' is out of date with Lean KernelIR"
+        return false
+  else
+    IO.FS.writeFile path content
+    return true
+
+def runGenKernel (kernelName : String) (args : List String) : IO UInt32 := do
+  let some mod := findKernelModule kernelName
+    | do
+      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | compiler-regression)"
+      return 2
+  let parsed ← match parseGenKernelArgs args with
+    | .ok p => pure p
+    | .error err =>
+      IO.eprintln s!"gen-kernel error: {err}"
+      return 2
+  if parsed.tsPath.isNone && parsed.rustPath.isNone && parsed.pythonPath.isNone then
+    IO.eprintln "gen-kernel error: specify at least one of --ts, --rust, or --python"
+    return 2
+  match checkModule mod with
+  | .error err =>
+    IO.eprintln s!"gen-kernel error: checkModule failed for '{kernelName}': {err}"
+    return 1
+  | .ok () => pure ()
+
+  let mut ok := true
+  if let some p := parsed.tsPath then
+    let r ← writeOrCheckFile "ts" p (emitTypeScript mod) parsed.checkMode
+    ok := ok && r
+  if let some p := parsed.rustPath then
+    let r ← writeOrCheckFile "rust" p (emitRust mod) parsed.checkMode
+    ok := ok && r
+  if let some p := parsed.pythonPath then
+    let r ← writeOrCheckFile "python" p (emitPython mod) parsed.checkMode
+    ok := ok && r
+
+  if ok then
+    let mode := if parsed.checkMode then "CHECK PASS" else "GENERATED"
+    IO.println s!"te-oracle gen-kernel {kernelName}: {mode}"
+    return 0
+  else
+    return 1
+
+def evalKernelRequestLine (mod : KModule) (line : String) : Json :=
+  match Json.parse line with
+  | .error err =>
+    Json.mkObj [("ok", Json.bool false), ("error", Json.str s!"json parse error: {err}")]
+  | .ok req =>
+    match getStr? req "fn", req.getObjVal? "input" with
+    | some fnName, .ok inpJson =>
+      match mod.findFn fnName with
+      | none =>
+        Json.mkObj [("ok", Json.bool false), ("error", Json.str s!"unknown function '{fnName}'")]
+      | some fd =>
+        match decodeKVal mod (.struct fd.paramStruct) inpJson with
+        | .error err =>
+          Json.mkObj [("ok", Json.bool false), ("error", Json.str s!"decode error for '{fnName}': {err}")]
+        | .ok argVal =>
+          match evalModuleFn mod fnName argVal with
+          | .error err =>
+            Json.mkObj [("ok", Json.bool false), ("error", Json.str s!"eval error for '{fnName}': {err}")]
+          | .ok outVal =>
+            Json.mkObj [("ok", Json.bool true), ("output", encodeKVal outVal)]
+    | _, _ =>
+      Json.mkObj [("ok", Json.bool false), ("error", Json.str "expected JSON object with string 'fn' and 'input'")]
+
+def runEvalKernel (kernelName : String) : IO UInt32 := do
+  let some mod := findKernelModule kernelName
+    | do
+      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | compiler-regression)"
+      return 2
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  repeat do
+    let line ← stdin.getLine
+    if line.isEmpty then
+      break
+    let trimmed := line.trimAscii.toString
+    if trimmed.isEmpty then
+      continue
+    let resp := evalKernelRequestLine mod trimmed
+    stdout.putStrLn resp.compress
+    stdout.flush
+  return 0
 
 def readInputSource (path : String) : IO String := do
   if path == "-" then
@@ -604,6 +1128,8 @@ def main (args : List String) : IO UInt32 := do
   | ["--self-test"] => TypedEndpoints.OracleCLI.runSelfTest
   | ["audit-duplex", "--json", path] => TypedEndpoints.OracleCLI.runAuditDuplex true path
   | ["audit-duplex", path] => TypedEndpoints.OracleCLI.runAuditDuplex false path
+  | "gen-kernel" :: kernelName :: rest => TypedEndpoints.OracleCLI.runGenKernel kernelName rest
+  | ["eval-kernel", kernelName] => TypedEndpoints.OracleCLI.runEvalKernel kernelName
   | _ =>
-    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex [--json] <contract.json | ->"
+    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex [--json] <contract.json | ->\n  te-oracle gen-kernel <basis|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]\n  te-oracle eval-kernel <basis|compiler-regression>"
     return 2

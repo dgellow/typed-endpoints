@@ -376,3 +376,307 @@ Deno.test("executeSync (BasisEngineFixed parity): ABA A->B->A, SQLite basisEpoch
     db.close();
   }
 });
+
+Deno.test("executeSync & abandonSync (ContractCore.Protocol): SQLite idempotency replay, conflict, obligations, and abandon", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE protocol_state (
+      key TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL
+    );
+  `);
+
+  type SyncPhase = "open" | "closed" | "abandoned";
+  interface SyncBasis {
+    readonly rev: string;
+  }
+  interface SyncFacts {
+    readonly ready: { readonly ok: true };
+  }
+
+  let createCalls = 0;
+  let closeCalls = 0;
+
+  const proto = serverProtocol<SyncPhase, SyncBasis>()({
+    name: "SyncIdemAbandon",
+    basisId: (b) => b.rev,
+    facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ rev: z.string() }),
+      response: z.object({ rev: z.string(), call: z.number() }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: { rev: input.rev },
+        initialOpenObls: ["lock-a", "lock-b"],
+        response: { rev: input.rev, call: ++createCalls },
+      }),
+    }),
+    close: t.step({
+      name: "close",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({ closed: z.literal(true), call: z.number() }),
+      apply: () => ({
+        nextPhase: "closed",
+        consumeObls: ["lock-a"],
+        response: { closed: true, call: ++closeCalls },
+      }),
+    }),
+  }));
+
+  const store: SyncServerProtocolStore<
+    string,
+    SyncPhase,
+    SyncBasis,
+    SyncFacts
+  > = {
+    transactSync(key, fn) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db.prepare(
+          "SELECT record_json FROM protocol_state WHERE key = ?",
+        ).get(key) as { record_json: string } | undefined;
+        const current = row
+          ? (JSON.parse(row.record_json) as ProtocolRecord<
+            SyncPhase,
+            SyncBasis,
+            SyncFacts
+          >)
+          : null;
+        const { record, result } = fn(current);
+        if (record === null) {
+          db.prepare("DELETE FROM protocol_state WHERE key = ?").run(key);
+        } else {
+          db.prepare(
+            `INSERT INTO protocol_state (key, record_json) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET record_json = excluded.record_json`,
+          ).run(key, JSON.stringify(record));
+        }
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+
+  const readRecord = (key: string) => {
+    const row = db.prepare(
+      "SELECT record_json FROM protocol_state WHERE key = ?",
+    ).get(key) as { record_json: string };
+    return JSON.parse(row.record_json) as ProtocolRecord<
+      SyncPhase,
+      SyncBasis,
+      SyncFacts
+    >;
+  };
+
+  const engine = createSyncServerProtocolEngine(proto, store, {
+    maxLedgerEntries: 4,
+  });
+
+  try {
+    // 1. Synchronous create idempotent replay
+    const r1 = engine.executeSync("open", "s1", { rev: "v1" }, {
+      idempotencyKey: "k-sync-open",
+    });
+    assertEquals(r1, { rev: "v1", call: 1 });
+    const r2 = engine.executeSync("open", "s1", { rev: "v2" }, {
+      idempotencyKey: "k-sync-open",
+    });
+    assertEquals(r2, { rev: "v1", call: 1 });
+    assertEquals(createCalls, 1);
+
+    // 2. Cross-operation mismatch throws idempotency_conflict
+    const conflict = assertThrows(
+      () =>
+        engine.executeSync("close", "s1", {}, {
+          idempotencyKey: "k-sync-open",
+        }),
+      ProtocolConflictError,
+    );
+    assertEquals(conflict.reason, "idempotency_conflict");
+
+    // 3. Synchronous step replay even after moving out of allowedPhases
+    const c1 = engine.executeSync("close", "s1", {}, {
+      idempotencyKey: "k-sync-close",
+    });
+    assertEquals(c1, { closed: true, call: 1 });
+    assertEquals(readRecord("s1").openObls, ["lock-b"]);
+    const c2 = engine.executeSync("close", "s1", {}, {
+      idempotencyKey: "k-sync-close",
+    });
+    assertEquals(c2, { closed: true, call: 1 });
+    assertEquals(closeCalls, 1);
+
+    // 4. abandonSync drains remaining obligations in SQLite
+    const ab = engine.abandonSync("s1", "abandoned");
+    assertEquals(ab, { abandoned: true, dischargedObls: ["lock-b"] });
+    assertEquals(readRecord("s1").phase, "abandoned");
+    assertEquals(readRecord("s1").openObls, []);
+    assertEquals(engine.abandonSync("missing", "abandoned"), {
+      abandoned: false,
+      dischargedObls: [],
+    });
+  } finally {
+    db.close();
+  }
+});
+
+Deno.test("executeSync hardening (I1 & I3): missing obligation rolls back SQLite and replay skips observeLiveBasisSync", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE protocol_state (
+      key TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL
+    );
+  `);
+
+  type SyncPhase = "open" | "closed" | "abandoned";
+  interface SyncBasis {
+    readonly rev: string;
+  }
+  interface SyncFacts {
+    readonly ready: { readonly ok: true };
+  }
+
+  let observerCalls = 0;
+  let observerThrows = false;
+  let closeCalls = 0;
+
+  const proto = serverProtocol<SyncPhase, SyncBasis>()({
+    name: "SyncHardening",
+    basisId: (b) => b.rev,
+    facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ rev: z.string() }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: { rev: input.rev },
+        initialOpenObls: ["tok-1"],
+        response: { ok: true },
+      }),
+    }),
+    spend: t.step({
+      name: "spend",
+      allowedPhases: ["open", "abandoned"],
+      request: z.object({ tok: z.string() }),
+      response: z.object({ spent: z.string() }),
+      apply: ({ input }) => ({
+        nextPhase: "closed",
+        consumeObls: [input.tok],
+        response: { spent: input.tok },
+      }),
+    }),
+    close: t.step({
+      name: "close",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({ call: z.number() }),
+      apply: () => ({
+        nextPhase: "closed",
+        response: { call: ++closeCalls },
+      }),
+    }),
+  }));
+
+  const store: SyncServerProtocolStore<
+    string,
+    SyncPhase,
+    SyncBasis,
+    SyncFacts
+  > = {
+    observeLiveBasisSync(_key, current) {
+      observerCalls++;
+      if (observerThrows) throw new Error("deleted external resource");
+      return current.basis;
+    },
+    transactSync(key, fn) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db.prepare(
+          "SELECT record_json FROM protocol_state WHERE key = ?",
+        ).get(key) as { record_json: string } | undefined;
+        const current = row
+          ? (JSON.parse(row.record_json) as ProtocolRecord<
+            SyncPhase,
+            SyncBasis,
+            SyncFacts
+          >)
+          : null;
+        const { record, result } = fn(current);
+        if (record === null) {
+          db.prepare("DELETE FROM protocol_state WHERE key = ?").run(key);
+        } else {
+          db.prepare(
+            `INSERT INTO protocol_state (key, record_json) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET record_json = excluded.record_json`,
+          ).run(key, JSON.stringify(record));
+        }
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+
+  const readRecord = (key: string) => {
+    const row = db.prepare(
+      "SELECT record_json FROM protocol_state WHERE key = ?",
+    ).get(key) as { record_json: string };
+    return JSON.parse(row.record_json) as ProtocolRecord<
+      SyncPhase,
+      SyncBasis,
+      SyncFacts
+    >;
+  };
+
+  const engine = createSyncServerProtocolEngine(proto, store);
+  try {
+    // I1: Missing obligation fails closed with missing_obligation and rolls back SQLite
+    engine.executeSync("open", "h1", { rev: "r1" });
+    const revBefore = readRecord("h1").revision;
+    const missErr = assertThrows(
+      () => engine.executeSync("spend", "h1", { tok: "absent" }),
+      ProtocolConflictError,
+    );
+    assertEquals(missErr.reason, "missing_obligation");
+    assertEquals(readRecord("h1").phase, "open");
+    assertEquals(readRecord("h1").revision, revBefore);
+    assertEquals(readRecord("h1").openObls, ["tok-1"]);
+
+    // Post-abandonSync spend also fails closed with missing_obligation
+    engine.abandonSync("h1", "abandoned");
+    const abErr = assertThrows(
+      () => engine.executeSync("spend", "h1", { tok: "tok-1" }),
+      ProtocolConflictError,
+    );
+    assertEquals(abErr.reason, "missing_obligation");
+    assertEquals(readRecord("h1").phase, "abandoned");
+
+    // I3: Idempotent replay skips observeLiveBasisSync even after external deletion
+    engine.executeSync("open", "h2", { rev: "r2" });
+    const first = engine.executeSync("close", "h2", {}, {
+      idempotencyKey: "k-h2-close",
+    });
+    assertEquals(first, { call: 1 });
+    const callsBefore = observerCalls;
+    observerThrows = true;
+    const replay = engine.executeSync("close", "h2", {}, {
+      idempotencyKey: "k-h2-close",
+    });
+    assertEquals(replay, { call: 1 });
+    assertEquals(observerCalls, callsBefore);
+    assertEquals(closeCalls, 1);
+  } finally {
+    db.close();
+  }
+});

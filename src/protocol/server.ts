@@ -29,6 +29,22 @@ import type { z } from "zod";
 import type { ReadonlyDeep } from "../core/dependent_types.ts";
 import { type Capability, createCapabilityMint } from "../core/policy.ts";
 import {
+  active_fact_names,
+  type BasisState,
+  evaluate_abandon,
+  evaluate_capture,
+  evaluate_commit_apply,
+  evaluate_create,
+  evaluate_fence_apply,
+  evaluate_restore_in_flight,
+  type FactSlot,
+  type FactSpecInput,
+  INITIAL_EPOCH,
+  type LedgerEntry,
+  lookup_ledger,
+  plan_renewal_candidates,
+} from "./basis_kernel_generated.ts";
+import {
   InvalidRequestError,
   InvalidResponseError,
   ProtocolError,
@@ -46,7 +62,7 @@ export {
   UnknownStepError,
 } from "./errors.ts";
 
-/** Thrown when a transition is not allowed in the entity's current phase, or when a concurrent basis/CAS conflict occurs. */
+/** Thrown when a transition is not allowed in the entity's current phase, or when a concurrent basis/CAS/idempotency conflict occurs. */
 export class ProtocolConflictError extends ProtocolError {
   constructor(
     message: string,
@@ -57,7 +73,9 @@ export class ProtocolConflictError extends ProtocolError {
       | "basis_changed"
       | "entity_missing"
       | "entity_exists"
-      | "cas_conflict",
+      | "cas_conflict"
+      | "idempotency_conflict"
+      | "missing_obligation",
   ) {
     super(message, protocol, step);
     this.name = "ProtocolConflictError";
@@ -83,6 +101,31 @@ export type StoredFacts<TFacts extends object, TBasis> = {
   readonly [K in keyof TFacts]?: StampedFact<TFacts[K], TBasis> | undefined;
 };
 
+/** Committed idempotency ledger entry binding a `(commitKey, stepName)` pair to its validated response. */
+export interface ProtocolLedgerEntry {
+  readonly commitKey: string;
+  readonly stepName: string;
+  readonly response?: unknown;
+}
+
+/** Optional per-execution controls (such as idempotency key deduplication). */
+export interface ExecuteOptions {
+  readonly idempotencyKey?: string | undefined;
+}
+
+/** Result returned by `engine.abandon` / `engine.abandonSync`. */
+export interface AbandonResult {
+  readonly abandoned: boolean;
+  readonly dischargedObls: readonly string[];
+}
+
+/** Options accepted by `createServerProtocolEngine` and `createSyncServerProtocolEngine`. */
+export interface ServerProtocolEngineOptions {
+  readonly now?: (() => string) | undefined;
+  /** Optional positive integer cap on retained newest-first idempotency ledger entries. */
+  readonly maxLedgerEntries?: number | undefined;
+}
+
 /** Durable record persisted for one correlated protocol instance. */
 export interface ProtocolRecord<
   TPhase extends string,
@@ -96,6 +139,10 @@ export interface ProtocolRecord<
   /** Strictly monotonic epoch incremented on every basis change (prevents ABA drift/clobber). */
   readonly basisEpoch?: number | undefined;
   readonly facts: StoredFacts<TFacts, TBasis>;
+  /** Newest-first idempotent commit ledger (present when idempotency keys are used). */
+  readonly ledger?: readonly ProtocolLedgerEntry[] | undefined;
+  /** Open linear obligations acquired by transitions and drained on consumption or `abandon`. */
+  readonly openObls?: readonly string[] | undefined;
 }
 
 /** Specification of one fact slot in a server protocol. */
@@ -341,6 +388,10 @@ export interface TransitionMutation<
   readonly stampFactsWith?: "captured" | "next" | undefined;
   readonly revokeFacts?: readonly (keyof TFacts)[] | undefined;
   readonly allowFactRenewal?: readonly (keyof TFacts)[] | undefined;
+  /** Optional linear obligation tokens consumed by this transition (first matching occurrence each). */
+  readonly consumeObls?: readonly string[] | undefined;
+  /** Optional linear obligation tokens acquired by this transition. */
+  readonly acquireObls?: readonly string[] | undefined;
   readonly response: TResponse;
 }
 
@@ -354,6 +405,23 @@ export function capabilityType<TCapability>(): CapabilityToken<TCapability> {
   return {};
 }
 
+/** Compile-time phantom symbol distinguishing omitted `capability` from `t.cap<never>()` and `t.cap<undefined>()`. */
+declare const NO_CAPABILITY: unique symbol;
+
+/** Internal sentinel type for transitions that declare no capability token. */
+export interface NoCapability {
+  readonly [NO_CAPABILITY]: true;
+}
+
+type IsNoCapability<T> = 0 extends (1 & T) ? false
+  : [T] extends [NoCapability] ? [NoCapability] extends [T] ? true : false
+  : false;
+
+/** Capability value passed to handlers: `undefined` when no `capability` token was declared. */
+type HandlerCapability<TCapability> = IsNoCapability<TCapability> extends true
+  ? undefined
+  : TCapability;
+
 /** Input definition passed to `t.create(...)` (direct interface without `Omit` so TypeScript preserves contextual typing and `TEffect` inference). */
 export interface CreateTransitionInput<
   TProtocolName extends string,
@@ -364,7 +432,7 @@ export interface CreateTransitionInput<
   TFacts extends object,
   TRequestSchema extends z.ZodType,
   TResponseSchema extends z.ZodType,
-  TCapability = undefined,
+  TCapability = NoCapability,
   TEffect = void,
   TResponse = ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
 > {
@@ -376,14 +444,14 @@ export interface CreateTransitionInput<
     | ((args: {
       readonly key: TKey;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
     }) => string | null)
     | undefined;
   readonly effect?:
     | ((args: {
       readonly key: TKey;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
     }) => TEffect)
     | undefined;
   /**
@@ -394,7 +462,7 @@ export interface CreateTransitionInput<
     | ((args: {
       readonly key: TKey;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
       readonly effectResult: Awaited<NoInfer<TEffect>>;
       readonly error: unknown;
     }) => void | Promise<void>)
@@ -402,7 +470,7 @@ export interface CreateTransitionInput<
   readonly create: (args: {
     readonly key: TKey;
     readonly input: z.output<NoInfer<TRequestSchema>>;
-    readonly capability: NoInfer<TCapability>;
+    readonly capability: HandlerCapability<NoInfer<TCapability>>;
     readonly effectResult: Awaited<NoInfer<TEffect>>;
     /**
      * Mint a genuine `TransitionProof` for the initial `basis` computed inside
@@ -417,12 +485,14 @@ export interface CreateTransitionInput<
       readonly phase: TPhase;
       readonly basis: TBasis;
       readonly facts?: Partial<TFacts> | undefined;
+      readonly initialOpenObls?: readonly string[] | undefined;
       readonly response: TResponse;
     }
     | Promise<{
       readonly phase: TPhase;
       readonly basis: TBasis;
       readonly facts?: Partial<TFacts> | undefined;
+      readonly initialOpenObls?: readonly string[] | undefined;
       readonly response: TResponse;
     }>;
 }
@@ -437,7 +507,7 @@ export interface CreateTransitionDef<
   TFacts extends object,
   TRequestSchema extends z.ZodType,
   TResponseSchema extends z.ZodType,
-  TCapability = undefined,
+  TCapability = NoCapability,
   TEffect = void,
   TResponse = ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
 > extends
@@ -468,7 +538,7 @@ export interface StepTransitionInput<
   TRequired extends keyof TFacts & string,
   TRequestSchema extends z.ZodType,
   TResponseSchema extends z.ZodType,
-  TCapability = undefined,
+  TCapability = NoCapability,
   TEffect = void,
   TResponse = ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
 > {
@@ -490,7 +560,7 @@ export interface StepTransitionInput<
         NoInfer<TRequired>
       >;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
     }) => string | null)
     | undefined;
   readonly requireLiveFence?: boolean | undefined;
@@ -504,7 +574,7 @@ export interface StepTransitionInput<
         NoInfer<TRequired>
       >;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
     }) => TEffect)
     | undefined;
   /**
@@ -523,7 +593,7 @@ export interface StepTransitionInput<
         NoInfer<TRequired>
       >;
       readonly input: z.output<NoInfer<TRequestSchema>>;
-      readonly capability: NoInfer<TCapability>;
+      readonly capability: HandlerCapability<NoInfer<TCapability>>;
       readonly effectResult: Awaited<NoInfer<TEffect>>;
       readonly error: unknown;
     }) => void | Promise<void>)
@@ -562,7 +632,7 @@ export interface StepTransitionInput<
       NoInfer<TRequired>
     >;
     readonly input: z.output<NoInfer<TRequestSchema>>;
-    readonly capability: NoInfer<TCapability>;
+    readonly capability: HandlerCapability<NoInfer<TCapability>>;
     readonly effectResult: Awaited<NoInfer<TEffect>>;
     readonly proof: TransitionProof<
       TProtocolName,
@@ -586,7 +656,7 @@ export interface StepTransitionDef<
   TRequired extends keyof TFacts & string,
   TRequestSchema extends z.ZodType,
   TResponseSchema extends z.ZodType,
-  TCapability = undefined,
+  TCapability = NoCapability,
   TEffect = void,
   TResponse = ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
 > extends
@@ -641,7 +711,7 @@ export interface BoundTransitionBuilders<
     const TStepName extends string,
     TRequestSchema extends z.ZodType,
     TResponseSchema extends z.ZodType,
-    TCapability = undefined,
+    TCapability = NoCapability,
     TEffect = void,
     const TResponse extends ReadonlyDeep<z.input<NoInfer<TResponseSchema>>> =
       ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
@@ -679,7 +749,7 @@ export interface BoundTransitionBuilders<
     TRequestSchema extends z.ZodType,
     TResponseSchema extends z.ZodType,
     const TRequired extends keyof TFacts & string = never,
-    TCapability = undefined,
+    TCapability = NoCapability,
     TEffect = void,
     const TResponse extends ReadonlyDeep<z.input<NoInfer<TResponseSchema>>> =
       ReadonlyDeep<z.input<NoInfer<TResponseSchema>>>,
@@ -859,12 +929,21 @@ type TransitionOutput<T> = T extends {
 type TransitionCapability<T> = T extends {
   readonly capability?: CapabilityToken<infer C> | undefined;
 } ? C
-  : undefined;
+  : NoCapability;
 
 type TransitionRequired<T> = T extends {
   readonly requires?: readonly (infer Req extends string)[] | undefined;
 } ? Req
   : never;
+
+type ExecuteTailArgs<TCap> = IsNoCapability<TCap> extends true ?
+    | [options?: ExecuteOptions | undefined]
+    | [capability: undefined, options?: ExecuteOptions | undefined]
+  : [TCap] extends [never]
+    ? [capability: never, options?: ExecuteOptions | undefined]
+  : undefined extends TCap
+    ? [capability?: TCap, options?: ExecuteOptions | undefined]
+  : [capability: TCap, options?: ExecuteOptions | undefined];
 
 // =============================================================================
 // Engine Implementation
@@ -880,6 +959,7 @@ interface RuntimeTransition<
   readonly name: string;
   readonly request: z.ZodType;
   readonly response: z.ZodType;
+  readonly capability?: CapabilityToken<unknown> | undefined;
   readonly allowedPhases?: readonly TPhase[] | undefined;
   readonly inFlightPhase?: TPhase | undefined;
   readonly abortOnExternalBasisDrift?: boolean | undefined;
@@ -900,12 +980,14 @@ interface RuntimeTransition<
         readonly phase: TPhase;
         readonly basis: TBasis;
         readonly facts?: Partial<TFacts> | undefined;
+        readonly initialOpenObls?: readonly string[] | undefined;
         readonly response: unknown;
       }
       | Promise<{
         readonly phase: TPhase;
         readonly basis: TBasis;
         readonly facts?: Partial<TFacts> | undefined;
+        readonly initialOpenObls?: readonly string[] | undefined;
         readonly response: unknown;
       }>)
     | undefined;
@@ -951,11 +1033,7 @@ export interface ServerProtocolEngine<
     step: K,
     key: TKey,
     input: TransitionInput<TTransitions[K]>,
-    ...capability: [TransitionCapability<TTransitions[K]>] extends [undefined]
-      ? [capability?: undefined]
-      : undefined extends TransitionCapability<TTransitions[K]>
-        ? [capability?: TransitionCapability<TTransitions[K]>]
-      : [capability: TransitionCapability<TTransitions[K]>]
+    ...args: ExecuteTailArgs<TransitionCapability<TTransitions[K]>>
   ): Promise<TransitionOutput<TTransitions[K]>>;
 
   /**
@@ -969,12 +1047,20 @@ export interface ServerProtocolEngine<
     step: K,
     key: TKey,
     input: TransitionInput<TTransitions[K]>,
-    ...capability: [TransitionCapability<TTransitions[K]>] extends [undefined]
-      ? [capability?: undefined]
-      : undefined extends TransitionCapability<TTransitions[K]>
-        ? [capability?: TransitionCapability<TTransitions[K]>]
-      : [capability: TransitionCapability<TTransitions[K]>]
+    ...args: ExecuteTailArgs<TransitionCapability<TTransitions[K]>>
   ): TransitionOutput<TTransitions[K]>;
+
+  /**
+   * Deterministically abandon entity `key` into `terminalPhase`, draining all
+   * `openObls` and bumping `revision` to fence any stale in-flight workers.
+   */
+  abandon(key: TKey, terminalPhase: TPhase): Promise<AbandonResult>;
+
+  /**
+   * Synchronously abandon entity `key` inside `store.transactSync(...)`,
+   * draining all `openObls` and bumping `revision`.
+   */
+  abandonSync(key: TKey, terminalPhase: TPhase): AbandonResult;
 
   /** Compute currently active facts for a record on its basis. */
   activeFactsOf(
@@ -1024,7 +1110,7 @@ export function createServerProtocolEngine<
     TTransitions
   >,
   store: ServerProtocolStore<TKey, TPhase, TBasis, TFacts>,
-  options: { readonly now?: (() => string) | undefined } = {},
+  options: ServerProtocolEngineOptions = {},
 ): ServerProtocolEngine<
   TProtocolName,
   TKey,
@@ -1034,6 +1120,17 @@ export function createServerProtocolEngine<
   TTransitions
 > {
   const now = options.now ?? (() => new Date().toISOString());
+  const maxLedgerEntries = options.maxLedgerEntries ?? null;
+  if (
+    maxLedgerEntries !== null &&
+    (!Number.isSafeInteger(maxLedgerEntries) || maxLedgerEntries < 1)
+  ) {
+    throw new RangeError(
+      `maxLedgerEntries must be a positive safe integer, got ${
+        String(maxLedgerEntries)
+      }`,
+    );
+  }
 
   const proofMints = new Map<
     string,
@@ -1074,141 +1171,353 @@ export function createServerProtocolEngine<
   const epochOf = (record: ProtocolRecord<TPhase, TBasis, TFacts>): number =>
     record.basisEpoch ?? 0;
 
-  const activeFactsOf = (
+  const projectFacts = (
     record: ProtocolRecord<TPhase, TBasis, TFacts>,
-  ): Partial<TFacts> => {
-    const out: Partial<TFacts> = {};
-    const recordEpoch = epochOf(record);
+  ): readonly FactSlot[] => {
+    const slots: FactSlot[] = [];
     for (const [factName, spec] of factEntries) {
       const stamped = record.facts[factName];
       if (!stamped) continue;
-      const bound = spec.boundToBasis ?? true;
-      const matchesBasis = stamped.basisId === record.basisId &&
-        (stamped.basisEpoch === undefined ||
-          stamped.basisEpoch === recordEpoch);
-      if (!bound || matchesBasis) {
-        out[factName] = stamped.value as TFacts[typeof factName];
+      slots.push({
+        name: factName,
+        bound_to_basis: spec.boundToBasis ?? true,
+        basis_id: stamped.basisId,
+        basis_epoch: stamped.basisEpoch ?? null,
+        origin: "KeepExisting",
+      });
+    }
+    return slots;
+  };
+
+  const projectLedger = (
+    record: ProtocolRecord<TPhase, TBasis, TFacts>,
+  ): readonly LedgerEntry[] =>
+    (record.ledger ?? []).map((entry) => ({
+      commit_key: entry.commitKey,
+      step_name: entry.stepName,
+    }));
+
+  const projectRecord = (
+    record: ProtocolRecord<TPhase, TBasis, TFacts>,
+  ): BasisState => ({
+    revision: record.revision,
+    phase: record.phase,
+    basis_id: record.basisId,
+    basis_epoch: epochOf(record),
+    facts: projectFacts(record),
+    ledger: projectLedger(record),
+    open_obls: [...(record.openObls ?? [])],
+  });
+
+  const ledgerResponseMap = (
+    record: ProtocolRecord<TPhase, TBasis, TFacts> | null,
+    extraKey?: string | null,
+    extraResponse?: unknown,
+  ): Map<string, unknown> => {
+    const map = new Map<string, unknown>();
+    if (record?.ledger) {
+      for (const entry of record.ledger) {
+        if (!map.has(entry.commitKey)) {
+          map.set(entry.commitKey, entry.response);
+        }
+      }
+    }
+    if (extraKey !== undefined && extraKey !== null) {
+      map.set(extraKey, extraResponse);
+    }
+    return map;
+  };
+
+  const findSavedLedgerResponse = (
+    record: ProtocolRecord<TPhase, TBasis, TFacts>,
+    commitKey: string,
+  ): unknown => {
+    const found = (record.ledger ?? []).find((e) => e.commitKey === commitKey);
+    return found?.response;
+  };
+
+  const hydrateRecord = (
+    state: BasisState,
+    ctx: {
+      readonly recordBasis: TBasis;
+      readonly existingFacts: StoredFacts<TFacts, TBasis>;
+      readonly capturedBasis?: TBasis | undefined;
+      readonly nextBasis?: TBasis | undefined;
+      readonly renewedValues?: ReadonlyMap<string, unknown> | undefined;
+      readonly setValues?: ReadonlyMap<string, unknown> | undefined;
+      readonly ledgerResponses?: ReadonlyMap<string, unknown> | undefined;
+      readonly preserveEmptyLedger?: boolean | undefined;
+      readonly preserveEmptyObls?: boolean | undefined;
+      readonly timestamp?: string | undefined;
+    },
+  ): ProtocolRecord<TPhase, TBasis, TFacts> => {
+    let ts = ctx.timestamp;
+    const getTs = (): string => {
+      ts ??= now();
+      return ts;
+    };
+    const nextBasis = ctx.nextBasis ?? ctx.recordBasis;
+    const rawExisting = ctx.existingFacts as Record<
+      string,
+      StampedFact<unknown, TBasis> | undefined
+    >;
+    const hydratedFacts: Record<
+      string,
+      StampedFact<unknown, TBasis> | undefined
+    > = {};
+
+    for (const slot of state.facts) {
+      const slotEpoch = slot.basis_epoch === null
+        ? undefined
+        : slot.basis_epoch;
+      switch (slot.origin) {
+        case "KeepExisting": {
+          const prev = rawExisting[slot.name];
+          if (!prev) continue;
+          if (
+            prev.basisId === slot.basis_id &&
+            prev.basisEpoch === slotEpoch
+          ) {
+            hydratedFacts[slot.name] = prev;
+          } else {
+            hydratedFacts[slot.name] = {
+              ...prev,
+              basisId: slot.basis_id,
+              basisEpoch: slotEpoch,
+            };
+          }
+          break;
+        }
+        case "Renewed": {
+          if (!ctx.renewedValues?.has(slot.name)) continue;
+          hydratedFacts[slot.name] = {
+            value: ctx.renewedValues.get(slot.name),
+            basis: nextBasis,
+            basisId: slot.basis_id,
+            basisEpoch: slotEpoch,
+            establishedAt: getTs(),
+          };
+          break;
+        }
+        case "SetCaptured": {
+          if (!ctx.setValues?.has(slot.name)) continue;
+          hydratedFacts[slot.name] = {
+            value: ctx.setValues.get(slot.name),
+            basis: ctx.capturedBasis ?? ctx.recordBasis,
+            basisId: slot.basis_id,
+            basisEpoch: slotEpoch,
+            establishedAt: getTs(),
+          };
+          break;
+        }
+        case "SetNext": {
+          if (!ctx.setValues?.has(slot.name)) continue;
+          hydratedFacts[slot.name] = {
+            value: ctx.setValues.get(slot.name),
+            basis: nextBasis,
+            basisId: slot.basis_id,
+            basisEpoch: slotEpoch,
+            establishedAt: getTs(),
+          };
+          break;
+        }
+      }
+    }
+
+    const hydratedLedger: readonly ProtocolLedgerEntry[] | undefined =
+      state.ledger.length > 0 || ctx.preserveEmptyLedger
+        ? state.ledger.map((e) => ({
+          commitKey: e.commit_key,
+          stepName: e.step_name,
+          response: ctx.ledgerResponses?.get(e.commit_key),
+        }))
+        : undefined;
+
+    const hydratedObls: readonly string[] | undefined =
+      state.open_obls.length > 0 || ctx.preserveEmptyObls
+        ? [...state.open_obls]
+        : undefined;
+
+    return {
+      revision: state.revision,
+      phase: state.phase as TPhase,
+      basis: ctx.recordBasis,
+      basisId: state.basis_id,
+      basisEpoch: state.basis_epoch,
+      facts: hydratedFacts as StoredFacts<TFacts, TBasis>,
+      ...(hydratedLedger !== undefined ? { ledger: hydratedLedger } : {}),
+      ...(hydratedObls !== undefined ? { openObls: hydratedObls } : {}),
+    };
+  };
+
+  const activeFactsOf = (
+    record: ProtocolRecord<TPhase, TBasis, TFacts>,
+  ): Partial<TFacts> => {
+    const activeNames = active_fact_names({
+      basis_id: record.basisId,
+      basis_epoch: epochOf(record),
+      facts: projectFacts(record),
+    });
+    const out: Partial<TFacts> = {};
+    for (const name of activeNames) {
+      const fk = name as keyof TFacts & string;
+      const stamped = record.facts[fk];
+      if (stamped !== undefined) {
+        out[fk] = stamped.value as TFacts[typeof fk];
       }
     }
     return out;
   };
 
-  const applyBasisAdvanceToFacts = (
-    prevRecord: ProtocolRecord<TPhase, TBasis, TFacts>,
-    nextBasis: TBasis,
-    allowRenewal: ReadonlySet<keyof TFacts>,
-  ): {
-    readonly basisId: string;
-    readonly basisEpoch: number;
-    readonly facts: StoredFacts<TFacts, TBasis>;
-  } => {
-    const prevEpoch = epochOf(prevRecord);
-    const nextBasisId = protocol.basisId(nextBasis);
-    if (nextBasisId === prevRecord.basisId) {
-      return {
-        basisId: prevRecord.basisId,
-        basisEpoch: prevEpoch,
-        facts: prevRecord.facts,
-      };
-    }
+  const buildSnapshot = (
+    key: TKey,
+    record: ProtocolRecord<TPhase, TBasis, TFacts>,
+  ): CapturedSnapshot<TKey, TPhase, TBasis, TFacts, never> => ({
+    key,
+    revision: record.revision,
+    phase: record.phase,
+    basis: record.basis,
+    basisId: record.basisId,
+    basisEpoch: epochOf(record),
+    activeFacts: activeFactsOf(record) as ActiveFactsView<TFacts, never>,
+    storedFacts: record.facts,
+  });
 
-    const nextBasisEpoch = prevEpoch + 1;
-    const updated: Record<string, StampedFact<unknown, TBasis> | undefined> =
-      {};
-    const ts = now();
-    for (const [factName, spec] of factEntries) {
-      const existing = prevRecord.facts[factName];
-      if (!existing) continue;
-      const bound = spec.boundToBasis ?? true;
-      if (!bound) {
-        updated[factName] = existing;
-        continue;
-      }
-      const existingActive = existing.basisId === prevRecord.basisId &&
-        (existing.basisEpoch === undefined ||
-          existing.basisEpoch === prevEpoch);
-      if (
-        allowRenewal.has(factName) &&
-        spec.renewOnBasisChange &&
-        existingActive
-      ) {
-        const renewed = spec.renewOnBasisChange(existing, nextBasis);
-        if (renewed !== undefined) {
-          const parsed = spec.schema.parse(renewed);
-          updated[factName] = {
-            value: parsed,
-            basis: nextBasis,
-            basisId: nextBasisId,
-            basisEpoch: nextBasisEpoch,
-            establishedAt: ts,
-          };
-        }
-      }
-      // Non-renewed bound facts are pruned rather than retained, preventing
-      // ABA stale-fact resurrection when basisId later returns to an earlier value.
+  const parseSetFacts = (
+    rawFacts: Partial<TFacts> | undefined,
+  ): {
+    readonly specs: readonly FactSpecInput[];
+    readonly values: ReadonlyMap<string, unknown>;
+  } => {
+    const specs: FactSpecInput[] = [];
+    const values = new Map<string, unknown>();
+    if (!rawFacts) {
+      return { specs, values };
     }
-    return {
-      basisId: nextBasisId,
-      basisEpoch: nextBasisEpoch,
-      facts: updated as StoredFacts<TFacts, TBasis>,
-    };
+    for (
+      const [fk, fv] of Object.entries(rawFacts) as [
+        keyof TFacts & string,
+        unknown,
+      ][]
+    ) {
+      if (fv === undefined) continue;
+      const spec = protocol.facts[fk];
+      if (!spec) continue;
+      values.set(fk, spec.schema.parse(fv));
+      specs.push({ name: fk, bound_to_basis: spec.boundToBasis ?? true });
+    }
+    return { specs, values };
   };
 
-  /**
-   * Apply `revokeFacts`: if any bound fact is revoked while staying on the same
-   * `basisId` (even when not yet present in `record.facts`), strictly advance
-   * `basisEpoch` and migrate surviving active bound facts to the new epoch so
-   * in-flight `stampFactsWith: "captured"` workers from before revocation cannot
-   * stamp or resurrect the revoked fact (1-to-1 match with `BasisEngineFixed.revokeFact`).
-   */
-  const applyFactRevocations = (
-    facts: StoredFacts<TFacts, TBasis>,
-    basisId: string,
-    basisEpoch: number,
-    basisAlreadyAdvanced: boolean,
+  const toRevokeSpecs = (
     revokeFacts: readonly (keyof TFacts)[] | undefined,
-  ): {
-    readonly basisEpoch: number;
-    readonly facts: StoredFacts<TFacts, TBasis>;
-  } => {
-    if (!revokeFacts || revokeFacts.length === 0) {
-      return { basisEpoch, facts };
-    }
-    const copy: Record<string, StampedFact<unknown, TBasis> | undefined> = {
-      ...(facts as Record<string, StampedFact<unknown, TBasis> | undefined>),
-    };
-    let revokedBound = false;
+  ): readonly FactSpecInput[] => {
+    if (!revokeFacts || revokeFacts.length === 0) return [];
+    const specs: FactSpecInput[] = [];
     for (const fk of revokeFacts) {
-      const keyName = fk as string;
-      const spec = protocol.facts[keyName as keyof TFacts & string];
-      if (spec && (spec.boundToBasis ?? true)) {
-        revokedBound = true;
-      }
-      if (copy[keyName] !== undefined) {
-        delete copy[keyName];
+      const name = fk as keyof TFacts & string;
+      const spec = protocol.facts[name];
+      specs.push({
+        name,
+        bound_to_basis: spec ? (spec.boundToBasis ?? true) : false,
+      });
+    }
+    return specs;
+  };
+
+  const evaluateRenewals = (
+    originRecord: ProtocolRecord<TPhase, TBasis, TFacts>,
+    eligibleNames: readonly string[],
+    nextBasis: TBasis,
+    nextBasisId: string,
+  ): {
+    readonly renewedFacts: readonly string[];
+    readonly renewedValues: ReadonlyMap<string, unknown>;
+  } => {
+    const renewedFacts: string[] = [];
+    const renewedValues = new Map<string, unknown>();
+    if (nextBasisId === originRecord.basisId || eligibleNames.length === 0) {
+      return { renewedFacts, renewedValues };
+    }
+    for (const name of eligibleNames) {
+      const fk = name as keyof TFacts & string;
+      const spec = protocol.facts[fk];
+      const existing = originRecord.facts[fk];
+      if (!spec?.renewOnBasisChange || !existing) continue;
+      const renewed = spec.renewOnBasisChange(existing, nextBasis);
+      if (renewed !== undefined) {
+        renewedValues.set(name, spec.schema.parse(renewed));
+        renewedFacts.push(name);
       }
     }
-    if (!revokedBound || basisAlreadyAdvanced) {
-      return { basisEpoch, facts: copy as StoredFacts<TFacts, TBasis> };
+    return { renewedFacts, renewedValues };
+  };
+
+  const missingFactError = (
+    stepName: string,
+    basisId: string,
+    missingFact: string,
+    staleBasis: string | null,
+  ): StepNotAvailableError =>
+    new StepNotAvailableError(
+      staleBasis !== null
+        ? `Fact "${missingFact}" required by "${stepName}" is stale for current basis "${basisId}" (was stamped on "${staleBasis}")`
+        : `Fact "${missingFact}" required by "${stepName}" has not been established`,
+      protocol.name,
+      stepName,
+      missingFact,
+    );
+
+  const idempotencyMismatchError = (
+    stepName: string,
+    key: TKey,
+    commitKey: string,
+    matchedStep: string | null,
+  ): ProtocolConflictError =>
+    new ProtocolConflictError(
+      `Idempotency key "${commitKey}" on "${key}" was already committed for step "${
+        matchedStep ?? "unknown"
+      }", not "${stepName}"`,
+      protocol.name,
+      stepName,
+      "idempotency_conflict",
+    );
+
+  const missingObligationError = (
+    stepName: string,
+    key: TKey,
+    missingObl: string | null,
+  ): ProtocolConflictError =>
+    new ProtocolConflictError(
+      `Transition "${stepName}" on "${key}" cannot consume missing obligation "${
+        missingObl ?? "unknown"
+      }"`,
+      protocol.name,
+      stepName,
+      "missing_obligation",
+    );
+
+  const parseExecArgs = (
+    transition: RuntimeTransition<TPhase, TBasis, TFacts>,
+    tailArgs: readonly unknown[],
+  ): {
+    readonly capability: unknown;
+    readonly commitKey: string | null;
+  } => {
+    if (transition.capability === undefined) {
+      const maybeOpts = (tailArgs[1] ?? tailArgs[0]) as
+        | ExecuteOptions
+        | undefined;
+      return {
+        capability: undefined,
+        commitKey: maybeOpts?.idempotencyKey ?? null,
+      };
     }
-    const nextEpoch = basisEpoch + 1;
-    for (const [factName, spec] of factEntries) {
-      const existing = copy[factName];
-      if (!existing) continue;
-      if (!(spec.boundToBasis ?? true)) continue;
-      const wasActive = existing.basisId === basisId &&
-        (existing.basisEpoch === undefined ||
-          existing.basisEpoch === basisEpoch);
-      if (wasActive) {
-        copy[factName] = {
-          ...existing,
-          basisEpoch: nextEpoch,
-        };
-      }
-    }
+    const capability = tailArgs[0];
+    const maybeOpts = tailArgs[1] as ExecuteOptions | undefined;
     return {
-      basisEpoch: nextEpoch,
-      facts: copy as StoredFacts<TFacts, TBasis>,
+      capability,
+      commitKey: maybeOpts?.idempotencyKey ?? null,
     };
   };
 
@@ -1231,143 +1540,34 @@ export function createServerProtocolEngine<
     throw originalError;
   };
 
-  const synchronizeLiveBasis = async (
+  const runReplayCompensation = async (
+    transition: RuntimeTransition<TPhase, TBasis, TFacts>,
+    stepName: string,
     key: TKey,
-    current: ProtocolRecord<TPhase, TBasis, TFacts>,
-  ): Promise<{
-    record: ProtocolRecord<TPhase, TBasis, TFacts>;
-    drifted: boolean;
-  }> => {
-    const observer = store.observeLiveBasis ?? store.observeLiveBasisSync;
-    if (!observer) {
-      return { record: current, drifted: false };
+    args: Record<string, unknown>,
+  ): Promise<void> => {
+    if (transition.effect && transition.compensate) {
+      const replayErr = new ProtocolConflictError(
+        `Concurrent idempotent replay for "${stepName}" on "${key}"`,
+        protocol.name,
+        stepName,
+        "idempotency_conflict",
+      );
+      try {
+        await transition.compensate({ ...args, error: replayErr });
+      } catch (compensationError) {
+        throw new Error(
+          `Compensation for "${protocol.name}.${stepName}" failed after concurrent idempotent replay`,
+          { cause: { originalError: replayErr, compensationError } },
+        );
+      }
     }
-    const observed = await observer(key, current);
-    const observedId = protocol.basisId(observed);
-    if (observedId === current.basisId) {
-      return { record: current, drifted: false };
-    }
-    const advanced = applyBasisAdvanceToFacts(current, observed, new Set());
-    return {
-      drifted: true,
-      record: {
-        ...current,
-        revision: current.revision + 1,
-        basis: observed,
-        basisId: advanced.basisId,
-        basisEpoch: advanced.basisEpoch,
-        facts: advanced.facts,
-      },
-    };
   };
 
   const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&
     typeof (value as { then?: unknown }).then === "function";
-
-  const synchronizeLiveBasisSync = (
-    key: TKey,
-    current: ProtocolRecord<TPhase, TBasis, TFacts>,
-    stepName: string,
-  ): {
-    record: ProtocolRecord<TPhase, TBasis, TFacts>;
-    drifted: boolean;
-  } => {
-    const observer = store.observeLiveBasisSync ?? store.observeLiveBasis;
-    if (!observer) {
-      return { record: current, drifted: false };
-    }
-    const observed = observer(key, current);
-    if (isPromiseLike(observed)) {
-      throw new TypeError(
-        `Protocol "${protocol.name}" observeLiveBasis returned a Promise during synchronous executeSync("${stepName}")`,
-      );
-    }
-    const observedId = protocol.basisId(observed);
-    if (observedId === current.basisId) {
-      return { record: current, drifted: false };
-    }
-    const advanced = applyBasisAdvanceToFacts(current, observed, new Set());
-    return {
-      drifted: true,
-      record: {
-        ...current,
-        revision: current.revision + 1,
-        basis: observed,
-        basisId: advanced.basisId,
-        basisEpoch: advanced.basisEpoch,
-        facts: advanced.facts,
-      },
-    };
-  };
-
-  const checkStepPreconditions = (
-    stepName: string,
-    key: TKey,
-    record: ProtocolRecord<TPhase, TBasis, TFacts>,
-    transition: RuntimeTransition<TPhase, TBasis, TFacts>,
-    parsedInput: unknown,
-    capability: unknown,
-  ): CapturedSnapshot<TKey, TPhase, TBasis, TFacts, never> => {
-    const allowedPhases = transition.allowedPhases ?? [];
-    if (!allowedPhases.includes(record.phase)) {
-      throw new ProtocolConflictError(
-        `Transition "${stepName}" is not allowed while in phase "${record.phase}" (allowed: ${
-          allowedPhases.join(", ")
-        })`,
-        protocol.name,
-        stepName,
-        "invalid_phase",
-      );
-    }
-    const active = activeFactsOf(record) as Record<string, unknown>;
-    const rawFacts = record.facts as Record<
-      string,
-      StampedFact<unknown, TBasis> | undefined
-    >;
-    for (const reqFact of transition.requires ?? []) {
-      if (!(reqFact in active) || active[reqFact] === undefined) {
-        const hadEarlierStamp = rawFacts[reqFact] !== undefined;
-        throw new StepNotAvailableError(
-          hadEarlierStamp
-            ? `Fact "${reqFact}" required by "${stepName}" is stale for current basis "${record.basisId}" (was stamped on "${
-              rawFacts[reqFact]!.basisId
-            }")`
-            : `Fact "${reqFact}" required by "${stepName}" has not been established`,
-          protocol.name,
-          stepName,
-          reqFact,
-        );
-      }
-    }
-    const snapshot: CapturedSnapshot<TKey, TPhase, TBasis, TFacts, never> = {
-      key,
-      revision: record.revision,
-      phase: record.phase,
-      basis: record.basis,
-      basisId: record.basisId,
-      basisEpoch: epochOf(record),
-      activeFacts: active as ActiveFactsView<TFacts, never>,
-      storedFacts: record.facts,
-    };
-    if (transition.when) {
-      const refusal = transition.when({
-        snapshot,
-        input: parsedInput,
-        capability,
-      });
-      if (refusal !== null) {
-        throw new StepRefusedError(
-          `Transition "${stepName}" refused: ${refusal}`,
-          protocol.name,
-          stepName,
-          stepName,
-        );
-      }
-    }
-    return snapshot;
-  };
 
   return {
     protocol,
@@ -1381,7 +1581,72 @@ export function createServerProtocolEngine<
       return mint.verify(proof) as typeof proof;
     },
 
-    async execute(stepName, key, rawInput, ...capArgs) {
+    async abandon(key, terminalPhase) {
+      return await store.transact<AbandonResult>(key, (current) => {
+        const out = evaluate_abandon({
+          current: current ? projectRecord(current) : null,
+          terminal_phase: terminalPhase,
+        });
+        if (!out.abandoned || out.next_state === null || current === null) {
+          return {
+            record: current,
+            result: { abandoned: false, dischargedObls: [] },
+          };
+        }
+        const nextRecord = hydrateRecord(out.next_state, {
+          recordBasis: current.basis,
+          existingFacts: current.facts,
+          ledgerResponses: ledgerResponseMap(current),
+          preserveEmptyLedger: current.ledger !== undefined,
+          preserveEmptyObls: current.openObls !== undefined ||
+            out.discharged_obls.length > 0,
+        });
+        return {
+          record: nextRecord,
+          result: {
+            abandoned: true,
+            dischargedObls: [...out.discharged_obls],
+          },
+        };
+      });
+    },
+
+    abandonSync(key, terminalPhase) {
+      if (!store.transactSync) {
+        throw new TypeError(
+          `Protocol "${protocol.name}" store does not support synchronous abandonSync (missing transactSync)`,
+        );
+      }
+      return store.transactSync<AbandonResult>(key, (current) => {
+        const out = evaluate_abandon({
+          current: current ? projectRecord(current) : null,
+          terminal_phase: terminalPhase,
+        });
+        if (!out.abandoned || out.next_state === null || current === null) {
+          return {
+            record: current,
+            result: { abandoned: false, dischargedObls: [] },
+          };
+        }
+        const nextRecord = hydrateRecord(out.next_state, {
+          recordBasis: current.basis,
+          existingFacts: current.facts,
+          ledgerResponses: ledgerResponseMap(current),
+          preserveEmptyLedger: current.ledger !== undefined,
+          preserveEmptyObls: current.openObls !== undefined ||
+            out.discharged_obls.length > 0,
+        });
+        return {
+          record: nextRecord,
+          result: {
+            abandoned: true,
+            dischargedObls: [...out.discharged_obls],
+          },
+        };
+      });
+    },
+
+    async execute(stepName, key, rawInput, ...tailArgs) {
       const rawTransition = protocol.transitions[stepName];
       if (!rawTransition) {
         throw new UnknownStepError(protocol.name, stepName);
@@ -1401,126 +1666,206 @@ export function createServerProtocolEngine<
         );
       }
       const parsedInput = parsedInputRes.data;
-      const capability = capArgs[0];
+      const { capability, commitKey } = parseExecArgs(transition, tailArgs);
       const mint = proofMints.get(stepName)!;
+      const driftPolicy = transition.abortOnExternalBasisDrift
+        ? "AbortOnDrift"
+        : "AllowDrift";
 
       // -----------------------------------------------------------------------
       // Case 1: Initial creation transition
       // -----------------------------------------------------------------------
       if (transition.kind === "create") {
-        await store.transact(key, (existing) => {
-          if (existing !== null) {
-            throw new ProtocolConflictError(
-              `Entity "${key}" already exists in protocol "${protocol.name}"`,
-              protocol.name,
-              stepName,
-              "entity_exists",
-            );
-          }
-          if (transition.when) {
-            const refusal = transition.when({
-              key,
-              input: parsedInput,
-              capability,
-            });
-            if (refusal !== null) {
-              throw new StepRefusedError(
-                `Transition "${stepName}" refused: ${refusal}`,
-                protocol.name,
-                stepName,
-                stepName,
-              );
-            }
-          }
-          return { record: existing, result: undefined };
-        });
+        type CreatePrecheck =
+          | { readonly kind: "proceed" }
+          | { readonly kind: "replay"; readonly response: unknown };
 
-        const effectResult = transition.effect
-          ? await transition.effect({ key, input: parsedInput, capability })
-          : undefined;
-
-        let rawResponse: unknown;
-        try {
-          rawResponse = await store.transact(key, async (existing) => {
+        const precheck = await store.transact<CreatePrecheck>(
+          key,
+          (existing) => {
             if (existing !== null) {
+              const lk = lookup_ledger({
+                ledger: projectLedger(existing),
+                commit_key: commitKey,
+                step_name: stepName,
+              });
+              if (lk.status === "Replay" && commitKey !== null) {
+                return {
+                  record: existing,
+                  result: {
+                    kind: "replay",
+                    response: findSavedLedgerResponse(existing, commitKey),
+                  },
+                };
+              }
+              if (lk.status === "OpMismatch" && commitKey !== null) {
+                throw idempotencyMismatchError(
+                  stepName,
+                  key,
+                  commitKey,
+                  lk.matched_step,
+                );
+              }
               throw new ProtocolConflictError(
-                `Entity "${key}" was concurrently created`,
+                `Entity "${key}" already exists in protocol "${protocol.name}"`,
                 protocol.name,
                 stepName,
                 "entity_exists",
               );
             }
-            let mintedBasisId: string | null = null;
-            const created = await transition.create!({
-              key,
-              input: parsedInput,
-              capability,
-              effectResult,
-              mintProof: (basis: TBasis) => {
-                const bId = protocol.basisId(basis);
-                mintedBasisId = bId;
-                return mint.mint({
-                  protocol: protocol.name,
-                  step: stepName,
-                  key,
-                  basis,
-                  basisId: bId,
-                  basisEpoch: 1,
-                  verifiedFacts: [],
-                  verifiedFactSet: {},
+            if (transition.when) {
+              const refusal = transition.when({
+                key,
+                input: parsedInput,
+                capability,
+              });
+              if (refusal !== null) {
+                throw new StepRefusedError(
+                  `Transition "${stepName}" refused: ${refusal}`,
+                  protocol.name,
+                  stepName,
+                  stepName,
+                );
+              }
+            }
+            return { record: existing, result: { kind: "proceed" } };
+          },
+        );
+
+        if (precheck.kind === "replay") {
+          return precheck.response as TransitionOutput<
+            TTransitions[typeof stepName]
+          >;
+        }
+
+        const effectResult = transition.effect
+          ? await transition.effect({ key, input: parsedInput, capability })
+          : undefined;
+
+        type CreateCommitResult =
+          | { readonly kind: "committed"; readonly response: unknown }
+          | {
+            readonly kind: "replay_and_compensate";
+            readonly response: unknown;
+          };
+
+        let commitRes: CreateCommitResult;
+        try {
+          commitRes = await store.transact<CreateCommitResult>(
+            key,
+            async (existing) => {
+              if (existing !== null) {
+                const evalExisting = evaluate_create({
+                  existing: projectRecord(existing),
+                  step_name: stepName,
+                  commit_key: commitKey,
+                  max_ledger_entries: maxLedgerEntries,
+                  when_refusal: null,
+                  created_phase: "",
+                  created_basis_id: "",
+                  minted_basis_id: null,
+                  initial_facts: [],
+                  initial_open_obls: [],
                 });
-              },
-            });
-            const createdBasisId = protocol.basisId(created.basis);
-            if (mintedBasisId !== null && mintedBasisId !== createdBasisId) {
-              throw new ProtocolConflictError(
-                `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
-                protocol.name,
-                stepName,
-                "basis_changed",
-              );
-            }
-            const ts = now();
-            const initialFacts: Record<
-              string,
-              StampedFact<unknown, TBasis> | undefined
-            > = {};
-            for (
-              const [fk, fv] of Object.entries(created.facts ?? {}) as [
-                keyof TFacts & string,
-                unknown,
-              ][]
-            ) {
-              if (fv === undefined) continue;
-              const spec = protocol.facts[fk];
-              if (!spec) continue;
-              initialFacts[fk] = {
-                value: spec.schema.parse(fv),
-                basis: created.basis,
-                basisId: createdBasisId,
-                basisEpoch: 1,
-                establishedAt: ts,
+                if (
+                  evalExisting.kind === "ReplayLedger" && commitKey !== null
+                ) {
+                  return {
+                    record: existing,
+                    result: {
+                      kind: "replay_and_compensate",
+                      response: findSavedLedgerResponse(existing, commitKey),
+                    },
+                  };
+                }
+                if (
+                  evalExisting.kind === "ConflictIdempotencyMismatch" &&
+                  commitKey !== null
+                ) {
+                  throw idempotencyMismatchError(
+                    stepName,
+                    key,
+                    commitKey,
+                    evalExisting.matched_step,
+                  );
+                }
+                throw new ProtocolConflictError(
+                  `Entity "${key}" was concurrently created`,
+                  protocol.name,
+                  stepName,
+                  "entity_exists",
+                );
+              }
+
+              let mintedBasisId: string | null = null;
+              const created = await transition.create!({
+                key,
+                input: parsedInput,
+                capability,
+                effectResult,
+                mintProof: (basis: TBasis) => {
+                  const bId = protocol.basisId(basis);
+                  mintedBasisId = bId;
+                  return mint.mint({
+                    protocol: protocol.name,
+                    step: stepName,
+                    key,
+                    basis,
+                    basisId: bId,
+                    basisEpoch: INITIAL_EPOCH,
+                    verifiedFacts: [],
+                    verifiedFactSet: {},
+                  });
+                },
+              });
+              const createdBasisId = protocol.basisId(created.basis);
+              const parsedInitial = parseSetFacts(created.facts);
+              const evalOut = evaluate_create({
+                existing: null,
+                step_name: stepName,
+                commit_key: commitKey,
+                max_ledger_entries: maxLedgerEntries,
+                when_refusal: null,
+                created_phase: created.phase,
+                created_basis_id: createdBasisId,
+                minted_basis_id: mintedBasisId,
+                initial_facts: parsedInitial.specs,
+                initial_open_obls: created.initialOpenObls ?? [],
+              });
+              if (evalOut.kind === "ConflictMintedBasisMismatch") {
+                throw new ProtocolConflictError(
+                  `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
+                  protocol.name,
+                  stepName,
+                  "basis_changed",
+                );
+              }
+              const parsedRes = transition.response.safeParse(created.response);
+              if (!parsedRes.success) {
+                throw new InvalidResponseError(
+                  `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+                  protocol.name,
+                  stepName,
+                  parsedRes.error.issues,
+                );
+              }
+              const newRecord = hydrateRecord(evalOut.next_state!, {
+                recordBasis: created.basis,
+                existingFacts: {} as StoredFacts<TFacts, TBasis>,
+                nextBasis: created.basis,
+                setValues: parsedInitial.values,
+                ledgerResponses: ledgerResponseMap(
+                  null,
+                  commitKey,
+                  parsedRes.data,
+                ),
+              });
+              return {
+                record: newRecord,
+                result: { kind: "committed", response: parsedRes.data },
               };
-            }
-            const parsedRes = transition.response.safeParse(created.response);
-            if (!parsedRes.success) {
-              throw new InvalidResponseError(
-                `Invalid response from "${stepName}": ${parsedRes.error.message}`,
-                protocol.name,
-                stepName,
-                parsedRes.error.issues,
-              );
-            }
-            const newRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-              revision: 1,
-              phase: created.phase,
-              basis: created.basis,
-              basisId: createdBasisId,
-              basisEpoch: 1,
-              facts: initialFacts as StoredFacts<TFacts, TBasis>,
-            };
-            return { record: newRecord, result: parsedRes.data };
-          });
+            },
+          );
         } catch (createErr) {
           return await runCompensation(
             transition,
@@ -1530,17 +1875,31 @@ export function createServerProtocolEngine<
           );
         }
 
-        return rawResponse as TransitionOutput<TTransitions[typeof stepName]>;
+        if (commitRes.kind === "replay_and_compensate") {
+          await runReplayCompensation(
+            transition,
+            stepName,
+            key,
+            { key, input: parsedInput, capability, effectResult },
+          );
+        }
+        return commitRes.response as TransitionOutput<
+          TTransitions[typeof stepName]
+        >;
       }
 
       // -----------------------------------------------------------------------
       // Case 2: Existing-record 3-stage transition (`capture -> effect -> apply`)
       // -----------------------------------------------------------------------
+      const allowedPhases = transition.allowedPhases ?? [];
+      const requiredFacts = transition.requires ?? [];
+      const observer = store.observeLiveBasis ?? store.observeLiveBasisSync;
+
       let preInFlightPhase: TPhase | null = null;
       let inFlightRevision: number | null = null;
       type CaptureOutcome =
         | {
-          readonly ok: true;
+          readonly kind: "captured";
           readonly captured: CapturedSnapshot<
             TKey,
             TPhase,
@@ -1549,79 +1908,227 @@ export function createServerProtocolEngine<
             never
           >;
         }
-        | { readonly ok: false; readonly error: unknown };
+        | { readonly kind: "replay"; readonly response: unknown }
+        | { readonly kind: "error"; readonly error: unknown };
 
       const captureOutcome = await store.transact<CaptureOutcome>(
         key,
         async (existing) => {
-          if (existing === null) {
-            return {
-              record: null,
-              result: {
-                ok: false,
-                error: new StepNotAvailableError(
-                  `Cannot execute "${stepName}": entity "${key}" has not been created`,
-                  protocol.name,
-                  stepName,
-                  "create",
-                ),
-              },
-            };
-          }
-          const { record: synced, drifted } = await synchronizeLiveBasis(
-            key,
-            existing,
-          );
-          if (drifted && transition.abortOnExternalBasisDrift) {
-            return {
-              record: synced,
-              result: {
-                ok: false,
-                error: new ProtocolConflictError(
-                  `Basis of "${key}" drifted out-of-band before "${stepName}" (now "${synced.basisId}")`,
-                  protocol.name,
-                  stepName,
-                  "basis_changed",
-                ),
-              },
-            };
-          }
-          try {
-            const snap = checkStepPreconditions(
-              stepName,
-              key,
-              synced,
-              transition,
-              parsedInput,
-              capability,
-            );
-            const enteredInFlight = transition.inFlightPhase !== undefined &&
-              transition.inFlightPhase !== synced.phase;
-            const nextRecord = enteredInFlight
-              ? {
-                ...synced,
-                revision: synced.revision + 1,
-                phase: transition.inFlightPhase!,
-              }
-              : synced;
-            if (enteredInFlight) {
-              preInFlightPhase = synced.phase;
-              inFlightRevision = nextRecord.revision;
+          // Check idempotency ledger BEFORE calling `observer` so retries of
+          // terminal commits replay cleanly even if external state is gone.
+          if (existing !== null && commitKey !== null) {
+            const preLk = lookup_ledger({
+              ledger: projectLedger(existing),
+              commit_key: commitKey,
+              step_name: stepName,
+            });
+            if (preLk.status === "Replay") {
+              return {
+                record: existing,
+                result: {
+                  kind: "replay",
+                  response: findSavedLedgerResponse(existing, commitKey),
+                },
+              };
             }
-            return {
-              record: nextRecord,
-              result: { ok: true, captured: snap },
-            };
-          } catch (precondErr) {
-            return {
-              record: drifted ? synced : existing,
-              result: { ok: false, error: precondErr },
-            };
+            if (preLk.status === "OpMismatch") {
+              return {
+                record: existing,
+                result: {
+                  kind: "error",
+                  error: idempotencyMismatchError(
+                    stepName,
+                    key,
+                    commitKey,
+                    preLk.matched_step,
+                  ),
+                },
+              };
+            }
+          }
+
+          let observedBasis: TBasis | undefined;
+          let observedBasisId: string | null = null;
+          if (existing !== null && observer) {
+            observedBasis = await observer(key, existing);
+            observedBasisId = protocol.basisId(observedBasis);
+          }
+
+          const capOut = evaluate_capture({
+            existing: existing ? projectRecord(existing) : null,
+            step_name: stepName,
+            commit_key: commitKey,
+            observed_basis_id: observedBasisId,
+            drift_policy: driftPolicy,
+            allowed_phases: allowedPhases,
+            required_facts: requiredFacts,
+            in_flight_phase: transition.inFlightPhase ?? null,
+          });
+
+          switch (capOut.kind) {
+            case "MissingEntity":
+              return {
+                record: null,
+                result: {
+                  kind: "error",
+                  error: new StepNotAvailableError(
+                    `Cannot execute "${stepName}": entity "${key}" has not been created`,
+                    protocol.name,
+                    stepName,
+                    "create",
+                  ),
+                },
+              };
+            case "ReplayLedger":
+              return {
+                record: existing,
+                result: {
+                  kind: "replay",
+                  response: findSavedLedgerResponse(existing!, commitKey!),
+                },
+              };
+            case "ConflictIdempotencyMismatch":
+              return {
+                record: existing,
+                result: {
+                  kind: "error",
+                  error: idempotencyMismatchError(
+                    stepName,
+                    key,
+                    commitKey!,
+                    capOut.matched_step,
+                  ),
+                },
+              };
+            case "ConflictBasisChanged": {
+              const driftedRec = hydrateRecord(capOut.persisted_state!, {
+                recordBasis: capOut.drifted ? observedBasis! : existing!.basis,
+                existingFacts: existing!.facts,
+                ledgerResponses: ledgerResponseMap(existing),
+                preserveEmptyLedger: existing!.ledger !== undefined,
+                preserveEmptyObls: existing!.openObls !== undefined,
+              });
+              return {
+                record: driftedRec,
+                result: {
+                  kind: "error",
+                  error: new ProtocolConflictError(
+                    `Basis of "${key}" drifted out-of-band before "${stepName}" (now "${driftedRec.basisId}")`,
+                    protocol.name,
+                    stepName,
+                    "basis_changed",
+                  ),
+                },
+              };
+            }
+            case "ConflictInvalidPhase": {
+              const rec = capOut.drifted
+                ? hydrateRecord(capOut.persisted_state!, {
+                  recordBasis: observedBasis!,
+                  existingFacts: existing!.facts,
+                  ledgerResponses: ledgerResponseMap(existing),
+                  preserveEmptyLedger: existing!.ledger !== undefined,
+                  preserveEmptyObls: existing!.openObls !== undefined,
+                })
+                : existing!;
+              return {
+                record: rec,
+                result: {
+                  kind: "error",
+                  error: new ProtocolConflictError(
+                    `Transition "${stepName}" is not allowed while in phase "${rec.phase}" (allowed: ${
+                      allowedPhases.join(", ")
+                    })`,
+                    protocol.name,
+                    stepName,
+                    "invalid_phase",
+                  ),
+                },
+              };
+            }
+            case "MissingFact": {
+              const rec = capOut.drifted
+                ? hydrateRecord(capOut.persisted_state!, {
+                  recordBasis: observedBasis!,
+                  existingFacts: existing!.facts,
+                  ledgerResponses: ledgerResponseMap(existing),
+                  preserveEmptyLedger: existing!.ledger !== undefined,
+                  preserveEmptyObls: existing!.openObls !== undefined,
+                })
+                : existing!;
+              return {
+                record: rec,
+                result: {
+                  kind: "error",
+                  error: missingFactError(
+                    stepName,
+                    rec.basisId,
+                    capOut.missing_fact!,
+                    capOut.missing_fact_stale_basis,
+                  ),
+                },
+              };
+            }
+            case "Proceed": {
+              const syncedRec = capOut.drifted
+                ? hydrateRecord(capOut.captured_state!, {
+                  recordBasis: observedBasis!,
+                  existingFacts: existing!.facts,
+                  ledgerResponses: ledgerResponseMap(existing),
+                  preserveEmptyLedger: existing!.ledger !== undefined,
+                  preserveEmptyObls: existing!.openObls !== undefined,
+                })
+                : existing!;
+              const snap = buildSnapshot(key, syncedRec);
+              if (transition.when) {
+                const refusal = transition.when({
+                  snapshot: snap,
+                  input: parsedInput,
+                  capability,
+                });
+                if (refusal !== null) {
+                  return {
+                    record: capOut.drifted ? syncedRec : existing,
+                    result: {
+                      kind: "error",
+                      error: new StepRefusedError(
+                        `Transition "${stepName}" refused: ${refusal}`,
+                        protocol.name,
+                        stepName,
+                        stepName,
+                      ),
+                    },
+                  };
+                }
+              }
+              const persistedRec = capOut.entered_in_flight
+                ? hydrateRecord(capOut.persisted_state!, {
+                  recordBasis: syncedRec.basis,
+                  existingFacts: syncedRec.facts,
+                  ledgerResponses: ledgerResponseMap(existing),
+                  preserveEmptyLedger: existing!.ledger !== undefined,
+                  preserveEmptyObls: existing!.openObls !== undefined,
+                })
+                : syncedRec;
+              if (capOut.entered_in_flight) {
+                preInFlightPhase = capOut.pre_in_flight_phase as TPhase;
+                inFlightRevision = capOut.in_flight_revision;
+              }
+              return {
+                record: persistedRec,
+                result: { kind: "captured", captured: snap },
+              };
+            }
           }
         },
       );
 
-      if (!captureOutcome.ok) {
+      if (captureOutcome.kind === "replay") {
+        return captureOutcome.response as TransitionOutput<
+          TTransitions[typeof stepName]
+        >;
+      }
+      if (captureOutcome.kind === "error") {
         throw captureOutcome.error;
       }
       const captured = captureOutcome.captured;
@@ -1633,22 +2140,35 @@ export function createServerProtocolEngine<
           inFlightRevision === null
         ) return;
         await store.transact(key, async (cur) => {
+          let observedBasis: TBasis | undefined;
+          let observedBasisId: string | null = null;
           if (
-            !cur ||
-            cur.phase !== transition.inFlightPhase ||
-            cur.revision !== inFlightRevision
+            cur !== null &&
+            observer &&
+            cur.phase === transition.inFlightPhase &&
+            cur.revision === inFlightRevision
           ) {
+            observedBasis = await observer(key, cur);
+            observedBasisId = protocol.basisId(observedBasis);
+          }
+          const restOut = evaluate_restore_in_flight({
+            current: cur ? projectRecord(cur) : null,
+            in_flight_phase: transition.inFlightPhase ?? null,
+            pre_in_flight_phase: preInFlightPhase,
+            in_flight_revision: inFlightRevision,
+            observed_basis_id: observedBasisId,
+          });
+          if (!restOut.restored || restOut.next_state === null || !cur) {
             return { record: cur, result: undefined };
           }
-          const { record: synced } = await synchronizeLiveBasis(key, cur);
-          return {
-            record: {
-              ...synced,
-              revision: synced.revision + 1,
-              phase: preInFlightPhase!,
-            },
-            result: undefined,
-          };
+          const restoredRec = hydrateRecord(restOut.next_state, {
+            recordBasis: restOut.drifted ? observedBasis! : cur.basis,
+            existingFacts: cur.facts,
+            ledgerResponses: ledgerResponseMap(cur),
+            preserveEmptyLedger: cur.ledger !== undefined,
+            preserveEmptyObls: cur.openObls !== undefined,
+          });
+          return { record: restoredRec, result: undefined };
         });
       };
 
@@ -1667,352 +2187,451 @@ export function createServerProtocolEngine<
       }
 
       type ApplyOutcome =
-        | { readonly ok: true; readonly response: unknown }
-        | { readonly ok: false; readonly error: unknown };
+        | { readonly kind: "committed"; readonly response: unknown }
+        | {
+          readonly kind: "replay_and_compensate";
+          readonly response: unknown;
+        }
+        | { readonly kind: "error"; readonly error: unknown };
 
       let applyOutcome: ApplyOutcome;
       try {
         applyOutcome = await store.transact<ApplyOutcome>(
           key,
           async (existing) => {
-            if (existing === null) {
-              return {
-                record: null,
-                result: {
-                  ok: false,
-                  error: new ProtocolConflictError(
-                    `Entity "${key}" disappeared while "${stepName}" was in flight`,
-                    protocol.name,
-                    stepName,
-                    "entity_missing",
-                  ),
-                },
-              };
-            }
+            const existingState = existing ? projectRecord(existing) : null;
+            const existingLedgerResponses = ledgerResponseMap(existing);
+            const preLookup = existingState !== null
+              ? lookup_ledger({
+                ledger: existingState.ledger,
+                commit_key: commitKey,
+                step_name: stepName,
+              })
+              : null;
+            const storeDrifted = existingState !== null &&
+              (existingState.basis_id !== captured.basisId ||
+                existingState.basis_epoch !== captured.basisEpoch);
 
-            // Rollback record preserves pre-projection store state (restoring `inFlightPhase`
-            // ONLY when this worker still owns the exact `inFlightRevision` lock) so a
-            // Stage 3 abort NEVER persists speculative `rebasedBasisFromEffect` mutations
-            // or clobbers a newer worker's `inFlightPhase`.
-            const rollbackBase: ProtocolRecord<TPhase, TBasis, TFacts> =
-              transition.inFlightPhase &&
-                preInFlightPhase !== null &&
-                inFlightRevision !== null &&
-                existing.phase === transition.inFlightPhase &&
-                existing.revision === inFlightRevision
-                ? {
-                  ...existing,
-                  revision: existing.revision + 1,
-                  phase: preInFlightPhase,
-                }
-                : existing;
+            let projectedBasis: TBasis | undefined;
+            let projectedBasisId: string | null = null;
+            let projectedRenewedFacts: readonly string[] = [];
+            let projectedRenewedValues: ReadonlyMap<string, unknown> =
+              new Map();
+            let projectedSetSpecs: readonly FactSpecInput[] = [];
+            let projectedSetValues: ReadonlyMap<string, unknown> = new Map();
 
-            const storeEpoch = epochOf(rollbackBase);
-            const storeBasisDrifted =
-              rollbackBase.basisId !== captured.basisId ||
-              storeEpoch !== captured.basisEpoch;
+            const shouldSkipCallbacks = existing === null ||
+              existingState === null ||
+              preLookup?.status !== "Absent" ||
+              (driftPolicy === "AbortOnDrift" && storeDrifted);
 
-            // Check store-level concurrent drift BEFORE running `rebasedBasisFromEffect`
-            // so a concurrent store mutation cannot be masked by speculative rebasing.
-            if (transition.abortOnExternalBasisDrift && storeBasisDrifted) {
-              return {
-                record: rollbackBase,
-                result: {
-                  ok: false,
-                  error: new ProtocolConflictError(
-                    `Basis of "${key}" changed concurrently during "${stepName}" (expected "${captured.basisId}"@e${captured.basisEpoch}, live "${rollbackBase.basisId}"@e${storeEpoch})`,
-                    protocol.name,
-                    stepName,
-                    "basis_changed",
-                  ),
-                },
-              };
-            }
-
-            let working: ProtocolRecord<TPhase, TBasis, TFacts> = rollbackBase;
-            let didSpeculativeProjection = false;
-            let expectedPostEffectBasisId = captured.basisId;
-            let expectedPostEffectBasisEpoch = captured.basisEpoch;
-            if (transition.rebasedBasisFromEffect) {
+            if (!shouldSkipCallbacks && transition.rebasedBasisFromEffect) {
               const projected = transition.rebasedBasisFromEffect({
                 captured,
                 effectResult,
               });
               if (projected) {
-                didSpeculativeProjection = true;
-                const advancedProjected = applyBasisAdvanceToFacts(
-                  working,
-                  projected.basis,
-                  new Set(projected.allowFactRenewal ?? []),
-                );
-                expectedPostEffectBasisId = advancedProjected.basisId;
-                expectedPostEffectBasisEpoch = advancedProjected.basisEpoch;
-                let projectedFacts = advancedProjected.facts;
-                if (projected.setFacts) {
-                  const ts = now();
-                  const copy: Record<
-                    string,
-                    StampedFact<unknown, TBasis> | undefined
-                  > = {
-                    ...(projectedFacts as Record<
-                      string,
-                      StampedFact<unknown, TBasis> | undefined
-                    >),
-                  };
-                  for (
-                    const [fk, fv] of Object.entries(projected.setFacts) as [
-                      keyof TFacts & string,
-                      unknown,
-                    ][]
-                  ) {
-                    if (fv === undefined) continue;
-                    const spec = protocol.facts[fk];
-                    if (!spec) continue;
-                    copy[fk] = {
-                      value: spec.schema.parse(fv),
-                      basis: projected.basis,
-                      basisId: advancedProjected.basisId,
-                      basisEpoch: advancedProjected.basisEpoch,
-                      establishedAt: ts,
-                    };
-                  }
-                  projectedFacts = copy as StoredFacts<TFacts, TBasis>;
+                projectedBasis = projected.basis;
+                projectedBasisId = protocol.basisId(projected.basis);
+                if (
+                  projected.allowFactRenewal &&
+                  projected.allowFactRenewal.length > 0
+                ) {
+                  const activeOnExisting = active_fact_names({
+                    basis_id: existingState.basis_id,
+                    basis_epoch: existingState.basis_epoch,
+                    facts: existingState.facts,
+                  });
+                  const allowSet = new Set(
+                    projected.allowFactRenewal as readonly string[],
+                  );
+                  const eligible = activeOnExisting.filter((fn) => {
+                    const spec = protocol.facts[fn as keyof TFacts & string];
+                    return (spec?.boundToBasis ?? true) && allowSet.has(fn);
+                  });
+                  const ren = evaluateRenewals(
+                    existing,
+                    eligible,
+                    projected.basis,
+                    projectedBasisId,
+                  );
+                  projectedRenewedFacts = ren.renewedFacts;
+                  projectedRenewedValues = ren.renewedValues;
                 }
-                working = {
-                  ...working,
-                  revision: working.revision + 1,
-                  basis: projected.basis,
-                  basisId: advancedProjected.basisId,
-                  basisEpoch: advancedProjected.basisEpoch,
-                  facts: projectedFacts,
-                };
+                const parsedProjSet = parseSetFacts(projected.setFacts);
+                projectedSetSpecs = parsedProjSet.specs;
+                projectedSetValues = parsedProjSet.values;
               }
             }
 
-            const preSyncWorking = working;
-            const { record: synced, drifted } = await synchronizeLiveBasis(
-              key,
-              working,
-            );
-            working = synced;
-            const liveEpoch = epochOf(working);
+            const baseFenceInput = {
+              existing: existingState,
+              step_name: stepName,
+              commit_key: commitKey,
+              captured_basis_id: captured.basisId,
+              captured_basis_epoch: captured.basisEpoch,
+              in_flight_phase: transition.inFlightPhase ?? null,
+              pre_in_flight_phase: preInFlightPhase,
+              in_flight_revision: inFlightRevision,
+              drift_policy: driftPolicy,
+              allowed_phases: allowedPhases,
+              required_facts: requiredFacts,
+              projected_basis_id: projectedBasisId,
+              projected_renewed_facts: projectedRenewedFacts,
+              projected_set_facts: projectedSetSpecs,
+            } as const;
 
-            // On abort, persist any real out-of-band drift observed on the live world
-            // without leaking speculative `rebasedBasisFromEffect` facts/basis.
-            const abortRecord = (): ProtocolRecord<TPhase, TBasis, TFacts> => {
-              if (!didSpeculativeProjection) return working;
-              if (!drifted) return rollbackBase;
-              const liveAdv = applyBasisAdvanceToFacts(
-                rollbackBase,
-                working.basis,
-                new Set(),
-              );
-              return {
-                ...rollbackBase,
-                revision: rollbackBase.revision + 1,
-                basis: working.basis,
-                basisId: liveAdv.basisId,
-                basisEpoch: liveAdv.basisEpoch,
-                facts: liveAdv.facts,
-              };
-            };
-
-            if (
-              transition.abortOnExternalBasisDrift &&
-              (drifted ||
-                working.basisId !== expectedPostEffectBasisId ||
-                liveEpoch !== expectedPostEffectBasisEpoch)
-            ) {
-              return {
-                record: abortRecord(),
-                result: {
-                  ok: false,
-                  error: new ProtocolConflictError(
-                    `Basis of "${key}" changed concurrently during "${stepName}" (expected "${expectedPostEffectBasisId}"@e${expectedPostEffectBasisEpoch}, live "${working.basisId}"@e${liveEpoch})`,
-                    protocol.name,
-                    stepName,
-                    "basis_changed",
-                  ),
-                },
-              };
-            }
-
-            let liveSnapshot: CapturedSnapshot<
-              TKey,
-              TPhase,
-              TBasis,
-              TFacts,
-              never
-            >;
-            try {
-              liveSnapshot = checkStepPreconditions(
-                stepName,
-                key,
-                working,
-                transition,
-                parsedInput,
-                capability,
-              );
-            } catch (fenceErr) {
-              return {
-                record: abortRecord(),
-                result: { ok: false, error: fenceErr },
-              };
-            }
-
-            const reqFacts = [...(transition.requires ?? [])];
-            const proof = mint.mint({
-              protocol: protocol.name,
-              step: stepName,
-              key,
-              basis: working.basis,
-              basisId: working.basisId,
-              basisEpoch: liveEpoch,
-              verifiedFacts: reqFacts,
-              verifiedFactSet: Object.fromEntries(
-                reqFacts.map((f) => [f, true as const]),
-              ),
+            const preFence = evaluate_fence_apply({
+              ...baseFenceInput,
+              observed_basis_id: null,
             });
 
-            let mutation: TransitionMutation<TPhase, TBasis, TFacts, unknown>;
-            try {
-              mutation = await transition.apply!({
-                captured,
-                live: liveSnapshot,
-                input: parsedInput,
-                capability,
-                effectResult,
-                proof,
-              });
-            } catch (applyErr) {
-              return {
-                record: abortRecord(),
-                result: { ok: false, error: applyErr },
-              };
+            let fenceOut = preFence;
+            let observedBasis: TBasis | undefined;
+            if (
+              !shouldSkipCallbacks &&
+              existing !== null &&
+              observer &&
+              preFence.pre_sync_state
+            ) {
+              const preSyncForObserver = hydrateRecord(
+                preFence.pre_sync_state,
+                {
+                  recordBasis: projectedBasis ?? existing.basis,
+                  existingFacts: existing.facts,
+                  nextBasis: projectedBasis ?? existing.basis,
+                  renewedValues: projectedRenewedValues,
+                  setValues: projectedSetValues,
+                  ledgerResponses: existingLedgerResponses,
+                  preserveEmptyLedger: existing.ledger !== undefined,
+                  preserveEmptyObls: existing.openObls !== undefined,
+                },
+              );
+              observedBasis = await observer(key, preSyncForObserver);
+              const observedBasisId = protocol.basisId(observedBasis);
+              if (observedBasisId !== preFence.pre_sync_state.basis_id) {
+                fenceOut = evaluate_fence_apply({
+                  ...baseFenceInput,
+                  observed_basis_id: observedBasisId,
+                });
+              }
             }
 
-            const nextPhase = mutation.nextPhase ?? working.phase;
-            const nextBasis = mutation.nextBasis ?? working.basis;
-            const nextBasisId = protocol.basisId(nextBasis);
+            const abortRecord = (): ProtocolRecord<TPhase, TBasis, TFacts> =>
+              hydrateRecord(fenceOut.abort_state!, {
+                recordBasis: fenceOut.drifted
+                  ? observedBasis!
+                  : existing!.basis,
+                existingFacts: existing!.facts,
+                ledgerResponses: existingLedgerResponses,
+                preserveEmptyLedger: existing!.ledger !== undefined,
+                preserveEmptyObls: existing!.openObls !== undefined,
+              });
 
-            // When `effect` itself mutated the external world to `mutation.nextBasis`,
-            // `synchronizeLiveBasis` above already observed `nextBasisId` on disk;
-            // renew allowed facts from `preSyncWorking` (`captured.basisId` & `captured.basisEpoch`)
-            // as long as no other transition advanced the record's basis/epoch.
-            const renewalOrigin = mutation.nextBasis !== undefined &&
-                preSyncWorking.basisId === captured.basisId &&
-                epochOf(preSyncWorking) === captured.basisEpoch &&
-                (working.basisId === nextBasisId ||
-                  working.basisId === preSyncWorking.basisId)
-              ? preSyncWorking
-              : working;
-
-            const advancedNext = applyBasisAdvanceToFacts(
-              renewalOrigin,
-              nextBasis,
-              new Set(mutation.allowFactRenewal ?? []),
-            );
-            const basisAdvanced =
-              advancedNext.basisId !== renewalOrigin.basisId ||
-              didSpeculativeProjection || drifted;
-            let nextBasisEpoch = Math.max(
-              advancedNext.basisEpoch,
-              epochOf(working),
-            );
-            let nextFacts = advancedNext.facts;
-
-            const revoked = applyFactRevocations(
-              nextFacts,
-              nextBasisId,
-              nextBasisEpoch,
-              basisAdvanced,
-              mutation.revokeFacts,
-            );
-            nextBasisEpoch = revoked.basisEpoch;
-            nextFacts = revoked.facts;
-
-            if (mutation.setFacts) {
-              const stampMode = mutation.stampFactsWith ?? "captured";
-              const targetBasis = stampMode === "next"
-                ? nextBasis
-                : captured.basis;
-              const targetBasisId = stampMode === "next"
-                ? nextBasisId
-                : captured.basisId;
-              const targetBasisEpoch = stampMode === "next"
-                ? nextBasisEpoch
-                : captured.basisEpoch;
-              const ts = now();
-              const copy: Record<
-                string,
-                StampedFact<unknown, TBasis> | undefined
-              > = {
-                ...(nextFacts as Record<
-                  string,
-                  StampedFact<unknown, TBasis> | undefined
-                >),
-              };
-
-              for (
-                const [fk, fv] of Object.entries(mutation.setFacts) as [
-                  keyof TFacts & string,
-                  unknown,
-                ][]
-              ) {
-                if (fv === undefined) continue;
-                const spec = protocol.facts[fk];
-                if (!spec) continue;
-                const bound = spec.boundToBasis ?? true;
-
-                if (
-                  bound &&
-                  stampMode === "captured" &&
-                  (targetBasisId !== nextBasisId ||
-                    targetBasisEpoch !== nextBasisEpoch)
-                ) {
-                  continue;
-                }
-
-                copy[fk] = {
-                  value: spec.schema.parse(fv),
-                  basis: targetBasis,
-                  basisId: targetBasisId,
-                  basisEpoch: targetBasisEpoch,
-                  establishedAt: ts,
+            switch (fenceOut.kind) {
+              case "MissingEntity":
+                return {
+                  record: null,
+                  result: {
+                    kind: "error",
+                    error: new ProtocolConflictError(
+                      `Entity "${key}" disappeared while "${stepName}" was in flight`,
+                      protocol.name,
+                      stepName,
+                      "entity_missing",
+                    ),
+                  },
+                };
+              case "ReplayAndCompensate":
+                return {
+                  record: existing!,
+                  result: {
+                    kind: "replay_and_compensate",
+                    response: findSavedLedgerResponse(existing!, commitKey!),
+                  },
+                };
+              case "ConflictIdempotencyMismatch":
+                return {
+                  record: abortRecord(),
+                  result: {
+                    kind: "error",
+                    error: idempotencyMismatchError(
+                      stepName,
+                      key,
+                      commitKey!,
+                      fenceOut.matched_step,
+                    ),
+                  },
+                };
+              case "ConflictBasisChanged": {
+                const liveState = fenceOut.working_state!;
+                const expBid = fenceOut.did_speculative_projection
+                  ? fenceOut.pre_sync_state!.basis_id
+                  : captured.basisId;
+                const expEpoch = fenceOut.did_speculative_projection
+                  ? fenceOut.pre_sync_state!.basis_epoch
+                  : captured.basisEpoch;
+                return {
+                  record: abortRecord(),
+                  result: {
+                    kind: "error",
+                    error: new ProtocolConflictError(
+                      `Basis of "${key}" changed concurrently during "${stepName}" (expected "${expBid}"@e${expEpoch}, live "${liveState.basis_id}"@e${liveState.basis_epoch})`,
+                      protocol.name,
+                      stepName,
+                      "basis_changed",
+                    ),
+                  },
                 };
               }
-              nextFacts = copy as StoredFacts<TFacts, TBasis>;
-            }
+              case "ConflictInvalidPhase":
+                return {
+                  record: abortRecord(),
+                  result: {
+                    kind: "error",
+                    error: new ProtocolConflictError(
+                      `Transition "${stepName}" is not allowed while in phase "${
+                        fenceOut.working_state!.phase
+                      }" (allowed: ${allowedPhases.join(", ")})`,
+                      protocol.name,
+                      stepName,
+                      "invalid_phase",
+                    ),
+                  },
+                };
+              case "MissingFact":
+                return {
+                  record: abortRecord(),
+                  result: {
+                    kind: "error",
+                    error: missingFactError(
+                      stepName,
+                      fenceOut.working_state!.basis_id,
+                      fenceOut.missing_fact!,
+                      fenceOut.missing_fact_stale_basis,
+                    ),
+                  },
+                };
+              case "ReadyToApply": {
+                const liveExisting = existing!;
+                const preSyncRec = hydrateRecord(fenceOut.pre_sync_state!, {
+                  recordBasis: projectedBasis ?? liveExisting.basis,
+                  existingFacts: liveExisting.facts,
+                  nextBasis: projectedBasis ?? liveExisting.basis,
+                  renewedValues: projectedRenewedValues,
+                  setValues: projectedSetValues,
+                  ledgerResponses: existingLedgerResponses,
+                  preserveEmptyLedger: liveExisting.ledger !== undefined,
+                  preserveEmptyObls: liveExisting.openObls !== undefined,
+                });
+                const workingRec = fenceOut.drifted
+                  ? hydrateRecord(fenceOut.working_state!, {
+                    recordBasis: observedBasis!,
+                    existingFacts: preSyncRec.facts,
+                    ledgerResponses: existingLedgerResponses,
+                    preserveEmptyLedger: liveExisting.ledger !== undefined,
+                    preserveEmptyObls: liveExisting.openObls !== undefined,
+                  })
+                  : preSyncRec;
 
-            const parsedRes = transition.response.safeParse(mutation.response);
-            if (!parsedRes.success) {
-              return {
-                record: abortRecord(),
-                result: {
-                  ok: false,
-                  error: new InvalidResponseError(
-                    `Invalid response from "${stepName}": ${parsedRes.error.message}`,
-                    protocol.name,
-                    stepName,
-                    parsedRes.error.issues,
+                const liveSnapshot = buildSnapshot(key, workingRec);
+                if (transition.when) {
+                  const refusal = transition.when({
+                    snapshot: liveSnapshot,
+                    input: parsedInput,
+                    capability,
+                  });
+                  if (refusal !== null) {
+                    return {
+                      record: abortRecord(),
+                      result: {
+                        kind: "error",
+                        error: new StepRefusedError(
+                          `Transition "${stepName}" refused: ${refusal}`,
+                          protocol.name,
+                          stepName,
+                          stepName,
+                        ),
+                      },
+                    };
+                  }
+                }
+
+                const reqFacts = [...requiredFacts];
+                const proof = mint.mint({
+                  protocol: protocol.name,
+                  step: stepName,
+                  key,
+                  basis: workingRec.basis,
+                  basisId: workingRec.basisId,
+                  basisEpoch: epochOf(workingRec),
+                  verifiedFacts: reqFacts,
+                  verifiedFactSet: Object.fromEntries(
+                    reqFacts.map((f) => [f, true as const]),
                   ),
-                },
-              };
+                });
+
+                let mutation: TransitionMutation<
+                  TPhase,
+                  TBasis,
+                  TFacts,
+                  unknown
+                >;
+                try {
+                  mutation = await transition.apply!({
+                    captured,
+                    live: liveSnapshot,
+                    input: parsedInput,
+                    capability,
+                    effectResult,
+                    proof,
+                  });
+                } catch (applyErr) {
+                  return {
+                    record: abortRecord(),
+                    result: { kind: "error", error: applyErr },
+                  };
+                }
+
+                const parsedRes = transition.response.safeParse(
+                  mutation.response,
+                );
+                if (!parsedRes.success) {
+                  return {
+                    record: abortRecord(),
+                    result: {
+                      kind: "error",
+                      error: new InvalidResponseError(
+                        `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+                        protocol.name,
+                        stepName,
+                        parsedRes.error.issues,
+                      ),
+                    },
+                  };
+                }
+
+                const nextBasis = mutation.nextBasis ?? workingRec.basis;
+                const nextBasisId = protocol.basisId(nextBasis);
+                const plan = plan_renewal_candidates({
+                  pre_sync_basis_id: fenceOut.pre_sync_state!.basis_id,
+                  pre_sync_basis_epoch: fenceOut.pre_sync_state!.basis_epoch,
+                  pre_sync_facts: fenceOut.pre_sync_state!.facts,
+                  working_basis_id: fenceOut.working_state!.basis_id,
+                  working_basis_epoch: fenceOut.working_state!.basis_epoch,
+                  working_facts: fenceOut.working_state!.facts,
+                  captured_basis_id: captured.basisId,
+                  captured_basis_epoch: captured.basisEpoch,
+                  has_next_basis: mutation.nextBasis !== undefined,
+                  next_basis_id: nextBasisId,
+                  allow_fact_renewal:
+                    (mutation.allowFactRenewal ?? []) as readonly string[],
+                });
+                const renewalOriginRec = plan.origin === "PreSync"
+                  ? preSyncRec
+                  : workingRec;
+                const commitRenewals = evaluateRenewals(
+                  renewalOriginRec,
+                  plan.eligible_facts,
+                  nextBasis,
+                  nextBasisId,
+                );
+                const parsedCommitSet = parseSetFacts(mutation.setFacts);
+
+                const commitOut = evaluate_commit_apply({
+                  pre_sync_state: fenceOut.pre_sync_state!,
+                  working_state: fenceOut.working_state!,
+                  captured_basis_id: captured.basisId,
+                  captured_basis_epoch: captured.basisEpoch,
+                  projected_basis_changed: fenceOut.projected_basis_changed,
+                  drifted: fenceOut.drifted,
+                  step_name: stepName,
+                  commit_key: commitKey,
+                  max_ledger_entries: maxLedgerEntries,
+                  next_phase: mutation.nextPhase ?? null,
+                  next_basis_id: mutation.nextBasis !== undefined
+                    ? nextBasisId
+                    : null,
+                  renewed_facts: commitRenewals.renewedFacts,
+                  revoke_specs: toRevokeSpecs(mutation.revokeFacts),
+                  set_facts: parsedCommitSet.specs,
+                  stamp_mode: (mutation.stampFactsWith ?? "captured") === "next"
+                    ? "Next"
+                    : "Captured",
+                  consume_obls: mutation.consumeObls ?? [],
+                  acquire_obls: mutation.acquireObls ?? [],
+                });
+
+                switch (commitOut.kind) {
+                  case "ReplayAndCompensate":
+                    return {
+                      record: liveExisting,
+                      result: {
+                        kind: "replay_and_compensate",
+                        response: findSavedLedgerResponse(
+                          liveExisting,
+                          commitKey!,
+                        ),
+                      },
+                    };
+                  case "ConflictIdempotencyMismatch":
+                    return {
+                      record: abortRecord(),
+                      result: {
+                        kind: "error",
+                        error: idempotencyMismatchError(
+                          stepName,
+                          key,
+                          commitKey!,
+                          commitOut.matched_step,
+                        ),
+                      },
+                    };
+                  case "MissingObligation":
+                    return {
+                      record: abortRecord(),
+                      result: {
+                        kind: "error",
+                        error: missingObligationError(
+                          stepName,
+                          key,
+                          commitOut.missing_obl,
+                        ),
+                      },
+                    };
+                  case "Committed": {
+                    const originFacts = commitOut.renewal_origin === "PreSync"
+                      ? preSyncRec.facts
+                      : workingRec.facts;
+                    const committedRecord = hydrateRecord(
+                      commitOut.committed_state,
+                      {
+                        recordBasis: nextBasis,
+                        existingFacts: originFacts,
+                        capturedBasis: captured.basis,
+                        nextBasis,
+                        renewedValues: commitRenewals.renewedValues,
+                        setValues: parsedCommitSet.values,
+                        ledgerResponses: ledgerResponseMap(
+                          liveExisting,
+                          commitKey,
+                          parsedRes.data,
+                        ),
+                        preserveEmptyLedger: liveExisting.ledger !== undefined,
+                        preserveEmptyObls: liveExisting.openObls !==
+                            undefined ||
+                          (mutation.consumeObls?.length ?? 0) > 0,
+                      },
+                    );
+
+                    return {
+                      record: committedRecord,
+                      result: { kind: "committed", response: parsedRes.data },
+                    };
+                  }
+                }
+              }
             }
-
-            const committedRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-              revision: working.revision + 1,
-              phase: nextPhase,
-              basis: nextBasis,
-              basisId: nextBasisId,
-              basisEpoch: nextBasisEpoch,
-              facts: nextFacts,
-            };
-
-            return {
-              record: committedRecord,
-              result: { ok: true, response: parsedRes.data },
-            };
           },
         );
       } catch (storeErr) {
@@ -2029,7 +2648,18 @@ export function createServerProtocolEngine<
         );
       }
 
-      if (!applyOutcome.ok) {
+      if (applyOutcome.kind === "replay_and_compensate") {
+        await runReplayCompensation(
+          transition,
+          stepName,
+          key,
+          { captured, input: parsedInput, capability, effectResult },
+        );
+        return applyOutcome.response as TransitionOutput<
+          TTransitions[typeof stepName]
+        >;
+      }
+      if (applyOutcome.kind === "error") {
         return await runCompensation(
           transition,
           stepName,
@@ -2042,7 +2672,7 @@ export function createServerProtocolEngine<
       >;
     },
 
-    executeSync(stepName, key, rawInput, ...capArgs) {
+    executeSync(stepName, key, rawInput, ...tailArgs) {
       if (!store.transactSync) {
         throw new TypeError(
           `Protocol "${protocol.name}" store does not support synchronous executeSync (missing transactSync)`,
@@ -2072,12 +2702,47 @@ export function createServerProtocolEngine<
         );
       }
       const parsedInput = parsedInputRes.data;
-      const capability = capArgs[0];
+      const { capability, commitKey } = parseExecArgs(transition, tailArgs);
       const mint = proofMints.get(stepName)!;
+      const driftPolicy = transition.abortOnExternalBasisDrift
+        ? "AbortOnDrift"
+        : "AllowDrift";
 
       if (transition.kind === "create") {
         return store.transactSync(key, (existing) => {
           if (existing !== null) {
+            const evalExisting = evaluate_create({
+              existing: projectRecord(existing),
+              step_name: stepName,
+              commit_key: commitKey,
+              max_ledger_entries: maxLedgerEntries,
+              when_refusal: null,
+              created_phase: "",
+              created_basis_id: "",
+              minted_basis_id: null,
+              initial_facts: [],
+              initial_open_obls: [],
+            });
+            if (evalExisting.kind === "ReplayLedger" && commitKey !== null) {
+              return {
+                record: existing,
+                result: findSavedLedgerResponse(
+                  existing,
+                  commitKey,
+                ) as TransitionOutput<TTransitions[typeof stepName]>,
+              };
+            }
+            if (
+              evalExisting.kind === "ConflictIdempotencyMismatch" &&
+              commitKey !== null
+            ) {
+              throw idempotencyMismatchError(
+                stepName,
+                key,
+                commitKey,
+                evalExisting.matched_step,
+              );
+            }
             throw new ProtocolConflictError(
               `Entity "${key}" already exists in protocol "${protocol.name}"`,
               protocol.name,
@@ -2115,7 +2780,7 @@ export function createServerProtocolEngine<
                 key,
                 basis,
                 basisId: bId,
-                basisEpoch: 1,
+                basisEpoch: INITIAL_EPOCH,
                 verifiedFacts: [],
                 verifiedFactSet: {},
               });
@@ -2127,35 +2792,26 @@ export function createServerProtocolEngine<
             );
           }
           const createdBasisId = protocol.basisId(created.basis);
-          if (mintedBasisId !== null && mintedBasisId !== createdBasisId) {
+          const parsedInitial = parseSetFacts(created.facts);
+          const evalOut = evaluate_create({
+            existing: null,
+            step_name: stepName,
+            commit_key: commitKey,
+            max_ledger_entries: maxLedgerEntries,
+            when_refusal: null,
+            created_phase: created.phase,
+            created_basis_id: createdBasisId,
+            minted_basis_id: mintedBasisId,
+            initial_facts: parsedInitial.specs,
+            initial_open_obls: created.initialOpenObls ?? [],
+          });
+          if (evalOut.kind === "ConflictMintedBasisMismatch") {
             throw new ProtocolConflictError(
               `Proof minted during "${stepName}" for basis "${mintedBasisId}" does not match created basis "${createdBasisId}"`,
               protocol.name,
               stepName,
               "basis_changed",
             );
-          }
-          const ts = now();
-          const initialFacts: Record<
-            string,
-            StampedFact<unknown, TBasis> | undefined
-          > = {};
-          for (
-            const [fk, fv] of Object.entries(created.facts ?? {}) as [
-              keyof TFacts & string,
-              unknown,
-            ][]
-          ) {
-            if (fv === undefined) continue;
-            const spec = protocol.facts[fk];
-            if (!spec) continue;
-            initialFacts[fk] = {
-              value: spec.schema.parse(fv),
-              basis: created.basis,
-              basisId: createdBasisId,
-              basisEpoch: 1,
-              establishedAt: ts,
-            };
           }
           const parsedRes = transition.response.safeParse(created.response);
           if (!parsedRes.success) {
@@ -2166,14 +2822,13 @@ export function createServerProtocolEngine<
               parsedRes.error.issues,
             );
           }
-          const newRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-            revision: 1,
-            phase: created.phase,
-            basis: created.basis,
-            basisId: createdBasisId,
-            basisEpoch: 1,
-            facts: initialFacts as StoredFacts<TFacts, TBasis>,
-          };
+          const newRecord = hydrateRecord(evalOut.next_state!, {
+            recordBasis: created.basis,
+            existingFacts: {} as StoredFacts<TFacts, TBasis>,
+            nextBasis: created.basis,
+            setValues: parsedInitial.values,
+            ledgerResponses: ledgerResponseMap(null, commitKey, parsedRes.data),
+          });
           return {
             record: newRecord,
             result: parsedRes.data as TransitionOutput<
@@ -2182,6 +2837,10 @@ export function createServerProtocolEngine<
           };
         });
       }
+
+      const allowedPhases = transition.allowedPhases ?? [];
+      const requiredFacts = transition.requires ?? [];
+      const syncObserver = store.observeLiveBasisSync ?? store.observeLiveBasis;
 
       type SyncOutcome =
         | {
@@ -2199,164 +2858,348 @@ export function createServerProtocolEngine<
             "create",
           );
         }
-        const { record: synced, drifted } = synchronizeLiveBasisSync(
-          key,
-          existing,
-          stepName,
-        );
-        if (drifted && transition.abortOnExternalBasisDrift) {
-          return {
-            record: synced,
-            result: {
-              ok: false,
-              error: new ProtocolConflictError(
-                `Basis of "${key}" drifted out-of-band before "${stepName}" (now "${synced.basisId}")`,
-                protocol.name,
-                stepName,
-                "basis_changed",
-              ),
-            },
-          };
-        }
-        let snap: CapturedSnapshot<TKey, TPhase, TBasis, TFacts, never>;
-        try {
-          snap = checkStepPreconditions(
-            stepName,
-            key,
-            synced,
-            transition,
-            parsedInput,
-            capability,
-          );
-        } catch (precondErr) {
-          return {
-            record: drifted ? synced : existing,
-            result: { ok: false, error: precondErr },
-          };
-        }
-
-        const reqFacts = [...(transition.requires ?? [])];
-        const proof = mint.mint({
-          protocol: protocol.name,
-          step: stepName,
-          key,
-          basis: synced.basis,
-          basisId: synced.basisId,
-          basisEpoch: epochOf(synced),
-          verifiedFacts: reqFacts,
-          verifiedFactSet: Object.fromEntries(
-            reqFacts.map((f) => [f, true as const]),
-          ),
-        });
-
-        const mutation = transition.apply!({
-          captured: snap,
-          live: snap,
-          input: parsedInput,
-          capability,
-          effectResult: undefined,
-          proof,
-        });
-        if (isPromiseLike(mutation)) {
-          throw new TypeError(
-            `Transition "${stepName}" of protocol "${protocol.name}" returned a Promise from apply() during executeSync()`,
-          );
-        }
-
-        const nextPhase = mutation.nextPhase ?? synced.phase;
-        const nextBasis = mutation.nextBasis ?? synced.basis;
-        const advancedSync = applyBasisAdvanceToFacts(
-          synced,
-          nextBasis,
-          new Set(mutation.allowFactRenewal ?? []),
-        );
-        const nextBasisId = advancedSync.basisId;
-        const syncRevoked = applyFactRevocations(
-          advancedSync.facts,
-          nextBasisId,
-          advancedSync.basisEpoch,
-          nextBasisId !== synced.basisId || drifted,
-          mutation.revokeFacts,
-        );
-        const nextBasisEpoch = syncRevoked.basisEpoch;
-        let nextFacts = syncRevoked.facts;
-
-        if (mutation.setFacts) {
-          const stampMode = mutation.stampFactsWith ?? "captured";
-          const targetBasis = stampMode === "next" ? nextBasis : snap.basis;
-          const targetBasisId = stampMode === "next"
-            ? nextBasisId
-            : snap.basisId;
-          const targetBasisEpoch = stampMode === "next"
-            ? nextBasisEpoch
-            : snap.basisEpoch;
-          const ts = now();
-          const copy: Record<
-            string,
-            StampedFact<unknown, TBasis> | undefined
-          > = {
-            ...(nextFacts as Record<
-              string,
-              StampedFact<unknown, TBasis> | undefined
-            >),
-          };
-          for (
-            const [fk, fv] of Object.entries(mutation.setFacts) as [
-              keyof TFacts & string,
-              unknown,
-            ][]
-          ) {
-            if (fv === undefined) continue;
-            const spec = protocol.facts[fk];
-            if (!spec) continue;
-            const bound = spec.boundToBasis ?? true;
-            if (
-              bound &&
-              stampMode === "captured" &&
-              (targetBasisId !== nextBasisId ||
-                targetBasisEpoch !== nextBasisEpoch)
-            ) {
-              continue;
-            }
-            copy[fk] = {
-              value: spec.schema.parse(fv),
-              basis: targetBasis,
-              basisId: targetBasisId,
-              basisEpoch: targetBasisEpoch,
-              establishedAt: ts,
+        // Check idempotency ledger BEFORE calling `syncObserver` so retries of
+        // terminal commits replay cleanly even if external state is gone.
+        if (commitKey !== null) {
+          const preLk = lookup_ledger({
+            ledger: projectLedger(existing),
+            commit_key: commitKey,
+            step_name: stepName,
+          });
+          if (preLk.status === "Replay") {
+            return {
+              record: existing,
+              result: {
+                ok: true,
+                data: findSavedLedgerResponse(
+                  existing,
+                  commitKey,
+                ) as TransitionOutput<TTransitions[typeof stepName]>,
+              },
             };
           }
-          nextFacts = copy as StoredFacts<TFacts, TBasis>;
+          if (preLk.status === "OpMismatch") {
+            return {
+              record: existing,
+              result: {
+                ok: false,
+                error: idempotencyMismatchError(
+                  stepName,
+                  key,
+                  commitKey,
+                  preLk.matched_step,
+                ),
+              },
+            };
+          }
+        }
+        let observedBasis: TBasis | undefined;
+        let observedBasisId: string | null = null;
+        if (syncObserver) {
+          const observed = syncObserver(key, existing);
+          if (isPromiseLike(observed)) {
+            throw new TypeError(
+              `Protocol "${protocol.name}" observeLiveBasis returned a Promise during synchronous executeSync("${stepName}")`,
+            );
+          }
+          observedBasis = observed;
+          observedBasisId = protocol.basisId(observed);
         }
 
-        const parsedRes = transition.response.safeParse(mutation.response);
-        if (!parsedRes.success) {
-          throw new InvalidResponseError(
-            `Invalid response from "${stepName}": ${parsedRes.error.message}`,
-            protocol.name,
-            stepName,
-            parsedRes.error.issues,
-          );
+        const capOut = evaluate_capture({
+          existing: projectRecord(existing),
+          step_name: stepName,
+          commit_key: commitKey,
+          observed_basis_id: observedBasisId,
+          drift_policy: driftPolicy,
+          allowed_phases: allowedPhases,
+          required_facts: requiredFacts,
+          in_flight_phase: null,
+        });
+
+        switch (capOut.kind) {
+          case "MissingEntity":
+            throw new StepNotAvailableError(
+              `Cannot execute "${stepName}": entity "${key}" has not been created`,
+              protocol.name,
+              stepName,
+              "create",
+            );
+          case "ReplayLedger":
+            return {
+              record: existing,
+              result: {
+                ok: true,
+                data: findSavedLedgerResponse(
+                  existing,
+                  commitKey!,
+                ) as TransitionOutput<TTransitions[typeof stepName]>,
+              },
+            };
+          case "ConflictIdempotencyMismatch":
+            return {
+              record: existing,
+              result: {
+                ok: false,
+                error: idempotencyMismatchError(
+                  stepName,
+                  key,
+                  commitKey!,
+                  capOut.matched_step,
+                ),
+              },
+            };
+          case "ConflictBasisChanged": {
+            const driftedRec = hydrateRecord(capOut.persisted_state!, {
+              recordBasis: capOut.drifted ? observedBasis! : existing.basis,
+              existingFacts: existing.facts,
+              ledgerResponses: ledgerResponseMap(existing),
+              preserveEmptyLedger: existing.ledger !== undefined,
+              preserveEmptyObls: existing.openObls !== undefined,
+            });
+            return {
+              record: driftedRec,
+              result: {
+                ok: false,
+                error: new ProtocolConflictError(
+                  `Basis of "${key}" drifted out-of-band before "${stepName}" (now "${driftedRec.basisId}")`,
+                  protocol.name,
+                  stepName,
+                  "basis_changed",
+                ),
+              },
+            };
+          }
+          case "ConflictInvalidPhase": {
+            const rec = capOut.drifted
+              ? hydrateRecord(capOut.persisted_state!, {
+                recordBasis: observedBasis!,
+                existingFacts: existing.facts,
+                ledgerResponses: ledgerResponseMap(existing),
+                preserveEmptyLedger: existing.ledger !== undefined,
+                preserveEmptyObls: existing.openObls !== undefined,
+              })
+              : existing;
+            return {
+              record: rec,
+              result: {
+                ok: false,
+                error: new ProtocolConflictError(
+                  `Transition "${stepName}" is not allowed while in phase "${rec.phase}" (allowed: ${
+                    allowedPhases.join(", ")
+                  })`,
+                  protocol.name,
+                  stepName,
+                  "invalid_phase",
+                ),
+              },
+            };
+          }
+          case "MissingFact": {
+            const rec = capOut.drifted
+              ? hydrateRecord(capOut.persisted_state!, {
+                recordBasis: observedBasis!,
+                existingFacts: existing.facts,
+                ledgerResponses: ledgerResponseMap(existing),
+                preserveEmptyLedger: existing.ledger !== undefined,
+                preserveEmptyObls: existing.openObls !== undefined,
+              })
+              : existing;
+            return {
+              record: rec,
+              result: {
+                ok: false,
+                error: missingFactError(
+                  stepName,
+                  rec.basisId,
+                  capOut.missing_fact!,
+                  capOut.missing_fact_stale_basis,
+                ),
+              },
+            };
+          }
+          case "Proceed": {
+            const syncedState = capOut.captured_state!;
+            const syncedRec = capOut.drifted
+              ? hydrateRecord(syncedState, {
+                recordBasis: observedBasis!,
+                existingFacts: existing.facts,
+                ledgerResponses: ledgerResponseMap(existing),
+                preserveEmptyLedger: existing.ledger !== undefined,
+                preserveEmptyObls: existing.openObls !== undefined,
+              })
+              : existing;
+
+            const snap = buildSnapshot(key, syncedRec);
+            if (transition.when) {
+              const refusal = transition.when({
+                snapshot: snap,
+                input: parsedInput,
+                capability,
+              });
+              if (refusal !== null) {
+                return {
+                  record: capOut.drifted ? syncedRec : existing,
+                  result: {
+                    ok: false,
+                    error: new StepRefusedError(
+                      `Transition "${stepName}" refused: ${refusal}`,
+                      protocol.name,
+                      stepName,
+                      stepName,
+                    ),
+                  },
+                };
+              }
+            }
+
+            const reqFacts = [...requiredFacts];
+            const proof = mint.mint({
+              protocol: protocol.name,
+              step: stepName,
+              key,
+              basis: syncedRec.basis,
+              basisId: syncedRec.basisId,
+              basisEpoch: epochOf(syncedRec),
+              verifiedFacts: reqFacts,
+              verifiedFactSet: Object.fromEntries(
+                reqFacts.map((f) => [f, true as const]),
+              ),
+            });
+
+            // Throws propagate directly out of `transactSync` so SQLite triggers ROLLBACK.
+            const mutation = transition.apply!({
+              captured: snap,
+              live: snap,
+              input: parsedInput,
+              capability,
+              effectResult: undefined,
+              proof,
+            });
+            if (isPromiseLike(mutation)) {
+              throw new TypeError(
+                `Transition "${stepName}" of protocol "${protocol.name}" returned a Promise from apply() during executeSync()`,
+              );
+            }
+
+            const parsedRes = transition.response.safeParse(mutation.response);
+            if (!parsedRes.success) {
+              throw new InvalidResponseError(
+                `Invalid response from "${stepName}": ${parsedRes.error.message}`,
+                protocol.name,
+                stepName,
+                parsedRes.error.issues,
+              );
+            }
+
+            const nextBasis = mutation.nextBasis ?? syncedRec.basis;
+            const nextBasisId = protocol.basisId(nextBasis);
+            const plan = plan_renewal_candidates({
+              pre_sync_basis_id: syncedState.basis_id,
+              pre_sync_basis_epoch: syncedState.basis_epoch,
+              pre_sync_facts: syncedState.facts,
+              working_basis_id: syncedState.basis_id,
+              working_basis_epoch: syncedState.basis_epoch,
+              working_facts: syncedState.facts,
+              captured_basis_id: snap.basisId,
+              captured_basis_epoch: snap.basisEpoch,
+              has_next_basis: mutation.nextBasis !== undefined,
+              next_basis_id: nextBasisId,
+              allow_fact_renewal:
+                (mutation.allowFactRenewal ?? []) as readonly string[],
+            });
+            const syncRenewals = evaluateRenewals(
+              syncedRec,
+              plan.eligible_facts,
+              nextBasis,
+              nextBasisId,
+            );
+            const parsedSyncSet = parseSetFacts(mutation.setFacts);
+
+            const commitOut = evaluate_commit_apply({
+              pre_sync_state: syncedState,
+              working_state: syncedState,
+              captured_basis_id: snap.basisId,
+              captured_basis_epoch: snap.basisEpoch,
+              projected_basis_changed: false,
+              drifted: capOut.drifted,
+              step_name: stepName,
+              commit_key: commitKey,
+              max_ledger_entries: maxLedgerEntries,
+              next_phase: mutation.nextPhase ?? null,
+              next_basis_id: mutation.nextBasis !== undefined
+                ? nextBasisId
+                : null,
+              renewed_facts: syncRenewals.renewedFacts,
+              revoke_specs: toRevokeSpecs(mutation.revokeFacts),
+              set_facts: parsedSyncSet.specs,
+              stamp_mode: (mutation.stampFactsWith ?? "captured") === "next"
+                ? "Next"
+                : "Captured",
+              consume_obls: mutation.consumeObls ?? [],
+              acquire_obls: mutation.acquireObls ?? [],
+            });
+
+            switch (commitOut.kind) {
+              case "ReplayAndCompensate":
+                return {
+                  record: existing,
+                  result: {
+                    ok: true,
+                    data: findSavedLedgerResponse(
+                      existing,
+                      commitKey!,
+                    ) as TransitionOutput<TTransitions[typeof stepName]>,
+                  },
+                };
+              case "ConflictIdempotencyMismatch":
+                throw idempotencyMismatchError(
+                  stepName,
+                  key,
+                  commitKey!,
+                  commitOut.matched_step,
+                );
+              case "MissingObligation":
+                // Throw inside `transactSync` so SQLite rolls back atomically.
+                throw missingObligationError(
+                  stepName,
+                  key,
+                  commitOut.missing_obl,
+                );
+              case "Committed": {
+                const committedRecord = hydrateRecord(
+                  commitOut.committed_state,
+                  {
+                    recordBasis: nextBasis,
+                    existingFacts: syncedRec.facts,
+                    capturedBasis: snap.basis,
+                    nextBasis,
+                    renewedValues: syncRenewals.renewedValues,
+                    setValues: parsedSyncSet.values,
+                    ledgerResponses: ledgerResponseMap(
+                      existing,
+                      commitKey,
+                      parsedRes.data,
+                    ),
+                    preserveEmptyLedger: existing.ledger !== undefined,
+                    preserveEmptyObls: existing.openObls !== undefined ||
+                      (mutation.consumeObls?.length ?? 0) > 0,
+                  },
+                );
+
+                return {
+                  record: committedRecord,
+                  result: {
+                    ok: true,
+                    data: parsedRes.data as TransitionOutput<
+                      TTransitions[typeof stepName]
+                    >,
+                  },
+                };
+              }
+            }
+          }
         }
-
-        const committedRecord: ProtocolRecord<TPhase, TBasis, TFacts> = {
-          revision: synced.revision + 1,
-          phase: nextPhase,
-          basis: nextBasis,
-          basisId: nextBasisId,
-          basisEpoch: nextBasisEpoch,
-          facts: nextFacts,
-        };
-
-        return {
-          record: committedRecord,
-          result: {
-            ok: true,
-            data: parsedRes.data as TransitionOutput<
-              TTransitions[typeof stepName]
-            >,
-          },
-        };
       });
 
       if (!outcome.ok) {
@@ -2392,7 +3235,7 @@ export function createSyncServerProtocolEngine<
     TTransitions
   >,
   syncStore: SyncServerProtocolStore<TKey, TPhase, TBasis, TFacts>,
-  options: { readonly now?: (() => string) | undefined } = {},
+  options: ServerProtocolEngineOptions = {},
 ): ServerProtocolEngine<
   TProtocolName,
   TKey,

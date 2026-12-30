@@ -40,6 +40,15 @@ done
 cargo clippy --locked --quiet --all-targets -- -D warnings -W clippy::pedantic
 # What only Rust can ask of the module: its unit tests.
 cargo test --locked --quiet
+# 1,000-seed transitive DRT comparing TS and Rust BasisKernel implementations.
+drt_vectors="$(mktemp)"
+cleanup_vectors() {
+  rm -f "$drt_vectors"
+}
+trap cleanup_vectors EXIT
+(cd "$root" && deno run --allow-write="$drt_vectors" e2e_tests/formal/basis_drt_vectors.ts --out "$drt_vectors")
+BASIS_DRT_VECTORS="$drt_vectors" cargo test --locked --quiet --test basis_kernel_drt -- --ignored
+rm -f "$drt_vectors"
 # The calls a protocol forbids, as the hand-written session has them: each
 # fails to build, with the error it names.
 deno run --allow-read=. --allow-write=examples --allow-run=cargo forbidden_calls.ts src/oauth_session.rs
@@ -62,7 +71,7 @@ tsserver=""
 stop() {
   kill "$server" $tsserver 2>/dev/null || true
   wait "$server" $tsserver 2>/dev/null || true
-  rm -f "$log" "$tslog"
+  rm -f "$log" "$tslog" "$drt_vectors"
 }
 trap stop EXIT
 

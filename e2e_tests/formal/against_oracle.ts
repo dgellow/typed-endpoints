@@ -585,3 +585,80 @@ Deno.test("te-oracle: fails loudly on invalid contract envelopes and malformed J
   assertEquals(parseRes.report.ok, false);
   assertEquals(parseRes.report.findings[0]?.category, "json_parse_error");
 });
+
+Deno.test("te-oracle: emitted KernelIR compiler-regression TypeScript matches Lean eval-kernel compiler-regression", async () => {
+  const regressionPath = Deno.env.get("TE_REGRESSION_TS");
+  if (!regressionPath) {
+    throw new Error("TE_REGRESSION_TS is not set; run ./scripts/test-formal");
+  }
+  const mod = await import(`file://${regressionPath}`) as {
+    readonly run_regression: (
+      inp: Record<string, unknown>,
+    ) => Record<string, unknown>;
+  };
+
+  const cases: readonly Record<string, unknown>[] = [
+    {
+      a: 3,
+      b: 3,
+      flag: true,
+      opt_int: null,
+      opt_bool: true,
+      opt_str: null,
+      opt_items: [{ tag: "low", val: 1 }, { tag: "hi", val: 9 }],
+      items: [{ tag: "drop", val: 2 }, { tag: "keep", val: 8 }, {
+        tag: "drop",
+        val: 9,
+      }],
+      tags: ["a", "b"],
+      first: { tag: "f", val: 42 },
+      second: { tag: "s", val: 7 },
+    },
+    {
+      a: -9_007_199_254_740_991,
+      b: 2,
+      flag: false,
+      opt_int: 17,
+      opt_bool: null,
+      opt_str: "b",
+      opt_items: null,
+      items: [],
+      tags: ["x", "b"],
+      first: { tag: "f", val: 1 },
+      second: { tag: "s", val: 99 },
+    },
+  ];
+
+  const payload = cases
+    .map((input) => JSON.stringify({ fn: "run_regression", input }))
+    .join("\n") + "\n";
+
+  const child = new Deno.Command(oraclePath!, {
+    args: ["eval-kernel", "compiler-regression"],
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  const writer = child.stdin.getWriter();
+  await writer.write(encoder.encode(payload));
+  await writer.close();
+
+  const { code, stdout, stderr } = await child.output();
+  assertEquals(
+    code,
+    0,
+    `eval-kernel compiler-regression failed: ${decoder.decode(stderr)}`,
+  );
+  const lines = decoder.decode(stdout).trim().split("\n");
+  assertEquals(lines.length, cases.length);
+
+  for (let i = 0; i < cases.length; i++) {
+    const oracleResp = JSON.parse(lines[i]!) as {
+      readonly ok: boolean;
+      readonly output?: Record<string, unknown>;
+      readonly error?: string;
+    };
+    assert(oracleResp.ok, `oracle error on case ${i}: ${oracleResp.error}`);
+    assertEquals(mod.run_regression(cases[i]!), oracleResp.output);
+  }
+});
