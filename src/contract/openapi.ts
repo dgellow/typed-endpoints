@@ -5,14 +5,23 @@ import {
   OpenAPIRegistry,
 } from "@asteasolutions/zod-to-openapi";
 import { z } from "zod";
-import type { ApiDef, ApiMethodDef, HttpMethod, SseEventDef } from "./types.ts";
+import type {
+  ApiDef,
+  ApiMethodDef,
+  HttpMethod,
+  SseEventDef,
+} from "../core/types.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
-import { importRouteApi } from "./module_api.ts";
+import { importRouteApi } from "../core/module_api.ts";
 import { protocolOfModule } from "../protocol/dsl.ts";
 import { addProtocolsToSpec } from "../protocol/openapi.ts";
 import type { Protocol } from "../protocol/types.ts";
-import { denoEval, isDeno, preloadModules } from "./runtime.ts";
-import { isOptionalField, unwrapSchema, zodType } from "./zod_internals.ts";
+import { isDeno, preloadModules } from "../core/runtime.ts";
+import {
+  isOptionalField,
+  unwrapSchema,
+  zodType,
+} from "../core/zod_internals.ts";
 import {
   apiPathToTemplate,
   deriveOperationId,
@@ -20,7 +29,9 @@ import {
   fileUrlOf,
   HTTP_METHODS,
   routeSources,
-} from "./routes.ts";
+  runSubprocessExtraction,
+} from "../core/routes.ts";
+import { pascalCase } from "./types.ts";
 
 /** Extended method def that may include pagination or policy metadata */
 interface MethodDefWithPagination extends
@@ -283,43 +294,21 @@ export async function generateOpenApiSpec(
   return addProtocolsToSpec(document, protocols);
 }
 
-/** Line prefix that marks the result in the subprocess output. */
-const RESULT_MARKER = "__TYPED_ENDPOINTS_OPENAPI__";
-
 /**
  * Generate the spec in a subprocess that uses the given config, so that
- * the route files resolve their imports through its import map. It loads
- * this module by URL, so the same code runs here and there. Route modules
- * may print while they are imported; the result is the line that starts
- * with the marker.
+ * the route files resolve their imports through its import map.
  */
 async function generateWithConfig(
   options: GeneratorOptions,
   config: string,
 ): Promise<OpenApiDocument31 | OpenApiDocument32> {
-  const moduleUrl = new URL("./openapi.ts", import.meta.url).href;
-  const script = `
-    const { generateOpenApiSpec } = await import(${JSON.stringify(moduleUrl)});
-    try {
-      const spec = await generateOpenApiSpec(JSON.parse(Deno.args[0]));
-      console.log(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(spec));
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
-      Deno.exit(1);
-    }
-  `;
   const { config: _, ...rest } = options;
-  const { code, stdout, stderr } = await denoEval(config, script, [
-    JSON.stringify(rest),
-  ]);
-  if (code !== 0) throw new Error(stderr.trim());
-  const line = stdout.split("\n").findLast((text) =>
-    text.startsWith(RESULT_MARKER)
+  return await runSubprocessExtraction<OpenApiDocument31 | OpenApiDocument32>(
+    new URL("./openapi.ts", import.meta.url).href,
+    "generateOpenApiSpec",
+    config,
+    [rest],
   );
-  if (line === undefined) {
-    throw new Error("OpenAPI generation subprocess produced no result");
-  }
-  return JSON.parse(line.slice(RESULT_MARKER.length));
 }
 
 /** Body of the 400 answer to a request that failed validation. */
@@ -732,12 +721,6 @@ function hasCycle(root: JsonSchema, defs: Record<string, JsonSchema>): boolean {
         ref === key || (ref !== "#" && refersTo(defs[ref]!, defs, key))
       )
     );
-}
-
-/** `trees create` or `POST /api/trees` as `TreesCreate`, `PostApiTrees`. */
-function pascalCase(text: string): string {
-  return text.split(/[^A-Za-z0-9]+/).filter(Boolean)
-    .map((word) => word[0]!.toUpperCase() + word.slice(1)).join("");
 }
 
 /**

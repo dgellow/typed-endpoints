@@ -5,11 +5,11 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import { generateContract } from "./contract/index.ts";
 import type { UnportableChecks } from "./contract/checks.ts";
-import { generateOpenApiSpec } from "./core/openapi.ts";
+import { generateOpenApiSpec } from "./contract/openapi.ts";
 import { generateFastApi, generatePythonClient } from "./python/index.ts";
 import { generateAxum, generateRustClient } from "./rust/index.ts";
-import { generateTypes } from "./tsgen/mod.ts";
-import { generateProtocolTypesFromModule } from "./protocol/typegen.ts";
+import { generateTypes } from "./tsgen/generate.ts";
+import { generateProtocolTypesFromModule } from "./tsgen/protocol.ts";
 
 /** The values of `--format`. */
 const FORMATS = [

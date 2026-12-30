@@ -1,5 +1,6 @@
 /**
- * Route discovery and naming shared by every generator.
+ * Route discovery, subprocess extraction framing, and path/naming helpers
+ * shared by contract and TypeScript generators.
  *
  * Routes follow Fresh's file-routing layout: `[param]` segments,
  * `[...rest]` catch-alls, `(group)` folders, `index` files.
@@ -9,17 +10,24 @@
 
 import { readdir, realpath, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import type { HttpMethod } from "./types.ts";
+import { filePathToApiPath } from "./route_paths.ts";
+import { denoEval } from "./runtime.ts";
 
-export const HTTP_METHODS: readonly HttpMethod[] = [
-  "GET",
-  "POST",
-  "PUT",
-  "DELETE",
-  "PATCH",
-  "HEAD",
-  "OPTIONS",
-];
+export {
+  apiPathToClientTemplate,
+  apiPathToTemplate,
+  capitalize,
+  type DeclaredMethodResponses,
+  deriveOperationId,
+  endsWithParam,
+  extractDeclaredMethodResponses,
+  filePathToApiPath,
+  HTTP_METHODS,
+  httpMethodToResourceMethod,
+  type MethodDefLike,
+  pathToResourceSegments,
+  type RouteOptions,
+} from "./route_paths.ts";
 
 // =============================================================================
 // Discovery
@@ -119,149 +127,47 @@ export async function routeSources(
   return sources;
 }
 
-// =============================================================================
-// Paths
-// =============================================================================
-
-/** The part of `path` after the last directory named `marker`. */
-function after(path: string, marker: string): string | undefined {
-  const inside = path.lastIndexOf(`/${marker}/`);
-  if (inside !== -1) return path.slice(inside + marker.length + 1);
-  if (path.startsWith(`${marker}/`)) return path.slice(marker.length);
-  return undefined;
-}
-
-/** Remove `(group)` folders, which are not part of the URL. */
-function withoutGroups(path: string): string {
-  return path.replace(/\/\([^)/]+\)(?=\/|$)/g, "");
-}
-
-function withoutIndex(path: string): string {
-  return path.endsWith("/index")
-    ? path.slice(0, -"/index".length) || "/"
-    : path;
-}
+const SUBPROCESS_RESULT_MARKER = "__TYPED_ENDPOINTS_EXTRACTION_RESULT__";
 
 /**
- * Convert a route file path to its URL path in file-route notation.
- * e.g. `src/routes/api/users/[id].ts` -> `/api/users/[id]`
- *
- * Everything up to and including the `routes` directory is dropped, so
- * relative, `./`-prefixed and absolute paths give the same result.
- * Strips `(group)` folders and trailing `/index`.
+ * Run an exported async extraction function from `moduleUrl` inside a Deno
+ * subprocess configured with `configPath` (so route files resolve their own
+ * import map), parsing the marker-prefixed JSON result line.
  */
-export function filePathToApiPath(filePath: string): string {
-  const path = filePath.replace(/\\/g, "/").replace(/\.(ts|tsx)$/, "");
-  const rest = after(path, "routes") ?? path;
-  return withoutGroups(withoutIndex(rest));
-}
+export async function runSubprocessExtraction<T>(
+  moduleUrl: string,
+  exportName: string,
+  configPath: string | undefined,
+  args: readonly unknown[],
+): Promise<T> {
+  const argSpread = args.map((_, i) => `JSON.parse(Deno.args[${i}])`).join(
+    ", ",
+  );
+  const script = `
+    const mod = await import(${JSON.stringify(moduleUrl)});
+    try {
+      const result = await mod[${JSON.stringify(exportName)}](${argSpread});
+      console.log(${
+    JSON.stringify(SUBPROCESS_RESULT_MARKER)
+  } + JSON.stringify(result));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      Deno.exit(1);
+    }
+  `;
 
-/**
- * Convert file-route notation to a path template with `{param}` segments.
- * e.g. `/api/users/[id]` -> `/api/users/{id}`
- *
- * A catch-all `[...rest]` becomes `{rest}`: path templates have no
- * multi-segment parameter, so it is described as one parameter.
- */
-export function apiPathToTemplate(apiPath: string): string {
-  return apiPath
-    .replace(/\[\.\.\.(\w+)\]/g, "{$1}")
-    .replace(/\[(\w+)\]/g, "{$1}");
-}
-
-// =============================================================================
-// Naming
-// =============================================================================
-
-/** Upper-case the first character. */
-export function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function isParamSegment(segment: string): boolean {
-  return segment.startsWith("[") || segment.startsWith(":");
-}
-
-/** Whether the last path segment is a parameter, e.g. `/users/[id]`. */
-export function endsWithParam(path: string): boolean {
-  return isParamSegment(path.split("/").filter(Boolean).at(-1) ?? "");
-}
-
-/**
- * Convert HTTP method + path pattern to resource method name.
- * - GET /users -> list
- * - GET /users/[id] -> retrieve
- * - GET /users/[id]/posts -> list
- * - POST /users -> create
- * - PUT/PATCH /users/[id] -> update
- * - DELETE /users/[id] -> delete
- *
- * A path that defines both PUT and PATCH has two ways to change a
- * resource: PATCH is `update` (change some fields) and PUT is `replace`
- * (send the whole resource).
- *
- * @param siblings Every method the path defines, when known.
- */
-export function httpMethodToResourceMethod(
-  method: string,
-  path: string,
-  siblings: readonly string[] = [],
-): string {
-  switch (method) {
-    case "GET":
-      return endsWithParam(path) ? "retrieve" : "list";
-    case "POST":
-      return "create";
-    case "PUT":
-      return siblings.includes("PATCH") ? "replace" : "update";
-    case "PATCH":
-      return "update";
-    case "DELETE":
-      return "delete";
-    default:
-      return method.toLowerCase();
+  const { code, stdout, stderr } = await denoEval(
+    configPath,
+    script,
+    args.map((a) => JSON.stringify(a)),
+  );
+  if (code !== 0) {
+    throw new Error(stderr.trim());
   }
-}
-
-/**
- * Convert a path like /api/users/[id]/posts to resource segments.
- * Returns: ["users", "posts"] (strips /api prefix and param segments)
- */
-export function pathToResourceSegments(path: string): string[] {
-  return path
-    .replace(/^\/api\//, "") // Remove /api/ prefix
-    .split("/")
-    .filter((segment) => segment && !isParamSegment(segment));
-}
-
-/**
- * Derive an operationId from path and method.
- * E.g., POST /api/auth/login -> authLoginCreate
- * E.g., GET /api/users/[id] -> usersRetrieve
- *
- * The OpenAPI generator and the routes format both use it, so an operation
- * in the spec and its entry in the generated route table share one id.
- */
-export function deriveOperationId(
-  path: string,
-  method: string,
-  siblings: readonly string[] = [],
-): string {
-  const baseName = pathToResourceSegments(path)
-    .map((segment, i) => (i === 0 ? segment : capitalize(segment)))
-    .join("");
-  return baseName +
-    capitalize(httpMethodToResourceMethod(method, path, siblings));
-}
-
-/**
- * A path in file-route notation as a URI template for the typed client:
- * `/users/[id]` is `/users/{id}`, and a catch-all `/files/[...path]` is
- * `/files/{+path}`, the reserved expansion of RFC 6570, whose value keeps
- * its slashes.
- */
-export function apiPathToClientTemplate(apiPath: string): string {
-  return apiPath
-    .replace(/\[\.\.\.(\w+)\]/g, "{+$1}")
-    .replace(/\[(\w+)\]/g, "{$1}");
+  const resultLine = stdout.split("\n")
+    .findLast((line) => line.startsWith(SUBPROCESS_RESULT_MARKER));
+  if (resultLine === undefined) {
+    throw new Error("Route extraction subprocess produced no result");
+  }
+  return JSON.parse(resultLine.slice(SUBPROCESS_RESULT_MARKER.length)) as T;
 }

@@ -22,9 +22,11 @@ permissions):
 - `./scripts/test-rust` — pinned `cargo`/`rustfmt` (2021 & 2024 editions),
   `clippy::pedantic`, adversarial corpus, and axum conformance/client tests
 - `./scripts/test-formal` — pinned Lean 4 + Veil 2.0 proofs,
-  `te-oracle --self-test`, `gen-kernel --check`, `DuplexContract` oracle tests
-  (`e2e_tests/formal/against_oracle.ts`), and 1,000-seed `BasisKernel` DRT/DST
-  (`e2e_tests/formal/basis_dst.ts`)
+  `te-oracle --self-test`,
+  `gen-kernel {basis,duplex,compiler-regression} --check`, HTTP &
+  `DuplexContract` oracle tests (`e2e_tests/formal/against_oracle.ts`), and
+  1,000-seed `BasisKernel` & `DuplexKernel` DRT/DST
+  (`e2e_tests/formal/{basis,duplex}_dst.ts`)
 - Benchmarks (timing only, assert nothing): `./scripts/bench-codegen`,
   `./scripts/bench-response`, `./scripts/bench-types`
 
@@ -59,8 +61,17 @@ is not a result.
   `noUncheckedIndexedAccess` are enabled. Interfaces use `readonly` properties;
   every optional property in published `src/` must explicitly allow `undefined`
   (`readonly a?: T | undefined`).
+- **Module boundaries (`src/architecture_test.ts`):** Enforced via
+  `deno info --json` (Deno's SWC module graph) with directory-level subsystem
+  rules (no per-file manifest): zero imports in verified Lean kernels
+  (`src/protocol/*/kernel_generated.ts`), inward-only subsystem DAG
+  (`pagination` ← `core` ← `protocol` ← `contract` ← `{python, rust}`, `tsgen` ←
+  `{core, pagination, protocol}`, `client` ← `core`, disjoint target generators
+  and protocol engines), zero transitive `node:*` / `core/runtime.ts` imports in
+  browser-portable entrypoints, isolation of build/client subsystems from server
+  engines, and zero file-level cycles.
 - **Generated files:** Never hand-edit `*.generated.ts`,
-  `src/protocol/*_generated.ts`, `e2e_tests/python/*_generated.py`, or
+  `src/protocol/**/*_generated.ts`, `e2e_tests/python/*_generated.py`, or
   `e2e_tests/rust/src/*_generated.rs`; regenerate and verify with the matching
   `./scripts/test-*` script (`te-oracle gen-kernel` for Lean kernels).
 - **Cross-language verification:** Claims about generated Python, Rust, or
@@ -82,9 +93,10 @@ Read the module headers on demand rather than duplicating them here:
   `ruff`-exact formatting
 - `src/rust/{models,axum,runtime,client_runtime}.ts` — `TypeGraph`-to-Rust
   mapping, `String.raw` rustfmt-exact templates, and static contract validator
-- `src/protocol/{plan,server,duplex}.ts` — container-morphism plans (never name
-  a plan member `then`), epoch-fenced server state machines, and duplex
-  WebSocket protocols
+- `src/protocol/{plan,server,duplex}.ts` (with internal submodules under
+  `src/protocol/server/` and `src/protocol/duplex/`) — container-morphism plans
+  (never name a plan member `then`), epoch-fenced server state machines, and
+  duplex WebSocket protocols backed by verified Lean kernels
 - `src/core/{policy,laws,dependent,selection}.ts` — staged auth/capabilities,
   resource lens laws, and request-dependent responses
 - `formal/README.md` — Lean 4 + Veil 2.0 cores, axiom hygiene audit,

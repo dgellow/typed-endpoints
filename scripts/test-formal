@@ -37,9 +37,16 @@ lake build TypedEndpoints te-oracle
 oracle="$formal/.lake/build/bin/te-oracle"
 "$oracle" --self-test
 "$oracle" gen-kernel basis --check \
-  --ts "$root/src/protocol/basis_kernel_generated.ts" \
+  --ts "$root/src/protocol/server/kernel_generated.ts" \
   --rust "$root/e2e_tests/rust/src/basis_kernel_generated.rs" \
   --python "$root/e2e_tests/python/basis_kernel_generated.py"
+"$oracle" gen-kernel duplex --check \
+  --ts "$root/src/protocol/duplex/kernel_generated.ts" \
+  --rust "$root/e2e_tests/rust/src/duplex_kernel_generated.rs" \
+  --python "$root/e2e_tests/python/duplex_kernel_generated.py"
+"$oracle" gen-kernel compiler-regression --check \
+  --rust "$root/e2e_tests/rust/src/compiler_regression_generated.rs" \
+  --python "$root/e2e_tests/python/compiler_regression_generated.py"
 
 regression_dir="$(mktemp -d)"
 cleanup() {
@@ -54,7 +61,8 @@ deno check --config "$root/deno.json" "$regression_ts"
 deno lint --config "$root/deno.json" "$regression_ts"
 TE_ORACLE="$oracle" TE_REGRESSION_TS="$regression_ts" deno test \
   --allow-run="$oracle" \
-  --allow-read="$regression_ts" \
+  --allow-read="$regression_ts,$root/e2e_tests/fixtures,$root/src" \
   --allow-env=TE_ORACLE,TE_REGRESSION_TS \
   e2e_tests/formal/against_oracle.ts \
-  e2e_tests/formal/basis_dst.ts "$@"
+  e2e_tests/formal/basis_dst.ts \
+  e2e_tests/formal/duplex_dst.ts "$@"

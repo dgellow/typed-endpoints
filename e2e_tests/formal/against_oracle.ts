@@ -9,7 +9,9 @@
 import { assert, assertEquals } from "@std/assert";
 import { z } from "zod";
 import {
+  type Contract,
   type DuplexContract,
+  generateContract,
   generateDuplexContract,
 } from "../../src/contract/index.ts";
 import {
@@ -41,11 +43,12 @@ interface OracleReport {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-async function runOracleRaw(
+async function runOracleSubcommandRaw(
+  subcommand: "audit-duplex" | "audit-contract",
   rawJson: string,
 ): Promise<{ readonly code: number; readonly report: OracleReport }> {
   const child = new Deno.Command(oraclePath!, {
-    args: ["audit-duplex", "--json", "-"],
+    args: [subcommand, "--json", "-"],
     stdin: "piped",
     stdout: "piped",
     stderr: "piped",
@@ -60,16 +63,34 @@ async function runOracleRaw(
   const errText = decoder.decode(stderr).trim();
   if (!outText) {
     throw new Error(
-      `te-oracle exited ${code} without JSON output (stderr: ${errText})`,
+      `te-oracle ${subcommand} exited ${code} without JSON output (stderr: ${errText})`,
     );
   }
   return { code, report: JSON.parse(outText) as OracleReport };
+}
+
+function runOracleRaw(
+  rawJson: string,
+): Promise<{ readonly code: number; readonly report: OracleReport }> {
+  return runOracleSubcommandRaw("audit-duplex", rawJson);
 }
 
 function runOracle(
   doc: unknown,
 ): Promise<{ readonly code: number; readonly report: OracleReport }> {
   return runOracleRaw(JSON.stringify(doc));
+}
+
+function runContractOracleRaw(
+  rawJson: string,
+): Promise<{ readonly code: number; readonly report: OracleReport }> {
+  return runOracleSubcommandRaw("audit-contract", rawJson);
+}
+
+function runContractOracle(
+  doc: unknown,
+): Promise<{ readonly code: number; readonly report: OracleReport }> {
+  return runContractOracleRaw(JSON.stringify(doc));
 }
 
 function cloneContract(contract: DuplexContract): Record<string, unknown> {
@@ -299,11 +320,16 @@ Deno.test("te-oracle: verifies Zod v4 Int53 clamping and detects cross-host Int5
         type: { kind: "integer", minimum: 0 },
       },
       {
+        name: "unboundedI64",
+        required: true,
+        type: { kind: "integer" },
+      },
+      {
         name: "nestedHigh",
         required: true,
         type: {
           kind: "array",
-          items: { kind: "integer", maximum: "__EXACT_HIGH__" },
+          items: { kind: "integer", minimum: 0, maximum: "__EXACT_HIGH__" },
         },
       },
       {
@@ -311,7 +337,7 @@ Deno.test("te-oracle: verifies Zod v4 Int53 clamping and detects cross-host Int5
         required: true,
         type: {
           kind: "map",
-          values: { kind: "integer", minimum: "__EXACT_LOW__" },
+          values: { kind: "integer", minimum: "__EXACT_LOW__", maximum: 0 },
         },
       },
     ],
@@ -325,7 +351,7 @@ Deno.test("te-oracle: verifies Zod v4 Int53 clamping and detects cross-host Int5
   assertEquals(code, 0);
   assertEquals(report.ok, true);
   assertEquals(report.errorCount, 0);
-  assertEquals(report.warningCount, 3);
+  assertEquals(report.warningCount, 4);
   assertEquals(
     report.findings.map((f) => ({
       severity: f.severity,
@@ -337,6 +363,11 @@ Deno.test("te-oracle: verifies Zod v4 Int53 clamping and detects cross-host Int5
         severity: "warn",
         category: "int53_unbounded_u64",
         location: "definitions.HazardousIntegers.unboundedU64",
+      },
+      {
+        severity: "warn",
+        category: "int53_unbounded_i64",
+        location: "definitions.HazardousIntegers.unboundedI64",
       },
       {
         severity: "warn",
@@ -464,7 +495,7 @@ Deno.test("te-oracle: flags raw onOlderPeer=omit silent drift and misconfigured 
   );
 });
 
-Deno.test("te-oracle: rejects unboxed struct and inline tuple cycles while accepting heap-indirected recursion", async () => {
+Deno.test("te-oracle: rejects uninhabited struct/tuple cycles, warns boxed indirection on inhabited cycles, and accepts heap-indirected recursion", async () => {
   const baseContract = await generateDuplexContract(CleanDuplexProtocol);
 
   const structCycle = cloneContract(baseContract);
@@ -482,7 +513,7 @@ Deno.test("te-oracle: rejects unboxed struct and inline tuple cycles while accep
   assertEquals(structRes.code, 1);
   assert(
     structRes.report.findings.some((f) =>
-      f.severity === "error" && f.category === "unboxed_value_cycle"
+      f.severity === "error" && f.category === "uninhabited_cycle"
     ),
   );
 
@@ -507,7 +538,28 @@ Deno.test("te-oracle: rejects unboxed struct and inline tuple cycles while accep
   assertEquals(tupleRes.code, 1);
   assert(
     tupleRes.report.findings.some((f) =>
-      f.severity === "error" && f.category === "unboxed_value_cycle"
+      f.severity === "error" && f.category === "uninhabited_cycle"
+    ),
+  );
+
+  // Finite inhabited optional cycle passes (`ok: true`) with advisory `boxed_indirection_required`.
+  const inhabitedCycle = cloneContract(baseContract);
+  (inhabitedCycle.definitions as unknown[]).push({
+    kind: "object",
+    name: "LinkedNode",
+    closed: true,
+    fields: [{
+      name: "next",
+      required: false,
+      type: { kind: "ref", name: "LinkedNode" },
+    }],
+  });
+  const inhabitedRes = await runOracle(inhabitedCycle);
+  assertEquals(inhabitedRes.code, 0);
+  assertEquals(inhabitedRes.report.errorCount, 0);
+  assert(
+    inhabitedRes.report.findings.some((f) =>
+      f.severity === "warn" && f.category === "boxed_indirection_required"
     ),
   );
 
@@ -595,6 +647,8 @@ Deno.test("te-oracle: emitted KernelIR compiler-regression TypeScript matches Le
     readonly run_regression: (
       inp: Record<string, unknown>,
     ) => Record<string, unknown>;
+    readonly fold_edges: (inp: Record<string, unknown>) => number;
+    readonly fold_guard_edges: (inp: Record<string, unknown>) => number;
   };
 
   const cases: readonly Record<string, unknown>[] = [
@@ -629,9 +683,19 @@ Deno.test("te-oracle: emitted KernelIR compiler-regression TypeScript matches Le
     },
   ];
 
-  const payload = cases
-    .map((input) => JSON.stringify({ fn: "run_regression", input }))
-    .join("\n") + "\n";
+  const edgeCases: readonly Record<string, unknown>[] = [
+    { xs: [-2, 0, 3, 6, 12], opt: null, flag: false },
+    { xs: [-2, 0, 3, 6, 12], opt: 5, flag: true },
+    { xs: [], opt: null, flag: true },
+  ];
+
+  const payload = [
+    ...cases.map((input) => JSON.stringify({ fn: "run_regression", input })),
+    ...edgeCases.map((input) => JSON.stringify({ fn: "fold_edges", input })),
+    ...edgeCases.map((input) =>
+      JSON.stringify({ fn: "fold_guard_edges", input })
+    ),
+  ].join("\n") + "\n";
 
   const child = new Deno.Command(oraclePath!, {
     args: ["eval-kernel", "compiler-regression"],
@@ -650,7 +714,7 @@ Deno.test("te-oracle: emitted KernelIR compiler-regression TypeScript matches Le
     `eval-kernel compiler-regression failed: ${decoder.decode(stderr)}`,
   );
   const lines = decoder.decode(stdout).trim().split("\n");
-  assertEquals(lines.length, cases.length);
+  assertEquals(lines.length, cases.length + edgeCases.length * 2);
 
   for (let i = 0; i < cases.length; i++) {
     const oracleResp = JSON.parse(lines[i]!) as {
@@ -660,5 +724,397 @@ Deno.test("te-oracle: emitted KernelIR compiler-regression TypeScript matches Le
     };
     assert(oracleResp.ok, `oracle error on case ${i}: ${oracleResp.error}`);
     assertEquals(mod.run_regression(cases[i]!), oracleResp.output);
+  }
+  for (let i = 0; i < edgeCases.length; i++) {
+    const oracleResp = JSON.parse(lines[cases.length + i]!) as {
+      readonly ok: boolean;
+      readonly output?: number;
+      readonly error?: string;
+    };
+    assert(oracleResp.ok, `oracle error on edge ${i}: ${oracleResp.error}`);
+    assertEquals(mod.fold_edges(edgeCases[i]!), oracleResp.output);
+  }
+  for (let i = 0; i < edgeCases.length; i++) {
+    const oracleResp = JSON.parse(
+      lines[cases.length + edgeCases.length + i]!,
+    ) as {
+      readonly ok: boolean;
+      readonly output?: number;
+      readonly error?: string;
+    };
+    assert(
+      oracleResp.ok,
+      `oracle error on guard edge ${i}: ${oracleResp.error}`,
+    );
+    assertEquals(mod.fold_guard_edges(edgeCases[i]!), oracleResp.output);
+  }
+});
+
+Deno.test("te-oracle audit-contract: live generateContract() passes nested + conformance fixtures (advising Box<T> on Link/Expr)", async () => {
+  const nested: Contract = await generateContract({
+    routesDirs: ["e2e_tests/fixtures/nested/routes/api"],
+  });
+  const nestedRes = await runContractOracle(nested);
+  assertEquals(nestedRes.code, 0);
+  assertEquals(nestedRes.report, {
+    ok: true,
+    errorCount: 0,
+    warningCount: 0,
+    findings: [],
+  });
+
+  // On the conformance fixture, `treesCreate` uses heap-indirected `children: Tree[]`
+  // (0 findings), while `oddCreate` uses inhabited direct-containment recursive
+  // `Link` (`next?: Link`) and `Expr` (`lit | add`), which PASS (`ok: true`) with
+  // advisory `boxed_indirection_required` warnings for Rust/Zig targets.
+  const conformance: Contract = await generateContract({
+    routesDirs: ["e2e_tests/fixtures/conformance/routes/api"],
+  });
+  assert(
+    conformance.operations.some((o) => o.operationId === "treesCreate"),
+    "expected recursive treesCreate operation in conformance contract",
+  );
+  const confRes = await runContractOracle(conformance);
+  assertEquals(confRes.code, 0);
+  assertEquals(confRes.report.ok, true);
+  assertEquals(confRes.report.errorCount, 0);
+  assertEquals(confRes.report.warningCount, 2);
+  assertEquals(
+    confRes.report.findings.map((f) => ({
+      severity: f.severity,
+      category: f.category,
+      location: f.location,
+    })),
+    [
+      {
+        severity: "warn",
+        category: "boxed_indirection_required",
+        location: "oddCreate.body",
+      },
+      {
+        severity: "warn",
+        category: "boxed_indirection_required",
+        location: "oddCreate.response",
+      },
+    ],
+  );
+});
+
+Deno.test("te-oracle audit-contract: catches uninhabited cycles, unresolved $ref, Int53 u64/i64 hazards, duplicates, and invalid envelopes", async () => {
+  const base = await generateContract({
+    routesDirs: ["e2e_tests/fixtures/nested/routes/api"],
+  });
+
+  // 1. Uninhabited direct root cycle (`next: { "$ref": "#" }`, required)
+  const directCycle = structuredClone(base) as unknown as {
+    version: number;
+    operations: Record<string, unknown>[];
+  };
+  directCycle.operations.push({
+    operationId: "directCycleOp",
+    method: "POST",
+    path: "/api/direct-cycle",
+    pathParams: [],
+    body: {
+      type: "object",
+      properties: {
+        next: { $ref: "#" },
+      },
+      required: ["next"],
+    },
+  });
+  const directRes = await runContractOracle(directCycle);
+  assertEquals(directRes.code, 1);
+  assert(
+    directRes.report.findings.some((f) =>
+      f.severity === "error" &&
+      f.category === "uninhabited_cycle" &&
+      f.location === "directCycleOp.body"
+    ),
+  );
+
+  // 2. Uninhabited tuple + mutual $defs cycle + unresolved $ref
+  const tupleAndMutualCycle = structuredClone(base) as unknown as {
+    version: number;
+    operations: Record<string, unknown>[];
+  };
+  tupleAndMutualCycle.operations.push({
+    operationId: "tupleCycleOp",
+    method: "POST",
+    path: "/api/tuple-cycle",
+    pathParams: [],
+    response: {
+      type: "object",
+      properties: {
+        pair: {
+          prefixItems: [
+            { $ref: "#/$defs/NodeA" },
+            { type: "integer", minimum: 0, maximum: MAX_SAFE_INT53 },
+          ],
+        },
+        dangling: { $ref: "#/$defs/MissingDef" },
+      },
+      required: ["pair"],
+      $defs: {
+        NodeA: {
+          type: "object",
+          properties: { b: { $ref: "#/$defs/NodeB" } },
+          required: ["b"],
+        },
+        NodeB: {
+          type: "object",
+          properties: { a: { $ref: "#/$defs/NodeA" } },
+          required: ["a"],
+        },
+      },
+    },
+  });
+  const tupleRes = await runContractOracle(tupleAndMutualCycle);
+  assertEquals(tupleRes.code, 1);
+  assert(
+    tupleRes.report.findings.some((f) =>
+      f.severity === "error" &&
+      f.category === "uninhabited_cycle" &&
+      f.location === "tupleCycleOp.response"
+    ),
+  );
+  assert(
+    tupleRes.report.findings.some((f) =>
+      f.severity === "error" &&
+      f.category === "unresolved_schema_ref" &&
+      f.location === "tupleCycleOp.response.dangling"
+    ),
+  );
+
+  // 3. Int53 / Rust u64 & i64 hazards across nested properties, prefixItems, and $defs (exact 2^53+1)
+  const intHazards = structuredClone(base) as unknown as {
+    version: number;
+    operations: Record<string, unknown>[];
+  };
+  intHazards.operations.push({
+    operationId: "intHazardOp",
+    method: "POST",
+    path: "/api/int-hazards",
+    pathParams: [],
+    body: {
+      type: "object",
+      properties: {
+        u64Field: { type: "integer", minimum: 0 },
+        unboundedSigned: { type: "integer" },
+        halfSignedMin: { type: "integer", minimum: -10 },
+        halfSignedMax: { type: "integer", maximum: 100 },
+        pair: {
+          prefixItems: [
+            { type: "integer", minimum: 0, maximum: "__EXACT_HIGH__" },
+            {
+              type: ["integer", "null"],
+              minimum: "__EXACT_LOW__",
+              maximum: 0,
+            },
+          ],
+        },
+      },
+      $defs: {
+        NestedDef: {
+          type: "object",
+          properties: {
+            unbounded: { type: "integer", exclusiveMinimum: 0 },
+          },
+        },
+      },
+    },
+  });
+  const rawIntJson = JSON.stringify(intHazards)
+    .replace('"__EXACT_HIGH__"', "9007199254740993")
+    .replace('"__EXACT_LOW__"', "-9007199254740993");
+  const intRes = await runContractOracleRaw(rawIntJson);
+  assertEquals(intRes.code, 0);
+  assertEquals(intRes.report.ok, true);
+  assertEquals(intRes.report.errorCount, 0);
+  assertEquals(intRes.report.warningCount, 7);
+  assertEquals(
+    intRes.report.findings.map((f) => ({
+      severity: f.severity,
+      category: f.category,
+      location: f.location,
+    })),
+    [
+      {
+        severity: "warn",
+        category: "int53_unbounded_i64",
+        location: "intHazardOp.body.halfSignedMax",
+      },
+      {
+        severity: "warn",
+        category: "int53_unbounded_i64",
+        location: "intHazardOp.body.halfSignedMin",
+      },
+      {
+        severity: "warn",
+        category: "int53_exceeds_max",
+        location: "intHazardOp.body.pair[0]",
+      },
+      {
+        severity: "warn",
+        category: "int53_below_min",
+        location: "intHazardOp.body.pair[1]",
+      },
+      {
+        severity: "warn",
+        category: "int53_unbounded_u64",
+        location: "intHazardOp.body.u64Field",
+      },
+      {
+        severity: "warn",
+        category: "int53_unbounded_i64",
+        location: "intHazardOp.body.unboundedSigned",
+      },
+      {
+        severity: "warn",
+        category: "int53_unbounded_u64",
+        location: "intHazardOp.body.$defs.NestedDef.unbounded",
+      },
+    ],
+  );
+
+  // 4. Duplicate operationId & duplicate route
+  const dupOps = structuredClone(base) as unknown as {
+    version: number;
+    operations: Record<string, unknown>[];
+  };
+  dupOps.operations.push(structuredClone(dupOps.operations[0]!));
+  const dupRes = await runContractOracle(dupOps);
+  assertEquals(dupRes.code, 1);
+  assert(
+    dupRes.report.findings.some((f) => f.category === "duplicate_operation_id"),
+  );
+  assert(
+    dupRes.report.findings.some((f) => f.category === "duplicate_route"),
+  );
+
+  // 5. Rejects invalid envelopes and misrouted DuplexContracts
+  const duplexContract = await generateDuplexContract(CleanDuplexProtocol);
+  const misroutedRes = await runContractOracle(duplexContract);
+  assertEquals(misroutedRes.code, 1);
+  assertEquals(
+    misroutedRes.report.findings[0]?.category,
+    "invalid_contract_envelope",
+  );
+  const emptyRes = await runContractOracle({});
+  assertEquals(emptyRes.code, 1);
+  assertEquals(
+    emptyRes.report.findings[0]?.category,
+    "invalid_contract_envelope",
+  );
+
+  // 6. Adversarial JSON Schema 2020-12 edge cases:
+  //    - combined `properties` + `oneOf` cycle,
+  //    - `$ref` with sibling `properties` cycle,
+  //    - `$defs["#"]` collision with root `#`,
+  //    - non-local / deep-pointer `$ref`,
+  //    - co-occurring `minimum: -10, exclusiveMinimum: 0`, fractional `exclusiveMinimum: -0.5`,
+  //      `0.0`, and typeless `const`,
+  //    - non-object `errors` map, invalid HTTP method, colliding routes, and `pathParams` mismatch.
+  const adversarial = structuredClone(base) as unknown as {
+    version: number;
+    operations: Record<string, unknown>[];
+  };
+  adversarial.operations.push(
+    {
+      operationId: "combinedCycleOp",
+      method: "POST",
+      path: "/api/combined-cycle",
+      pathParams: [],
+      body: {
+        type: "object",
+        properties: { self: { $ref: "#" } },
+        required: ["self"],
+        oneOf: [{ required: ["self"] }],
+      },
+      response: {
+        $ref: "#/$defs/Base",
+        properties: { loop: { $ref: "#" } },
+        $defs: {
+          Base: { type: "object", properties: { ok: { type: "boolean" } } },
+        },
+      },
+    },
+    {
+      operationId: "defsHashCollisionOp",
+      method: "POST",
+      path: "/api/defs-hash",
+      pathParams: [],
+      body: {
+        type: "object",
+        properties: { x: { type: "string" } },
+        $defs: {
+          "#": {
+            type: "object",
+            properties: { self: { $ref: "#/$defs/#" } },
+            required: ["self"],
+          },
+        },
+      },
+    },
+    {
+      operationId: "collidingRouteA",
+      method: "GET",
+      path: "/api/users/{id}",
+      pathParams: [{ name: "id", catchAll: false }],
+    },
+    {
+      operationId: "collidingRouteB",
+      method: "GET",
+      path: "/api/users/{userId}",
+      pathParams: [{ name: "userId", catchAll: false }],
+    },
+    {
+      operationId: "badRefsAndBoundsOp",
+      method: "get",
+      path: "/api/items/{id}",
+      pathParams: [],
+      errors: "not-an-object",
+      body: {
+        type: "object",
+        properties: {
+          external: { $ref: "https://example.com/user.json" },
+          deepPtr: { $ref: "#/$defs/User/properties/id" },
+          combinedMin: { type: "integer", minimum: -10, exclusiveMinimum: 0 },
+          fracMin: { type: "integer", exclusiveMinimum: -0.5 },
+          zeroFloat: { type: "integer", minimum: "__ZERO_FLOAT__" },
+          bigConst: { const: "__EXACT_HIGH__" },
+        },
+      },
+    },
+  );
+  const rawAdvJson = JSON.stringify(adversarial)
+    .replace('"__ZERO_FLOAT__"', "0.0")
+    .replace('"__EXACT_HIGH__"', "9007199254740993");
+  const advRes = await runContractOracleRaw(rawAdvJson);
+  assertEquals(advRes.code, 1);
+  const advCats = new Set(
+    advRes.report.findings.map((f) => `${f.category}@${f.location}`),
+  );
+  for (
+    const expected of [
+      "uninhabited_cycle@combinedCycleOp.body",
+      "boxed_indirection_required@combinedCycleOp.response",
+      "uninhabited_cycle@defsHashCollisionOp.body",
+      "unsupported_or_invalid_schema_ref@badRefsAndBoundsOp.body.external",
+      "unsupported_or_invalid_schema_ref@badRefsAndBoundsOp.body.deepPtr",
+      "int53_unbounded_u64@badRefsAndBoundsOp.body.combinedMin",
+      "int53_unbounded_u64@badRefsAndBoundsOp.body.fracMin",
+      "int53_unbounded_u64@badRefsAndBoundsOp.body.zeroFloat",
+      "int53_exceeds_max@badRefsAndBoundsOp.body.bigConst.const",
+      "invalid_http_method@badRefsAndBoundsOp",
+      "path_params_mismatch@badRefsAndBoundsOp",
+      "invalid_schema_map@badRefsAndBoundsOp.errors",
+      "duplicate_route@collidingRouteB",
+    ]
+  ) {
+    assert(
+      advCats.has(expected),
+      `expected finding ${expected} in ${JSON.stringify([...advCats])}`,
+    );
   }
 });

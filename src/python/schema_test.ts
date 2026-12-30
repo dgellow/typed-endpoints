@@ -9,7 +9,7 @@ import { assertEquals } from "@std/assert";
 import { z } from "zod";
 
 import type { JsonSchema } from "../contract/index.ts";
-import { jsonSchemaOf } from "../tsgen/extract.ts";
+import { jsonSchemaOf } from "../contract/schema.ts";
 import { PythonModels } from "./models.ts";
 import { CheckLists, schemaLiteral } from "./schema.ts";
 

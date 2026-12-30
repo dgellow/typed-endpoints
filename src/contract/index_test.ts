@@ -5,7 +5,7 @@ import {
   assertStringIncludes,
 } from "@std/assert";
 
-import { generateTypes } from "../tsgen/mod.ts";
+import { generateTypes } from "../tsgen/generate.ts";
 import { type ContractOperation, generateContract } from "./index.ts";
 
 const CONFORMANCE_FIXTURE = "e2e_tests/fixtures/conformance/routes";

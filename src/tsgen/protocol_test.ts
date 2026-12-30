@@ -1,13 +1,13 @@
 import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import { assertSnapshot } from "@std/testing/snapshot";
 import { z } from "zod";
-import { mappedStep, protocol, step } from "./dsl.ts";
-import { fromStep, prefix } from "./mapping.ts";
+import { mappedStep, protocol, step } from "../protocol/dsl.ts";
+import { fromStep, prefix } from "../protocol/mapping.ts";
 import {
   generateProtocolTypes,
   generateProtocolTypesFromModule,
   stepTypeName,
-} from "./typegen.ts";
+} from "./protocol.ts";
 
 const FIXTURE = "e2e_tests/fixtures/test-protocol.ts";
 const NAMED_FIXTURE = "e2e_tests/fixtures/test-protocol-named.ts";

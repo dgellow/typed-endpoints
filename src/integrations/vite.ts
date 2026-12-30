@@ -25,9 +25,12 @@
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve, sep } from "node:path";
 import { isDraftOf, writeGenerated } from "../core/generated_file.ts";
-import { generateOpenApiSpec, type GeneratorOptions } from "../core/openapi.ts";
+import {
+  generateOpenApiSpec,
+  type GeneratorOptions,
+} from "../contract/openapi.ts";
 import { isDeno } from "../core/runtime.ts";
-import { generateProtocolTypesFromModule } from "../protocol/typegen.ts";
+import { generateProtocolTypesFromModule } from "../tsgen/protocol.ts";
 import { generateTypes, type TypeGenOptions } from "../tsgen/generate.ts";
 
 /**

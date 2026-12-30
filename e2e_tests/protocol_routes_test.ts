@@ -9,8 +9,8 @@
 
 import { assertEquals } from "@std/assert";
 
-import { generateOpenApiSpec } from "@/core/openapi.ts";
-import { generateTypes } from "@/tsgen/mod.ts";
+import { generateOpenApiSpec } from "@/contract/openapi.ts";
+import { generateTypes } from "@/tsgen/generate.ts";
 import {
   addProtocolToSpec,
   createHttpExecutor,

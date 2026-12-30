@@ -16,9 +16,8 @@
 
 import { writeFile } from "node:fs/promises";
 
-import { generateContract } from "../contract/index.ts";
+import { generateContract, type RouteOptions } from "../contract/index.ts";
 import type { UnportableChecks } from "../contract/checks.ts";
-import type { RouteOptions } from "../tsgen/generate.ts";
 import { renderAxum } from "./axum.ts";
 import { renderRustClient } from "./client.ts";
 

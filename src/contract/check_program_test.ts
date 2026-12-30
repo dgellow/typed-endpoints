@@ -10,7 +10,7 @@
 import { assertEquals } from "@std/assert";
 import { z } from "zod";
 
-import type { Check } from "../contract/checks.ts";
+import type { Check } from "./checks.ts";
 import { checkProgram } from "./check_program.ts";
 
 /** Every message of a program. */

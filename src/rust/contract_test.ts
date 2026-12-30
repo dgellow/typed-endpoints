@@ -10,7 +10,7 @@ import { assertEquals, assertThrows } from "@std/assert";
 import { z } from "zod";
 
 import type { JsonSchema } from "../contract/index.ts";
-import { jsonSchemaOf } from "../tsgen/extract.ts";
+import { jsonSchemaOf } from "../contract/schema.ts";
 import {
   RustContract,
   rustFloat,

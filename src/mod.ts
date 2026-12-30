@@ -133,10 +133,10 @@ export {
   type OpenApiInfo,
   type OpenApiServer,
   type RouteModule,
-} from "./core/openapi.ts";
+} from "./contract/openapi.ts";
 
 // TypeScript generation
-export { generateTypes, type TypeGenOptions } from "./tsgen/mod.ts";
+export { generateTypes, type TypeGenOptions } from "./tsgen/generate.ts";
 
 // The routes as language-neutral data, and code for other languages
 export {
@@ -232,7 +232,7 @@ export {
 export {
   generateProtocolTypes,
   generateProtocolTypesFromModule,
-} from "./protocol/typegen.ts";
+} from "./tsgen/protocol.ts";
 export {
   capabilityType,
   createServerProtocolEngine,

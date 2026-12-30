@@ -25,7 +25,7 @@
 
 import { z } from "zod";
 import type { Contract, ContractOperation } from "../../src/contract/index.ts";
-import { jsonSchemaOf } from "../../src/tsgen/extract.ts";
+import { jsonSchemaOf } from "../../src/contract/schema.ts";
 
 /** The four renderers. */
 export const TARGETS = [

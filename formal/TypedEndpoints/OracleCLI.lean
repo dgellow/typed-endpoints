@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Std.Data.HashSet
 import TypedEndpoints.WireCore.Ty
 import TypedEndpoints.WireCore.Canonizer
 import TypedEndpoints.WireCore.QueryEvolution
@@ -12,6 +13,7 @@ import TypedEndpoints.KernelIR.EmitTS
 import TypedEndpoints.KernelIR.EmitRust
 import TypedEndpoints.KernelIR.EmitPython
 import TypedEndpoints.Kernels.BasisKernelIR
+import TypedEndpoints.Kernels.DuplexKernelIR
 
 /-! # `te-oracle` — Native Compiled Reference Oracle & Verified Kernel Compiler CLI
 
@@ -39,10 +41,22 @@ artifacts and multi-language runtime kernels:
   5. Two-sided golden frame verification against proved-sound `compiledEval`
      (every `goldenValid` frame must be accepted; every WireCore-enforced
      `goldenInvalid` frame must be rejected).
-- `te-oracle gen-kernel <basis|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]`:
+- `te-oracle audit-contract [--json] <contract.json | ->`: parses a real
+  `generateContract()` HTTP Contract JSON artifact (draft-2020-12 JSON Schema)
+  into per-operation `WireCore.TypeGraph`s and audits:
+  1. Contract envelope validity (`version == 1`, `operations` array, unique
+     `operationId` and `(method, path)` entries, valid `pathParams`),
+  2. Unboxed value-type cycle safety across `$defs` and root schemas (including
+     JSON Schema `prefixItems` inline Rust tuples and `allOf` intersections) via
+     proved-sound `computeLayoutRank` + `checkRankCert`,
+  3. Unresolved `#/$defs/...` JSON Pointer references,
+  4. Recursive cross-host `Int53` / Rust `u64` integer width safety across every
+     operation schema part (`params`, `query`, `requestHeaders`, `body`,
+     `response`, `successes`, `headers`, `errors`, `events`, and nested `$defs`).
+- `te-oracle gen-kernel <basis|duplex|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]`:
   validates a `KernelIR` module (`checkModule`) and emits (or byte-for-byte
   drift-checks) zero-dependency TypeScript, Rust, and Python kernels.
-- `te-oracle eval-kernel <basis|compiler-regression>`: NDJSON stdin/stdout reference evaluator for
+- `te-oracle eval-kernel <basis|duplex|compiler-regression>`: NDJSON stdin/stdout reference evaluator for
   cross-language differential testing (`Lean ↔ TS ↔ Rust ↔ Python`).
 -/
 
@@ -63,15 +77,75 @@ def defaultFastBudget : Nat := 16
 /-- Reference evaluator recursion depth ceiling (`defaultFastBudget ≤ defaultEvalFuel`). -/
 def defaultEvalFuel : Nat := 64
 
+/-- Exact integer value of a `Lean.JsonNumber` when `10^exponent ∣ mantissa`
+    (handles JSON Schema 2020-12 §4.2.1 integers written with zero fraction like `0.0`). -/
+def jsonNumExactInt? (n : Lean.JsonNumber) : Option Int :=
+  if n.exponent == 0 then
+    some n.mantissa
+  else
+    let d : Int := (10 : Int) ^ n.exponent
+    if n.mantissa % d == 0 then some (n.mantissa / d) else none
+
+/-- Exact floor `⌊n⌋` of a `Lean.JsonNumber` using Euclidean division. -/
+def jsonNumFloor (n : Lean.JsonNumber) : Int :=
+  if n.exponent == 0 then
+    n.mantissa
+  else
+    let d : Int := (10 : Int) ^ n.exponent
+    Int.ediv n.mantissa d
+
+/-- Exact ceiling `⌈n⌉` of a `Lean.JsonNumber` using Euclidean division. -/
+def jsonNumCeil (n : Lean.JsonNumber) : Int :=
+  if n.exponent == 0 then
+    n.mantissa
+  else
+    let d : Int := (10 : Int) ^ n.exponent
+    let q := Int.ediv n.mantissa d
+    if Int.emod n.mantissa d == 0 then q else q + 1
+
+/-- Compute exact combined effective integer `[min, max]` bounds from any
+    combination of inclusive (`minimum`/`maximum`) and exclusive
+    (`exclusiveMinimum`/`exclusiveMaximum`) JSON numbers, including zero-fraction
+    (`0.0`) and fractional bounds (`exclusiveMinimum: -0.5` → `0`). -/
+def effectiveIntBounds (j : Json) : Option Int × Option Int :=
+  let lo1 : Option Int :=
+    match j.getObjVal? "minimum" with
+    | .ok (.num n) => some (jsonNumCeil n)
+    | _ => none
+  let lo2 : Option Int :=
+    match j.getObjVal? "exclusiveMinimum" with
+    | .ok (.num n) => some (jsonNumFloor n + 1)
+    | _ => none
+  let hi1 : Option Int :=
+    match j.getObjVal? "maximum" with
+    | .ok (.num n) => some (jsonNumFloor n)
+    | _ => none
+  let hi2 : Option Int :=
+    match j.getObjVal? "exclusiveMaximum" with
+    | .ok (.num n) => some (jsonNumCeil n - 1)
+    | _ => none
+  let effMin := match lo1, lo2 with
+    | some a, some b => some (max a b)
+    | some a, none => some a
+    | none, some b => some b
+    | none, none => none
+  let effMax := match hi1, hi2 with
+    | some a, some b => some (min a b)
+    | some a, none => some a
+    | none, some b => some b
+    | none, none => none
+  (effMin, effMax)
+
 /-- Convert `Lean.Json` into `WireCore.WireVal`, preserving non-integer JSON
-    numbers as `.dec` so they are never conflated with integers or strings. -/
+    numbers as `.dec` and normalizing exact zero-fraction integers (`1.0` → `.int 1`). -/
 partial def jsonToWireVal (j : Json) : WireVal :=
   match j with
   | .null => .null
   | .bool b => .bool b
   | .num n =>
-    if n.exponent == 0 then .int n.mantissa
-    else .dec n.mantissa n.exponent
+    match jsonNumExactInt? n with
+    | some iv => .int iv
+    | none => .dec n.mantissa n.exponent
   | .str s => .str s
   | .arr xs => .arr (xs.toList.map jsonToWireVal)
   | .obj kvs =>
@@ -90,7 +164,7 @@ def getBool? (j : Json) (k : String) : Option Bool :=
 
 def getInt? (j : Json) (k : String) : Option Int :=
   match j.getObjVal? k with
-  | .ok (.num n) => if n.exponent == 0 then some n.mantissa else none
+  | .ok (.num n) => jsonNumExactInt? n
   | _ => none
 
 def getNat? (j : Json) (k : String) : Option Nat :=
@@ -132,18 +206,7 @@ partial def parseTypeNode (j : Json) : Ty :=
   | some "string" =>
     .str (getNat? j "minLength") (getNat? j "maxLength")
   | some "integer" =>
-    let mn := getInt? j "minimum"
-    let exMn := getInt? j "exclusiveMinimum"
-    let mx := getInt? j "maximum"
-    let exMx := getInt? j "exclusiveMaximum"
-    let effMin := match mn, exMn with
-      | some lo, _ => some lo
-      | none, some elo => some (elo + 1)
-      | none, none => none
-    let effMax := match mx, exMx with
-      | some hi, _ => some hi
-      | none, some ehi => some (ehi - 1)
-      | none, none => none
+    let (effMin, effMax) := effectiveIntBounds j
     let width :=
       match effMin, effMax with
       | some lo, some hi =>
@@ -277,49 +340,141 @@ def isWireCoreInvalidCase (intFieldNames : List String) (name : String) : Bool :
     intFieldNames.contains fieldName
   else false
 
-/-- Recursively audit every nested `TypeNode` for cross-host `Int53` / Rust `u64` hazards. -/
+/-- Audit effective integer bounds `(effMin, effMax)` for cross-host IEEE-754 `Int53`
+    fidelity (`[-(2^53-1), 2^53-1]`). Flags explicit bounds outside safe Int53 range,
+    unbounded non-negative integers (`int53_unbounded_u64`), and unbounded signed
+    integers (`int53_unbounded_i64`). -/
+private def auditInt53Bounds (loc : String) (effMin effMax : Option Int) : List AuditFinding := Id.run do
+  let mut out : List AuditFinding := []
+  if let some lo := effMin then
+    if lo < minSafeInt53 then
+      out := out ++ [{
+        severity := "warn"
+        category := "int53_below_min"
+        location := loc
+        message := s!"Integer lower bound {lo} is below IEEE-754 MIN_SAFE_INTEGER ({minSafeInt53})"
+      }]
+  if let some hi := effMax then
+    if hi > maxSafeInt53 then
+      out := out ++ [{
+        severity := "warn"
+        category := "int53_exceeds_max"
+        location := loc
+        message := s!"Integer upper bound {hi} exceeds IEEE-754 MAX_SAFE_INTEGER ({maxSafeInt53})"
+      }]
+  match effMin, effMax with
+  | some _, some _ => pure ()
+  | some lo, none =>
+    if lo ≥ 0 then
+      out := out ++ [{
+        severity := "warn"
+        category := "int53_unbounded_u64"
+        location := loc
+        message := s!"Non-negative integer has effective minimum={lo} and no upper bound <= 2^53-1; Rust maps to u64 while JS JSON corrupts values > 9007199254740991"
+      }]
+    else
+      out := out ++ [{
+        severity := "warn"
+        category := "int53_unbounded_i64"
+        location := loc
+        message := s!"Signed integer has effective minimum={lo} and no upper bound <= 2^53-1; Rust i64 / Python int can exceed JS MAX_SAFE_INTEGER (9007199254740991)"
+      }]
+  | none, some hi =>
+    out := out ++ [{
+      severity := "warn"
+      category := "int53_unbounded_i64"
+      location := loc
+      message := s!"Signed integer has effective maximum={hi} and no lower bound >= -(2^53-1); Rust i64 / Python int can exceed JS MIN_SAFE_INTEGER (-9007199254740991)"
+    }]
+  | none, none =>
+    out := out ++ [{
+      severity := "warn"
+      category := "int53_unbounded_i64"
+      location := loc
+      message := "Unbounded integer has no min/max bounds within [-(2^53-1), 2^53-1]; Rust i64 / Python int can lose precision across JS JSON"
+    }]
+  return out
+
+/-- Least-fixed-point finite-value inhabitance check for a `WireCore.TypeGraph`. -/
+private partial def tyInhabited (ok : Std.HashSet String) : Ty → Bool
+  | .any | .null | .bool | .int _ _ _ | .number | .str _ _ | .litStr _
+  | .array _ | .map _ => true
+  | .ref id | .boxedRef id => ok.contains id
+  | .tuple elems => elems.all (tyInhabited ok)
+  | .record fields _ =>
+    fields.all fun (_, t, m) => !m.requiredOnWire || m.nullable || tyInhabited ok t
+  | .union _ variants =>
+    variants.isEmpty || variants.any fun (_, t) => tyInhabited ok t
+
+private def inhabitedNodes (g : TypeGraph) : Std.HashSet String := Id.run do
+  let mut ok : Std.HashSet String := Std.HashSet.emptyWithCapacity g.defs.length
+  for _ in List.range (g.defs.length + 1) do
+    let mut changed := false
+    for (id, ty) in g.defs do
+      if !ok.contains id && tyInhabited ok ty then
+        ok := ok.insert id
+        changed := true
+    if !changed then break
+  return ok
+
+/-- Audit a `WireCore.TypeGraph` for layout and finite-value inhabitance:
+    - Heap-indirected or acyclic graphs: certified `WellFoundedLayout` (0 findings).
+    - Uninhabited direct cycles (no finite JSON value can satisfy the schema):
+      hard error (`uninhabited_cycle`).
+    - Inhabited direct cycles (e.g. `Link { next?: Link }`, `Expr = Lit | Add`):
+      certifies `WellFoundedLayout` after `Ty.boxRefsIn` and emits advisory warning
+      (`boxed_indirection_required`) so value-type targets know to insert `Box<T>`. -/
+private def auditGraphLayout (loc : String) (graph : TypeGraph) : List AuditFinding :=
+  match computeLayoutRank graph with
+  | some ranks =>
+    let rankFn (id : String) : Nat :=
+      match ranks.find? (fun p => p.1 == id) with
+      | some (_, r) => r
+      | none => 0
+    if !checkRankCert graph rankFn then
+      [{
+        severity := "error"
+        category := "layout_rank_cert_failed"
+        location := loc
+        message := "Computed layout rank failed certified WellFoundedLayout check"
+      }]
+    else []
+  | none =>
+    let inhabited := inhabitedNodes graph
+    let uninhabited := graph.defs.filter fun (id, _) => !inhabited.contains id
+    if !uninhabited.isEmpty then
+      [{
+        severity := "error"
+        category := "uninhabited_cycle"
+        location := loc
+        message := "Uninhabited direct-containment cycle detected; no finite JSON value satisfies this schema"
+      }]
+    else
+      let boxedGraph : TypeGraph := {
+        defs := graph.defs.map fun (id, t) => (id, t.boxRefsIn (fun _ => true))
+      }
+      if !checkRankCert boxedGraph (fun _ => 0) then
+        [{
+          severity := "error"
+          category := "layout_rank_cert_failed"
+          location := loc
+          message := "Boxed indirection failed certified WellFoundedLayout check"
+        }]
+      else
+        [{
+          severity := "warn"
+          category := "boxed_indirection_required"
+          location := loc
+          message := "Inhabited direct-containment cycle requires Box<T> indirection in value-type targets (certified well-founded once boxed)"
+        }]
+
+/-- Recursively audit every nested `TypeNode` for cross-host `Int53` hazards. -/
 partial def auditInt53InTypeNode (loc : String) (j : Json) : List AuditFinding := Id.run do
   let mut out : List AuditFinding := []
   match getStr? j "kind" with
   | some "integer" =>
-    let mn := getInt? j "minimum"
-    let exMn := getInt? j "exclusiveMinimum"
-    let mx := getInt? j "maximum"
-    let exMx := getInt? j "exclusiveMaximum"
-    let effMin := match mn, exMn with
-      | some lo, _ => some lo
-      | none, some elo => some (elo + 1)
-      | none, none => none
-    let effMax := match mx, exMx with
-      | some hi, _ => some hi
-      | none, some ehi => some (ehi - 1)
-      | none, none => none
-    if let some lo := effMin then
-      if lo < minSafeInt53 then
-        out := out ++ [{
-          severity := "warn"
-          category := "int53_below_min"
-          location := loc
-          message := s!"Integer lower bound {lo} is below IEEE-754 MIN_SAFE_INTEGER ({minSafeInt53})"
-        }]
-    if let some hi := effMax then
-      if hi > maxSafeInt53 then
-        out := out ++ [{
-          severity := "warn"
-          category := "int53_exceeds_max"
-          location := loc
-          message := s!"Integer upper bound {hi} exceeds IEEE-754 MAX_SAFE_INTEGER ({maxSafeInt53})"
-        }]
-    match effMin, effMax with
-    | some lo, none =>
-      if lo ≥ 0 then
-        out := out ++ [{
-          severity := "warn"
-          category := "int53_unbounded_u64"
-          location := loc
-          message := s!"Non-negative integer has effective minimum={lo} and no upper bound <= 2^53-1; Rust maps to u64 while JS JSON corrupts values > 9007199254740991"
-        }]
-    | _, _ => pure ()
+    let (effMin, effMax) := effectiveIntBounds j
+    out := out ++ auditInt53Bounds loc effMin effMax
   | some "array" =>
     if let .ok itemJ := j.getObjVal? "items" then
       out := out ++ auditInt53InTypeNode s!"{loc}[]" itemJ
@@ -364,33 +519,14 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
 
   let mut findings : List AuditFinding := []
 
-  -- 1. Build TypeGraph and certify WellFoundedLayout (including inline tuples)
+  -- 1. Build TypeGraph and certify layout / finite-value inhabitance (including inline tuples)
   let rawDefs : List Json :=
     match doc.getObjVal? "definitions" with
     | .ok (.arr arr) => arr.toList
     | _ => []
   let defs : List (String × Ty) := rawDefs.filterMap parseDefinition
   let graph : TypeGraph := { defs }
-  match computeLayoutRank graph with
-  | none =>
-    findings := findings ++ [{
-      severity := "error"
-      category := "unboxed_value_cycle"
-      location := "definitions"
-      message := "Unboxed direct-containment cycle detected; value-type targets (Rust/Zig) require Box<T> indirection"
-    }]
-  | some ranks =>
-    let rankFn (id : String) : Nat :=
-      match ranks.find? (fun p => p.1 == id) with
-      | some (_, r) => r
-      | none => 0
-    if !checkRankCert graph rankFn then
-      findings := findings ++ [{
-        severity := "error"
-        category := "layout_rank_cert_failed"
-        location := "definitions"
-        message := "Computed layout rank failed certified WellFoundedLayout check"
-      }]
+  findings := findings ++ auditGraphLayout "definitions" graph
 
   -- 2. Recursively audit all definitions for Int53 / Rust u64 hazards
   for defJ in rawDefs do
@@ -518,6 +654,561 @@ def auditDuplexContract (doc : Json) : List AuditFinding := Id.run do
 
   return findings
 
+/-! ### HTTP `Contract` (Draft-2020-12 JSON Schema) Auditing -/
+
+/-- Unescape RFC 6901 JSON Pointer segment (`~1` -> `/`, `~0` -> `~`). -/
+private def unescapeJsonPointerSegment (seg : String) : String :=
+  (seg.replace "~1" "/").replace "~0" "~"
+
+/-- Canonical node ID for the root schema inside a per-part `WireCore.TypeGraph`
+    (disjoint from all `def:<name>` IDs so `$defs["#"]` can never collide with `#`). -/
+private def rootSchemaNodeId : String := "<root>"
+
+private def defSchemaNodeId (name : String) : String := s!"def:{name}"
+
+/-- Parsed local JSON Schema `$ref` target. Rejects non-local URLs, empty refs,
+    and multi-segment deep pointers (e.g. `#/$defs/User/properties/id`). -/
+private inductive LocalSchemaRef where
+  | root
+  | defName (name : String)
+  | invalid (raw : String)
+
+private def parseLocalSchemaRef (refStr : String) : LocalSchemaRef :=
+  if refStr == "#" then
+    .root
+  else if refStr.startsWith "#/$defs/" then
+    let seg := (refStr.drop 8).toString
+    if seg.isEmpty || seg.contains '/' then .invalid refStr
+    else .defName (unescapeJsonPointerSegment seg)
+  else if refStr.startsWith "#/definitions/" then
+    let seg := (refStr.drop 14).toString
+    if seg.isEmpty || seg.contains '/' then .invalid refStr
+    else .defName (unescapeJsonPointerSegment seg)
+  else
+    .invalid refStr
+
+/-- Return true when a JSON Schema `type` keyword matches `target` (either as a
+    single string `"integer"` or inside a type array `["integer", "null"]`). -/
+private def jsonSchemaHasType (j : Json) (target : String) : Bool :=
+  match j.getObjVal? "type" with
+  | .ok (.str s) => s == target
+  | .ok (.arr ts) => ts.any fun t => match t with | .str s => s == target | _ => false
+  | _ => false
+
+/-- Parse a draft-2020-12 JSON Schema node into `WireCore.Ty` for certified
+    `WellFoundedLayout` cycle checking.
+
+    All direct unboxed containment keywords on the same schema object (`$ref`
+    siblings, `oneOf`, `anyOf`, `allOf`, `prefixItems`, `properties`,
+    `dependentSchemas`, `if`/`then`/`else`) are collected **additively** so
+    combined 2020-12 schemas (e.g. `properties` + `oneOf`, or `$ref` +
+    `properties`) never hide an unboxed value-type cycle. Heap-indirected
+    containers (`items` arrays and `additionalProperties` maps) still wrap
+    their child type in `.array` / `.map`. -/
+partial def parseJsonSchemaToTy (j : Json) : Ty := Id.run do
+  match j with
+  | .bool _ => return .any
+  | .obj _ => pure ()
+  | _ => return .any
+
+  let mut directParts : List Ty := []
+
+  if let some refStr := getStr? j "$ref" then
+    match parseLocalSchemaRef refStr with
+    | .root => directParts := directParts ++ [.ref rootSchemaNodeId]
+    | .defName name => directParts := directParts ++ [.ref (defSchemaNodeId name)]
+    | .invalid _ => pure ()
+
+  if let .ok (.arr vs) := j.getObjVal? "oneOf" then
+    directParts := directParts ++ [
+      .union none (vs.toList.zipIdx.map fun (vj, idx) => (s!"v{idx}", parseJsonSchemaToTy vj))
+    ]
+
+  if let .ok (.arr vs) := j.getObjVal? "anyOf" then
+    directParts := directParts ++ [
+      .union none (vs.toList.zipIdx.map fun (vj, idx) => (s!"v{idx}", parseJsonSchemaToTy vj))
+    ]
+
+  if let .ok (.arr ms) := j.getObjVal? "allOf" then
+    directParts := directParts ++ [.tuple (ms.toList.map parseJsonSchemaToTy)]
+
+  if let .ok (.arr items) := j.getObjVal? "prefixItems" then
+    directParts := directParts ++ [.tuple (items.toList.map parseJsonSchemaToTy)]
+
+  if let .ok (.obj propMap) := j.getObjVal? "properties" then
+    let reqNames : List String :=
+      match j.getObjVal? "required" with
+      | .ok (.arr rs) =>
+        rs.toList.filterMap fun r => match r with | .str s => some s | _ => none
+      | _ => []
+    let closed :=
+      match j.getObjVal? "additionalProperties" with
+      | .ok (.bool false) => true
+      | _ => false
+    let fields := propMap.toList.map fun (fname, fschema) =>
+      let req := reqNames.contains fname
+      let nullable := jsonSchemaHasType fschema "null"
+      mkField fname (parseJsonSchemaToTy fschema)
+        (requiredOnWire := req) (nullable := nullable)
+    directParts := directParts ++ [.record fields closed]
+
+  if let .ok (.obj depMap) := j.getObjVal? "dependentSchemas" then
+    directParts := directParts ++ [.tuple (depMap.toList.map fun (_, ds) => parseJsonSchemaToTy ds)]
+
+  for kw in ["then", "else"] do
+    if let .ok (sub@(.obj _)) := j.getObjVal? kw then
+      directParts := directParts ++ [parseJsonSchemaToTy sub]
+
+  match directParts with
+  | [single] =>
+    if jsonSchemaHasType j "null" then
+      return .union none [("null", .null), ("val", single)]
+    else
+      return single
+  | _ :: _ =>
+    let combined := .tuple directParts
+    if jsonSchemaHasType j "null" then
+      return .union none [("null", .null), ("val", combined)]
+    else
+      return combined
+  | [] =>
+    -- No unboxed direct-containment combinators: check heap-indirected & scalar schemas
+    if let .ok itemSchema := j.getObjVal? "items" then
+      match itemSchema with
+      | .obj _ => return .array (parseJsonSchemaToTy itemSchema)
+      | _ => return .array .any
+    if let .ok (valSchema@(.obj _)) := j.getObjVal? "additionalProperties" then
+      return .map (parseJsonSchemaToTy valSchema)
+    if jsonSchemaHasType j "integer" then
+      let (effMin, effMax) := effectiveIntBounds j
+      let width :=
+        match effMin, effMax with
+        | some lo, some hi =>
+          if minSafeInt53 ≤ lo && hi ≤ maxSafeInt53 then .int53 else .unsafeU64
+        | some lo, none =>
+          if lo ≥ 0 then .unsafeU64 else .int53
+        | none, some hi =>
+          if hi ≤ maxSafeInt53 then .int53 else .unsafeU64
+        | none, none => .int53
+      return .int width effMin effMax
+    else if jsonSchemaHasType j "number" then return .number
+    else if jsonSchemaHasType j "boolean" then return .bool
+    else if jsonSchemaHasType j "string" then
+      match getStr? j "const" with
+      | some s => return .litStr s
+      | none => return .str (getNat? j "minLength") (getNat? j "maxLength")
+    else if jsonSchemaHasType j "null" then return .null
+    else return .any
+
+/-- Audit a single numeric literal (`const` or `enum` member) for IEEE-754 `Int53` bounds. -/
+private def auditInt53Literal (loc : String) (v : Json) : List AuditFinding :=
+  match v with
+  | .num n =>
+    match jsonNumExactInt? n with
+    | some iv =>
+      if iv < minSafeInt53 then
+        [{
+          severity := "warn"
+          category := "int53_below_min"
+          location := loc
+          message := s!"Integer literal {iv} is below IEEE-754 MIN_SAFE_INTEGER ({minSafeInt53})"
+        }]
+      else if iv > maxSafeInt53 then
+        [{
+          severity := "warn"
+          category := "int53_exceeds_max"
+          location := loc
+          message := s!"Integer literal {iv} exceeds IEEE-754 MAX_SAFE_INTEGER ({maxSafeInt53})"
+        }]
+      else []
+    | none => []
+  | _ => []
+
+/-- Recursively audit a draft-2020-12 JSON Schema node for cross-host `Int53` /
+    Rust `u64` hazards and invalid/unresolved `$ref` references. -/
+partial def auditJsonSchemaNode (definedNames : Std.HashSet String) (loc : String) (j : Json) : List AuditFinding := Id.run do
+  match j with
+  | .bool _ => return []
+  | .obj _ => pure ()
+  | _ => return []
+
+  let mut out : List AuditFinding := []
+  match j.getObjVal? "$ref" with
+  | .ok (.str refStr) =>
+    match parseLocalSchemaRef refStr with
+    | .root => pure ()
+    | .defName target =>
+      if !definedNames.contains target then
+        out := out ++ [{
+          severity := "error"
+          category := "unresolved_schema_ref"
+          location := loc
+          message := s!"JSON Schema $ref \"{refStr}\" references missing definition \"{target}\""
+        }]
+    | .invalid raw =>
+      out := out ++ [{
+        severity := "error"
+        category := "unsupported_or_invalid_schema_ref"
+        location := loc
+        message := s!"JSON Schema $ref \"{raw}\" must be \"#\", \"#/$defs/<name>\", or \"#/definitions/<name>\""
+      }]
+  | .ok _ =>
+    out := out ++ [{
+      severity := "error"
+      category := "unsupported_or_invalid_schema_ref"
+      location := loc
+      message := "JSON Schema $ref must be a string"
+    }]
+  | .error _ => pure ()
+
+  if jsonSchemaHasType j "integer" then
+    let (effMin, effMax) := effectiveIntBounds j
+    out := out ++ auditInt53Bounds loc effMin effMax
+
+  -- Check numeric `const` and `enum` literals even when `type` is omitted
+  if let .ok cv := j.getObjVal? "const" then
+    out := out ++ auditInt53Literal s!"{loc}.const" cv
+  if let .ok (.arr evs) := j.getObjVal? "enum" then
+    for (ev, idx) in evs.toList.zipIdx do
+      out := out ++ auditInt53Literal s!"{loc}.enum[{idx}]" ev
+
+  if let .ok (.obj propMap) := j.getObjVal? "properties" then
+    for (fname, fschema) in propMap.toList do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}.{fname}" fschema
+
+  if let .ok (.obj patMap) := j.getObjVal? "patternProperties" then
+    for (pat, fschema) in patMap.toList do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}.patternProperties[{pat}]" fschema
+
+  if let .ok (.obj depMap) := j.getObjVal? "dependentSchemas" then
+    for (dk, fschema) in depMap.toList do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}.dependentSchemas.{dk}" fschema
+
+  if let .ok (valSchema@(.obj _)) := j.getObjVal? "additionalProperties" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}.*" valSchema
+
+  if let .ok (unevalP@(.obj _)) := j.getObjVal? "unevaluatedProperties" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}.unevaluatedProperties" unevalP
+
+  if let .ok (itemSchema@(.obj _)) := j.getObjVal? "items" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}[]" itemSchema
+
+  if let .ok (unevalI@(.obj _)) := j.getObjVal? "unevaluatedItems" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}.unevaluatedItems" unevalI
+
+  if let .ok (contSchema@(.obj _)) := j.getObjVal? "contains" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}.contains" contSchema
+
+  if let .ok (pnSchema@(.obj _)) := j.getObjVal? "propertyNames" then
+    out := out ++ auditJsonSchemaNode definedNames s!"{loc}.propertyNames" pnSchema
+
+  if let .ok (.arr prefixItems) := j.getObjVal? "prefixItems" then
+    for (itemJ, idx) in prefixItems.toList.zipIdx do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}[{idx}]" itemJ
+
+  if let .ok (.arr vs) := j.getObjVal? "oneOf" then
+    for (vj, idx) in vs.toList.zipIdx do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}|oneOf[{idx}]" vj
+
+  if let .ok (.arr vs) := j.getObjVal? "anyOf" then
+    for (vj, idx) in vs.toList.zipIdx do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}|anyOf[{idx}]" vj
+
+  if let .ok (.arr ms) := j.getObjVal? "allOf" then
+    for (mj, idx) in ms.toList.zipIdx do
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}&allOf[{idx}]" mj
+
+  for kw in ["if", "then", "else", "not"] do
+    if let .ok (sub@(.obj _)) := j.getObjVal? kw then
+      out := out ++ auditJsonSchemaNode definedNames s!"{loc}.{kw}" sub
+
+  return out
+
+/-- Audit one root JSON Schema document (`$defs` + root, or Draft 2020-12 boolean
+    schema `true`/`false`) for certified `WellFoundedLayout`, unresolved/invalid
+    `$ref`s, duplicate `$defs`/`definitions` keys, and cross-host `Int53` hazards. -/
+private def auditHttpSchemaPart (loc : String) (schemaJ : Json) : List AuditFinding := Id.run do
+  let mut findings : List AuditFinding := []
+  match schemaJ with
+  | .bool _ => return []
+  | .obj _ => pure ()
+  | _ =>
+    return [{
+      severity := "error"
+      category := "invalid_schema_document"
+      location := loc
+      message := "Expected JSON Schema object or boolean"
+    }]
+
+  let mut rawDefs : List (String × Json) := []
+  let mut definedNames : Std.HashSet String := Std.HashSet.emptyWithCapacity 8
+  for defsKey in ["$defs", "definitions"] do
+    match schemaJ.getObjVal? defsKey with
+    | .ok (.obj defsMap) =>
+      for (dname, dj) in defsMap.toList do
+        if definedNames.contains dname then
+          findings := findings ++ [{
+            severity := "error"
+            category := "duplicate_schema_definition"
+            location := s!"{loc}.{defsKey}.{dname}"
+            message := s!"Duplicate schema definition \"{dname}\" across $defs and definitions"
+          }]
+        else
+          definedNames := definedNames.insert dname
+          rawDefs := rawDefs ++ [(dname, dj)]
+    | .ok _ =>
+      findings := findings ++ [{
+        severity := "error"
+        category := "invalid_schema_document"
+        location := s!"{loc}.{defsKey}"
+        message := s!"Expected object for {defsKey}"
+      }]
+    | .error _ => pure ()
+
+  -- 1. Build namespaced WireCore.TypeGraph for this schema document and audit layout/inhabitance
+  let graphDefs : List (String × Ty) :=
+    (rootSchemaNodeId, parseJsonSchemaToTy schemaJ) ::
+      (rawDefs.map fun (dname, dj) => (defSchemaNodeId dname, parseJsonSchemaToTy dj))
+  let graph : TypeGraph := { defs := graphDefs }
+  findings := findings ++ auditGraphLayout loc graph
+
+  -- 2. Recursively audit root + every $defs entry for Int53 hazards and unresolved/invalid $refs
+  findings := findings ++ auditJsonSchemaNode definedNames loc schemaJ
+  for (dname, dj) in rawDefs do
+    findings := findings ++ auditJsonSchemaNode definedNames s!"{loc}.$defs.{dname}" dj
+
+  return findings
+
+private def validHttpMethods : List String :=
+  ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+
+/-- Extract ordered `(name, catchAll)` parameters from an RFC 6570 path template
+    (`/api/users/{id}`, `/api/files/{+path}`). Fails on unclosed/empty braces or
+    mid-path catch-all parameters. -/
+private def parsePathTemplateParams (path : String) : Except String (List (String × Bool)) := Id.run do
+  let chars := path.toList
+  let mut out : List (String × Bool) := []
+  let mut rest := chars
+  while !rest.isEmpty do
+    match rest with
+    | '{' :: afterOpen =>
+      let mut nameChars : List Char := []
+      let mut cursor := afterOpen
+      let mut closed := false
+      while !cursor.isEmpty do
+        match cursor with
+        | '}' :: tail =>
+          closed := true
+          cursor := tail
+          break
+        | '{' :: _ =>
+          return .error ("Nested '{' inside path template \"" ++ path ++ "\"")
+        | ch :: tail =>
+          nameChars := ch :: nameChars
+          cursor := tail
+        | [] => break
+      if !closed then
+        return .error ("Unclosed '{' in path template \"" ++ path ++ "\"")
+      let rawSeg := String.ofList nameChars.reverse
+      let (catchAll, paramName) :=
+        if rawSeg.startsWith "+" then (true, (rawSeg.drop 1).toString)
+        else (false, rawSeg)
+      if paramName.isEmpty then
+        return .error ("Empty path parameter placeholder in \"" ++ path ++ "\"")
+      if catchAll && !cursor.isEmpty then
+        return .error ("Catch-all parameter \"{+" ++ paramName ++ "}\" must be trailing in \"" ++ path ++ "\"")
+      out := out ++ [(paramName, catchAll)]
+      rest := cursor
+    | '}' :: _ =>
+      return .error ("Unmatched '}' in path template \"" ++ path ++ "\"")
+    | _ :: tail =>
+      rest := tail
+    | [] => break
+  return .ok out
+
+/-- Canonicalize RFC 6570 path template placeholders (`{id}` -> `{}`, `{+path}` -> `{+}`)
+    so colliding routes with different parameter names are detected as duplicates. -/
+private def canonicalizeRoutePath (path : String) : String := Id.run do
+  let mut out : List Char := []
+  let mut rest := path.toList
+  while !rest.isEmpty do
+    match rest with
+    | '{' :: tail =>
+      let isCatchAll := match tail with | '+' :: _ => true | _ => false
+      let mut cursor := tail
+      let mut foundClose := false
+      while !cursor.isEmpty do
+        match cursor with
+        | '}' :: afterClose =>
+          foundClose := true
+          cursor := afterClose
+          break
+        | _ :: next => cursor := next
+        | [] => break
+      if foundClose then
+        out := out ++ (if isCatchAll then ['{', '+', '}'] else ['{', '}'])
+        rest := cursor
+      else
+        out := out ++ ['{']
+        rest := tail
+    | c :: tail =>
+      out := out ++ [c]
+      rest := tail
+    | [] => break
+  return String.ofList out
+
+/-- Audit an HTTP `Contract` JSON document emitted by `generateContract()`. -/
+def auditHttpContract (doc : Json) : List AuditFinding := Id.run do
+  -- 0. Fail closed on missing/invalid HTTP Contract envelope (or misrouted duplex contract)
+  let verOk := getNat? doc "version" == some 1
+  let notDuplex := getStr? doc "kind" != some "duplex_websocket"
+  let opsArr? : Option (Array Json) :=
+    match doc.getObjVal? "operations" with
+    | .ok (.arr arr) => some arr
+    | _ => none
+  if !verOk || !notDuplex || opsArr?.isNone then
+    return [{
+      severity := "error"
+      category := "invalid_contract_envelope"
+      location := "contract"
+      message := "Expected HTTP Contract JSON with version=1 and operations array"
+    }]
+
+  let ops := opsArr?.getD #[]
+  let mut findings : List AuditFinding := []
+  let mut seenOpIds : Std.HashSet String := Std.HashSet.emptyWithCapacity ops.size
+  let mut seenRoutes : Std.HashSet String := Std.HashSet.emptyWithCapacity ops.size
+
+  for (opJ, idx) in ops.toList.zipIdx do
+    let opLoc := s!"operations[{idx}]"
+    let opId? := getStr? opJ "operationId"
+    let method? := getStr? opJ "method"
+    let path? := getStr? opJ "path"
+    let paramsArr? : Option (Array Json) :=
+      match opJ.getObjVal? "pathParams" with
+      | .ok (.arr arr) => some arr
+      | _ => none
+
+    match opId?, method?, path?, paramsArr? with
+    | some opId, some method, some path, some pathParams =>
+      if opId.isEmpty || method.isEmpty || path.isEmpty then
+        findings := findings ++ [{
+          severity := "error"
+          category := "invalid_operation_entry"
+          location := opLoc
+          message := "Operation requires non-empty string operationId, method, and path"
+        }]
+      else
+        if !validHttpMethods.contains method then
+          findings := findings ++ [{
+            severity := "error"
+            category := "invalid_http_method"
+            location := opId
+            message := s!"HTTP method \"{method}\" must be one of {String.intercalate ", " validHttpMethods}"
+          }]
+
+        if seenOpIds.contains opId then
+          findings := findings ++ [{
+            severity := "error"
+            category := "duplicate_operation_id"
+            location := opId
+            message := s!"Duplicate operationId \"{opId}\" in HTTP contract"
+          }]
+        else
+          seenOpIds := seenOpIds.insert opId
+
+        let routeKey := s!"{method} {canonicalizeRoutePath path}"
+        if seenRoutes.contains routeKey then
+          findings := findings ++ [{
+            severity := "error"
+            category := "duplicate_route"
+            location := opId
+            message := s!"Duplicate route \"{method} {path}\" (canonical \"{routeKey}\") in HTTP contract"
+          }]
+        else
+          seenRoutes := seenRoutes.insert routeKey
+
+        let mut parsedPathParams : List (String × Bool) := []
+        let mut seenParamNames : Std.HashSet String := Std.HashSet.emptyWithCapacity pathParams.size
+        let mut pathParamsValid := true
+        for (ppJ, pIdx) in pathParams.toList.zipIdx do
+          match getStr? ppJ "name", getBool? ppJ "catchAll" with
+          | some ppName, some ppCatch =>
+            if ppName.isEmpty then
+              pathParamsValid := false
+              findings := findings ++ [{
+                severity := "error"
+                category := "invalid_path_param"
+                location := s!"{opId}.pathParams[{pIdx}]"
+                message := "Each pathParams entry requires non-empty string name and boolean catchAll"
+              }]
+            else
+              if seenParamNames.contains ppName then
+                pathParamsValid := false
+                findings := findings ++ [{
+                  severity := "error"
+                  category := "duplicate_path_param"
+                  location := s!"{opId}.pathParams[{pIdx}]"
+                  message := s!"Duplicate path parameter name \"{ppName}\""
+                }]
+              else
+                seenParamNames := seenParamNames.insert ppName
+              parsedPathParams := parsedPathParams ++ [(ppName, ppCatch)]
+          | _, _ =>
+            pathParamsValid := false
+            findings := findings ++ [{
+              severity := "error"
+              category := "invalid_path_param"
+              location := s!"{opId}.pathParams[{pIdx}]"
+              message := "Each pathParams entry requires non-empty string name and boolean catchAll"
+            }]
+
+        match parsePathTemplateParams path with
+        | .error err =>
+          findings := findings ++ [{
+            severity := "error"
+            category := "invalid_path_template"
+            location := opId
+            message := err
+          }]
+        | .ok templateParams =>
+          if pathParamsValid && parsedPathParams != templateParams then
+            findings := findings ++ [{
+              severity := "error"
+              category := "path_params_mismatch"
+              location := opId
+              message := s!"Operation pathParams do not match placeholders in path \"{path}\""
+            }]
+
+        -- Single-schema operation parts
+        for partName in ["params", "query", "requestHeaders", "body", "response"] do
+          if let .ok partJ := opJ.getObjVal? partName then
+            findings := findings ++ auditHttpSchemaPart s!"{opId}.{partName}" partJ
+
+        -- Map-valued operation parts (status -> schema / event -> schema); fail closed on non-objects
+        for mapName in ["successes", "headers", "errors", "events"] do
+          match opJ.getObjVal? mapName with
+          | .ok (.obj mapObj) =>
+            for (k, partJ) in mapObj.toList do
+              findings := findings ++ auditHttpSchemaPart s!"{opId}.{mapName}.{k}" partJ
+          | .ok _ =>
+            findings := findings ++ [{
+              severity := "error"
+              category := "invalid_schema_map"
+              location := s!"{opId}.{mapName}"
+              message := s!"Expected JSON object mapping keys to JSON Schemas for {mapName}"
+            }]
+          | .error _ => pure ()
+    | _, _, _, _ =>
+      findings := findings ++ [{
+        severity := "error"
+        category := "invalid_operation_entry"
+        location := opLoc
+        message := "Operation must be an object with string operationId, method, path, and array pathParams"
+      }]
+
+  return findings
+
 /-- Compact `KernelIR` compiler regression module exercising lambda-scoped bindings,
     fresh temporary allocation against colliding user names, operator precedence
     across TS/Rust/Python, nested `satSub`/`satMul`/`satNeg`/`listLen` detection,
@@ -532,8 +1223,19 @@ def compilerRegressionModule : KModule := {
     { name := "HEAVY_THRESHOLD", doc := "Weight threshold for heavy items.", ty := .int, val := .litInt 5 },
     { name := "DOUBLE_THRESHOLD", doc := "Doubled weight threshold.", ty := .int, val := .litInt 10 }
   ]
-  enums := []
+  enums := [
+    { name := "Two", doc := "Two-variant enum for match/fold regression checks.", variants := ["A", "B"] }
+  ]
   structs := [
+    {
+      name := "EdgeInp"
+      doc := "Fold and emitter edge-case input."
+      fields := [
+        { name := "xs", doc := "Items.", ty := .list .int },
+        { name := "opt", doc := "Optional int.", ty := .option .int },
+        { name := "flag", doc := "Flag.", ty := .bool }
+      ]
+    },
     {
       name := "BoxedItem"
       doc := "Non-Copy item struct."
@@ -576,6 +1278,64 @@ def compilerRegressionModule : KModule := {
     }
   ]
   fns := [
+    {
+      name := "classify_edge"
+      doc := "Classify edge input."
+      isPublic := false
+      paramStruct := "EdgeInp"
+      retTy := .enum "Two"
+      body := .ifThenElse (.field (.var "inp") "flag") (.enumLit "Two" "A") (.enumLit "Two" "B")
+    },
+    {
+      name := "fold_edges"
+      doc := "Exercise all-noop enum match, nested self-assign elif, sibling fold accumulators, and atomic hoisting of listEmpty."
+      paramStruct := "EdgeInp"
+      retTy := .int
+      body :=
+        .letIn "e_res"
+          (.matchEnum "Two" (.call "classify_edge" (.var "inp")) [
+            ("A", .litInt 1),
+            ("B", .litInt 2)
+          ])
+          (.letIn "empty_fold"
+            (.listFold (.listEmpty .int) (.var "e_res") "acc" "x" (.bin .add (.var "acc") (.var "x")))
+            (.letIn "step1"
+              (.listFold (.field (.var "inp") "xs") (.var "empty_fold") "acc" "x"
+                (.ifThenElse (.field (.var "inp") "flag")
+                  (.matchEnum "Two" (.enumLit "Two" "A") [
+                    ("A", .var "acc"),
+                    ("B", .var "acc")
+                  ])
+                  (.matchOption (.field (.var "inp") "opt")
+                    (.ifThenElse (.bin .gt (.var "x") (.litInt 0)) (.bin .add (.var "acc") (.var "x")) (.var "acc"))
+                    "unused_v"
+                    (.var "acc"))))
+              (.listFold (.field (.var "inp") "xs") (.var "step1") "acc" "x"
+                (.ifThenElse (.bin .gt (.var "x") (.constRef "DOUBLE_THRESHOLD"))
+                  (.bin .add (.var "acc") (.litInt 1))
+                  (.ifThenElse (.bin .gt (.var "x") (.constRef "HEAVY_THRESHOLD"))
+                    (.bin .add (.var "acc") (.litInt 2))
+                    (.var "acc"))))))
+    },
+    {
+      name := "fold_guard_edges"
+      doc := "Exercise 1-kept-arm matchEnum guard fusion, else->matchOption, unused loop binder, and atomic hoisting of none."
+      paramStruct := "EdgeInp"
+      retTy := .int
+      body :=
+        .letIn "lit_none_ok"
+          (.matchOption (.none .int) (.litBool true) "v" (.bin .gt (.var "v") (.litInt 0)))
+          (.listFold (.field (.var "inp") "xs") (.litInt 0) "acc" "x"
+            (.ifThenElse (.var "lit_none_ok")
+              (.matchEnum "Two" (.call "classify_edge" (.var "inp")) [
+                ("A", .bin .add (.var "acc") (.litInt 1)),
+                ("B", .var "acc")
+              ])
+              (.matchOption (.field (.var "inp") "opt")
+                (.bin .add (.var "acc") (.litInt 3))
+                "unused_o"
+                (.var "acc"))))
+    },
     {
       name := "is_heavy"
       doc := "Check whether item weight exceeds threshold."
@@ -854,6 +1614,24 @@ def runSelfTest : IO UInt32 := do
     !(emitTypeScript basisModule).isEmpty &&
     !(emitRust basisModule).isEmpty &&
     !(emitPython basisModule).isEmpty
+  let duplexCheckOk :=
+    match checkModule TypedEndpoints.Kernels.DuplexKernelIR.duplexModule with
+    | .ok () => true
+    | .error _ => false
+  let duplexEvalOk :=
+    let inp : KVal := .structVal "NegotiateVersionInput" [
+      ("local_min", .int 1),
+      ("local_max", .int 3),
+      ("peer_min", .some (.int 2)),
+      ("peer_max", .int 5)
+    ]
+    match evalModuleFn TypedEndpoints.Kernels.DuplexKernelIR.duplexModule "negotiate_version" inp with
+    | .ok (.some (.int 3)) => true
+    | _ => false
+  let duplexEmitOk :=
+    !(emitTypeScript TypedEndpoints.Kernels.DuplexKernelIR.duplexModule).isEmpty &&
+    !(emitRust TypedEndpoints.Kernels.DuplexKernelIR.duplexModule).isEmpty &&
+    !(emitPython TypedEndpoints.Kernels.DuplexKernelIR.duplexModule).isEmpty
   -- 7. KernelIR compiler regression suite (lowering, scoping, precedence, and borrow guards)
   let badOrderRejected :=
     match checkModule badFieldOrderModule, checkModule badReservedNameModule, checkModule badFnShadowModule with
@@ -891,6 +1669,21 @@ def runSelfTest : IO UInt32 := do
       lookupVal fields "mapped_count" == some (.int 3) &&
       lookupVal fields "opt_list_count" == some (.int 3)
     | _ => false
+  let regFoldEvalOk :=
+    let edgeInp : KVal := .structVal "EdgeInp" [
+      ("xs", .listVal [.int (-1), .int 6, .int 12]),
+      ("opt", .none),
+      ("flag", .bool false)
+    ]
+    let edgeTrueInp : KVal := .structVal "EdgeInp" [
+      ("xs", .listVal [.int 1, .int 2]),
+      ("opt", .none),
+      ("flag", .bool true)
+    ]
+    match evalModuleFn compilerRegressionModule "fold_edges" edgeInp,
+          evalModuleFn compilerRegressionModule "fold_guard_edges" edgeTrueInp with
+    | .ok (.int 23), .ok (.int 2) => true
+    | _, _ => false
   let regTS := emitTypeScript compilerRegressionModule
   let regRust := emitRust compilerRegressionModule
   let regPy := emitPython compilerRegressionModule
@@ -948,22 +1741,89 @@ def runSelfTest : IO UInt32 := do
     -- Rust parenthesizes chained comparisons and `.field` on inline `if`
     strContainsSub regRust "(inp.a == inp.b) == (inp.flag == inp.opt_bool.unwrap_or(false))" &&
     strContainsSub regRust "(if inp.flag { inp.first.clone() } else { inp.second.clone() }).val"
+  let pyEdgeOk :=
+    strContainsSub regPy "scrut_0 = _classify_edge(inp)" &&
+    strContainsSub regPy "if not inp.flag and inp.opt is None and x > 0:" &&
+    !(strContainsSub regPy "acc = acc") &&
+    !(strContainsSub regPy "else:\n            if ") &&
+    !(strContainsSub regPy ":\n    else:") &&
+    !(strContainsSub regPy "None is None or None") &&
+    !(strContainsSub regTS "null === null || null") &&
+    !(strContainsSub regRust "in &Vec::new()") &&
+    !(strContainsSub regRust "if let Some(v) = None") &&
+    strContainsSub regTS "BigInt(clampInt53(a)) * BigInt(clampInt53(b))"
+
   let regEmitOk :=
     regHelpersOk && regFreshOk && regOptStrOk &&
-    regTSPrecOk && regPyPrecOk && regRustPrecOk
+    regTSPrecOk && regPyPrecOk && regRustPrecOk && pyEdgeOk
+
+  -- 8. HTTP `auditHttpContract` smoke test:
+  --    heap-indirected tree passes cleanly, inhabited recursive link warns boxed_indirection_required,
+  --    uninhabited tuple cycle fails with error, unbounded u64/i64 warn.
+  let httpCleanDoc := Json.mkObj [
+    ("version", Json.num 1),
+    ("operations", Json.arr #[
+      Json.mkObj [
+        ("operationId", Json.str "treesCreate"),
+        ("method", Json.str "POST"),
+        ("path", Json.str "/api/trees"),
+        ("pathParams", Json.arr #[]),
+        ("body", Json.mkObj [
+          ("type", Json.str "object"),
+          ("properties", Json.mkObj [
+            ("children", Json.mkObj [
+              ("type", Json.str "array"),
+              ("items", Json.mkObj [("$ref", Json.str "#")])
+            ])
+          ]),
+          ("required", Json.arr #[Json.str "children"])
+        ])
+      ]
+    ])
+  ]
+  let httpBadDoc := Json.mkObj [
+    ("version", Json.num 1),
+    ("operations", Json.arr #[
+      Json.mkObj [
+        ("operationId", Json.str "badOp"),
+        ("method", Json.str "POST"),
+        ("path", Json.str "/api/bad"),
+        ("pathParams", Json.arr #[]),
+        ("body", Json.mkObj [
+          ("type", Json.str "object"),
+          ("properties", Json.mkObj [
+            ("pair", Json.mkObj [
+              ("prefixItems", Json.arr #[
+                Json.mkObj [("$ref", Json.str "#")],
+                Json.mkObj [("type", Json.str "integer"), ("minimum", Json.num 0)]
+              ])
+            ])
+          ]),
+          ("required", Json.arr #[Json.str "pair"])
+        ])
+      ]
+    ])
+  ]
+  let httpBadFindings := auditHttpContract httpBadDoc
+  let httpContractOk :=
+    (auditHttpContract httpCleanDoc).isEmpty &&
+    (httpBadFindings.any fun f => f.severity == "error" && f.category == "uninhabited_cycle") &&
+    (httpBadFindings.any fun f => f.severity == "warn" && f.category == "int53_unbounded_u64")
 
   if badOk && goodOk && int53Ok && canonOk && decSepOk && selOk && upgOk &&
       kernelCheckOk && kernelEvalOk && kernelEmitOk &&
-      badOrderRejected && regCheckOk && regEvalOk && regEmitOk then
-    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval+dec, select-merge, omit-if-default, basis-kernel, kernelir-regression)"
+      duplexCheckOk && duplexEvalOk && duplexEmitOk &&
+      badOrderRejected && regCheckOk && regEvalOk && regFoldEvalOk && regEmitOk && httpContractOk then
+    IO.println "te-oracle self-test: PASS (layout+tuple, int53, compiledEval+dec, select-merge, omit-if-default, basis-kernel, duplex-kernel, kernelir-regression, http-contract)"
     return 0
   else
-    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} decSep={decSepOk} sel={selOk} upg={upgOk} kcheck={kernelCheckOk} keval={kernelEvalOk} kemit={kernelEmitOk} badOrd={badOrderRejected} rcheck={regCheckOk} reval={regEvalOk} rh={regHelpersOk} rf={regFreshOk} ro={regOptStrOk} rts={regTSPrecOk} rpy={regPyPrecOk} rrs={regRustPrecOk})"
+    IO.eprintln s!"te-oracle self-test: FAIL (bad={badOk} good={goodOk} int53={int53Ok} canon={canonOk} decSep={decSepOk} sel={selOk} upg={upgOk} kcheck={kernelCheckOk} keval={kernelEvalOk} kemit={kernelEmitOk} dcheck={duplexCheckOk} deval={duplexEvalOk} demit={duplexEmitOk} badOrd={badOrderRejected} rcheck={regCheckOk} reval={regEvalOk} rfold={regFoldEvalOk} rh={regHelpersOk} rf={regFreshOk} ro={regOptStrOk} rts={regTSPrecOk} rpy={regPyPrecOk} rrs={regRustPrecOk} pye={pyEdgeOk} http={httpContractOk})"
     return 1
 
 def findKernelModule (name : String) : Option KModule :=
   match name with
   | "basis" => some basisModule
+  | "duplex" => some TypedEndpoints.Kernels.DuplexKernelIR.duplexModule
   | "compiler-regression" => some compilerRegressionModule
   | _ => none
 
@@ -1013,7 +1873,7 @@ def writeOrCheckFile (label : String) (path : String) (content : String) (checkM
 def runGenKernel (kernelName : String) (args : List String) : IO UInt32 := do
   let some mod := findKernelModule kernelName
     | do
-      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | compiler-regression)"
+      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | duplex | compiler-regression)"
       return 2
   let parsed ← match parseGenKernelArgs args with
     | .ok p => pure p
@@ -1073,7 +1933,7 @@ def evalKernelRequestLine (mod : KModule) (line : String) : Json :=
 def runEvalKernel (kernelName : String) : IO UInt32 := do
   let some mod := findKernelModule kernelName
     | do
-      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | compiler-regression)"
+      IO.eprintln s!"unknown kernel '{kernelName}' (expected: basis | duplex | compiler-regression)"
       return 2
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
@@ -1121,6 +1981,32 @@ def runAuditDuplex (jsonMode : Bool) (path : String) : IO UInt32 := do
       IO.println s!"te-oracle audit-duplex: {findings.length} finding(s)"
     return if hasError then 1 else 0
 
+def runAuditContract (jsonMode : Bool) (path : String) : IO UInt32 := do
+  let raw ← readInputSource path
+  match Json.parse raw with
+  | .error err =>
+    if jsonMode then
+      let out := reportToJson [{
+        severity := "error"
+        category := "json_parse_error"
+        location := path
+        message := err
+      }]
+      IO.println out.compress
+    else
+      IO.eprintln s!"JSON parse error: {err}"
+    return 2
+  | .ok doc =>
+    let findings := auditHttpContract doc
+    let hasError := findings.any fun f => f.severity == "error"
+    if jsonMode then
+      IO.println (reportToJson findings).compress
+    else
+      for f in findings do
+        IO.println s!"[{f.severity}] ({f.category}) {f.location}: {f.message}"
+      IO.println s!"te-oracle audit-contract: {findings.length} finding(s)"
+    return if hasError then 1 else 0
+
 end TypedEndpoints.OracleCLI
 
 def main (args : List String) : IO UInt32 := do
@@ -1128,8 +2014,10 @@ def main (args : List String) : IO UInt32 := do
   | ["--self-test"] => TypedEndpoints.OracleCLI.runSelfTest
   | ["audit-duplex", "--json", path] => TypedEndpoints.OracleCLI.runAuditDuplex true path
   | ["audit-duplex", path] => TypedEndpoints.OracleCLI.runAuditDuplex false path
+  | ["audit-contract", "--json", path] => TypedEndpoints.OracleCLI.runAuditContract true path
+  | ["audit-contract", path] => TypedEndpoints.OracleCLI.runAuditContract false path
   | "gen-kernel" :: kernelName :: rest => TypedEndpoints.OracleCLI.runGenKernel kernelName rest
   | ["eval-kernel", kernelName] => TypedEndpoints.OracleCLI.runEvalKernel kernelName
   | _ =>
-    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex [--json] <contract.json | ->\n  te-oracle gen-kernel <basis|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]\n  te-oracle eval-kernel <basis|compiler-regression>"
+    IO.eprintln "Usage:\n  te-oracle --self-test\n  te-oracle audit-duplex [--json] <contract.json | ->\n  te-oracle audit-contract [--json] <contract.json | ->\n  te-oracle gen-kernel <basis|duplex|compiler-regression> [--ts <path>] [--rust <path>] [--python <path>] [--check]\n  te-oracle eval-kernel <basis|duplex|compiler-regression>"
     return 2

@@ -110,7 +110,8 @@ Deno.test("filePathToOpenApiPath ignores what precedes the routes directory", ()
 // generateOpenApiSpec
 // =============================================================================
 
-const FIXTURES_DIR = new URL("./fixtures/routes/api", import.meta.url).pathname;
+const FIXTURES_DIR =
+  new URL("../core/fixtures/routes/api", import.meta.url).pathname;
 
 /** Run `fn` with console.warn captured instead of printed. */
 async function captureWarnings<T>(
@@ -179,7 +180,7 @@ Deno.test("generateOpenApiSpec strict mode reports every problem", async () => {
 // =============================================================================
 
 const DESCRIBED_DIR =
-  new URL("./fixtures/described/routes/api", import.meta.url).pathname;
+  new URL("../core/fixtures/described/routes/api", import.meta.url).pathname;
 
 Deno.test("generateOpenApiSpec passes info and servers through", async () => {
   const spec = await generateOpenApiSpec({
@@ -406,7 +407,7 @@ Deno.test("generateOpenApiSpec describes a body on DELETE and the 400 of a faile
 
 Deno.test("generateOpenApiSpec lists the headers an answer declares", async () => {
   const spec = await generateOpenApiSpec({
-    routesDir: new URL("./fixtures/headers/routes/api", import.meta.url)
+    routesDir: new URL("../core/fixtures/headers/routes/api", import.meta.url)
       .pathname,
     strict: true,
   });
@@ -444,7 +445,7 @@ Deno.test("generateOpenApiSpec lists the headers an answer declares", async () =
 
 Deno.test("generateOpenApiSpec describes a schema that refers to itself with components", async () => {
   const spec = await generateOpenApiSpec({
-    routesDir: new URL("./fixtures/recursive/routes/api", import.meta.url)
+    routesDir: new URL("../core/fixtures/recursive/routes/api", import.meta.url)
       .pathname,
     strict: true,
   });
@@ -515,8 +516,9 @@ Deno.test("generateOpenApiSpec describes a schema that refers to itself with com
 });
 
 Deno.test("generateOpenApiSpec describes an event stream by its events", async () => {
-  const routesDir = new URL("./fixtures/events/routes/api", import.meta.url)
-    .pathname;
+  const routesDir =
+    new URL("../core/fixtures/events/routes/api", import.meta.url)
+      .pathname;
   // The schema of an event (OpenAPI 3.2, 4.14.4): its name, and its data
   // as the JSON text the handlers write.
   const tick = {
@@ -597,8 +599,9 @@ Deno.test("generateOpenApiSpec describes an event stream by its events", async (
 });
 
 Deno.test("generateOpenApiSpec with a config imports the routes in a subprocess, to the same spec", async () => {
-  const routesDir = new URL("./fixtures/headers/routes/api", import.meta.url)
-    .pathname;
+  const routesDir =
+    new URL("../core/fixtures/headers/routes/api", import.meta.url)
+      .pathname;
   const inProcess = await generateOpenApiSpec({ routesDir, strict: true });
   const withConfig = await generateOpenApiSpec({
     routesDirs: [routesDir],

@@ -10,7 +10,7 @@
  */
 
 import { writeFile } from "node:fs/promises";
-import { type JsonSchema, jsonSchemaOf } from "../tsgen/extract.ts";
+import { type JsonSchema, jsonSchemaOf } from "./schema.ts";
 import type {
   AnyDuplexOperationDef,
   DuplexCloseCodeMap,
@@ -19,7 +19,7 @@ import type {
   DuplexFrameDef,
   DuplexInvalidGoldenExample,
   DuplexProtocolDef,
-} from "../protocol/duplex.ts";
+} from "../protocol/duplex/types.ts";
 import { type UnportableChecks, unportableChecks } from "./checks.ts";
 import {
   type Definition,

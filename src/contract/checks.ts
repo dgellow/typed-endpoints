@@ -7,7 +7,7 @@
  * checks is lost, and so are regex flags. Extraction writes each node's
  * checks as Zod runs them, under `x-checks` (`CHECKS`): one row per
  * check, in Zod's order, with the words of each issue it can raise, as
- * Zod's error maps give them (`src/tsgen/check_program.ts`). A runtime
+ * Zod's error maps give them (`src/contract/check_program.ts`). A runtime
  * compares and copies words; it does not word anything itself.
  *
  * A node without `x-checks` has the rows its keywords state:
@@ -33,7 +33,8 @@
  * @module
  */
 
-import type { Contract, JsonSchema } from "./index.ts";
+import { sameJson } from "../core/types.ts";
+import type { Contract, JsonSchema } from "./model.ts";
 
 /** The keyword of a schema node that holds its checks. */
 export const CHECKS = "x-checks";
@@ -475,22 +476,6 @@ export function withoutConstraintParts<
     Object.keys(part).every((key) => CONSTRAINTS.has(key))
   );
   return constraintsOnly ? rest : undefined;
-}
-
-/** Whether two JSON values are the same, whatever the order of members. */
-function sameJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (
-    typeof a !== "object" || typeof b !== "object" || a === null ||
-    b === null || Array.isArray(a) !== Array.isArray(b)
-  ) {
-    return false;
-  }
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length &&
-    keys.every((key) => key in right && sameJson(left[key], right[key]));
 }
 
 /**

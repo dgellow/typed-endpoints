@@ -49,7 +49,8 @@ export interface SseParser {
  * before. A comment is delivered in order, is ignored by every other
  * event-stream client, and cannot collide with an event name.
  */
-export const SSE_FAILURE_COMMENT = ": error";
+import { SSE_FAILURE_COMMENT } from "../core/types.ts";
+export { SSE_FAILURE_COMMENT };
 
 /** Create a parser for one event stream. */
 export function createSseParser(): SseParser {

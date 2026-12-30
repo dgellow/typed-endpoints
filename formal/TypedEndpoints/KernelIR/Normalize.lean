@@ -73,11 +73,11 @@ mutual
     | letMatchEnum (name : String) (ty : KTy) (enumName : String) (scrut : KFlatExpr)
         (arms : List (String × KBlock)) : KBind
     | letFold (name : String) (accTy elemTy : KTy) (xs init : KFlatExpr)
-        (accBinder itemBinder : String) (stepBlk : KBlock) : KBind
+        (accBinder itemBinder : String) (itemUsed : Bool) (stepBlk : KBlock) : KBind
     | letRemoveFirst (name outVar remVar : String) (elemTy : KTy) (xs : KFlatExpr)
         (binder : String) (predBinds : List KBind) (pred : KFlatExpr) : KBind
     | letLoop (name outVar : String) (kind : KLoopKind) (elemTy : KTy) (xs : KFlatExpr)
-        (binder : String) (bodyBinds : List KBind) (bodyExpr : KFlatExpr) : KBind
+        (binder : String) (binderUsed : Bool) (bodyBinds : List KBind) (bodyExpr : KFlatExpr) : KBind
     deriving Repr
 
   /-- Tail outcome of a `KBlock`. -/
@@ -175,7 +175,7 @@ partial def isInlineSafe : KExpr → Bool
 
 /-- Check if a `KFlatExpr` is a simple atomic reference (safe to duplicate without re-evaluation). -/
 def KFlatExpr.isAtomic : KFlatExpr → Bool
-  | .litBool _ | .litInt _ | .litStr _ | .constRef _ | .var _ _ | .enumLit _ _ | .none _ => true
+  | .litBool _ | .litInt _ | .litStr _ | .constRef _ | .var _ _ | .enumLit _ _ => true
   | .field target _ _ _ => target.isAtomic
   | _ => false
 
@@ -204,10 +204,85 @@ private partial def collectBoundVars : KExpr → List String
     collectBoundVars c ++ collectBoundVars t ++ collectBoundVars e
   | _ => []
 
+/-- Collect all non-fold declared binder names (`letIn` and `matchOption`) so a
+    hoisted `listFold` mutable accumulator never collides with an outer or later
+    local declaration in the same JS/TS block or Python function scope. -/
+private partial def collectNonFoldBinders : KExpr → List String
+  | .field e _ | .some e | .unary _ e | .listLen e | .listHead e | .listLast e | .call _ e =>
+    collectNonFoldBinders e
+  | .structLit _ fields => fields.flatMap fun (_, e) => collectNonFoldBinders e
+  | .structUpdate _ base updates =>
+    collectNonFoldBinders base ++ updates.flatMap fun (_, e) => collectNonFoldBinders e
+  | .matchOption scrut onNone binder onSome =>
+    binder :: (collectNonFoldBinders scrut ++ collectNonFoldBinders onNone ++ collectNonFoldBinders onSome)
+  | .matchEnum _ scrut arms =>
+    collectNonFoldBinders scrut ++ arms.flatMap fun (_, b) => collectNonFoldBinders b
+  | .bin _ a b | .listPush a b | .listConcat a b | .listContains a b =>
+    collectNonFoldBinders a ++ collectNonFoldBinders b
+  | .listAny xs _ p | .listAll xs _ p | .listFilter xs _ p | .listMap xs _ p
+  | .listFind xs _ p | .listRemoveFirstWhere xs _ p =>
+    collectNonFoldBinders xs ++ collectNonFoldBinders p
+  | .listFold xs init _ _ body =>
+    collectNonFoldBinders xs ++ collectNonFoldBinders init ++ collectNonFoldBinders body
+  | .letIn n rhs body =>
+    n :: (collectNonFoldBinders rhs ++ collectNonFoldBinders body)
+  | .ifThenElse c t e =>
+    collectNonFoldBinders c ++ collectNonFoldBinders t ++ collectNonFoldBinders e
+  | _ => []
+
+/-- Rename free occurrences of `oldName` to a fresh `newName` in `KExpr`
+    (respecting shadowing binders). -/
+private partial def renameExprVar (oldName newName : String) : KExpr → KExpr
+  | .var name => .var (if name == oldName then newName else name)
+  | .field e f => .field (renameExprVar oldName newName e) f
+  | .structLit s fields =>
+    .structLit s (fields.map fun (fn, fe) => (fn, renameExprVar oldName newName fe))
+  | .structUpdate s base ups =>
+    .structUpdate s (renameExprVar oldName newName base)
+      (ups.map fun (fn, fe) => (fn, renameExprVar oldName newName fe))
+  | .some e => .some (renameExprVar oldName newName e)
+  | .matchOption scrut onNone b onSome =>
+    .matchOption (renameExprVar oldName newName scrut) (renameExprVar oldName newName onNone) b
+      (if b == oldName then onSome else renameExprVar oldName newName onSome)
+  | .matchEnum en scrut arms =>
+    .matchEnum en (renameExprVar oldName newName scrut)
+      (arms.map fun (v, b) => (v, renameExprVar oldName newName b))
+  | .unary op e => .unary op (renameExprVar oldName newName e)
+  | .bin op a b => .bin op (renameExprVar oldName newName a) (renameExprVar oldName newName b)
+  | .listLen xs => .listLen (renameExprVar oldName newName xs)
+  | .listHead xs => .listHead (renameExprVar oldName newName xs)
+  | .listLast xs => .listLast (renameExprVar oldName newName xs)
+  | .listPush xs i => .listPush (renameExprVar oldName newName xs) (renameExprVar oldName newName i)
+  | .listConcat xs ys => .listConcat (renameExprVar oldName newName xs) (renameExprVar oldName newName ys)
+  | .listContains xs i => .listContains (renameExprVar oldName newName xs) (renameExprVar oldName newName i)
+  | .listAny xs b p =>
+    .listAny (renameExprVar oldName newName xs) b (if b == oldName then p else renameExprVar oldName newName p)
+  | .listAll xs b p =>
+    .listAll (renameExprVar oldName newName xs) b (if b == oldName then p else renameExprVar oldName newName p)
+  | .listFilter xs b p =>
+    .listFilter (renameExprVar oldName newName xs) b (if b == oldName then p else renameExprVar oldName newName p)
+  | .listMap xs b body =>
+    .listMap (renameExprVar oldName newName xs) b (if b == oldName then body else renameExprVar oldName newName body)
+  | .listFind xs b p =>
+    .listFind (renameExprVar oldName newName xs) b (if b == oldName then p else renameExprVar oldName newName p)
+  | .listRemoveFirstWhere xs b p =>
+    .listRemoveFirstWhere (renameExprVar oldName newName xs) b (if b == oldName then p else renameExprVar oldName newName p)
+  | .listFold xs init ab ib body =>
+    .listFold (renameExprVar oldName newName xs) (renameExprVar oldName newName init) ab ib
+      (if ab == oldName || ib == oldName then body else renameExprVar oldName newName body)
+  | .letIn n rhs body =>
+    .letIn n (renameExprVar oldName newName rhs)
+      (if n == oldName then body else renameExprVar oldName newName body)
+  | .ifThenElse c t e =>
+    .ifThenElse (renameExprVar oldName newName c) (renameExprVar oldName newName t) (renameExprVar oldName newName e)
+  | .call fn a => .call fn (renameExprVar oldName newName a)
+  | other => other
+
 private structure LowerState where
   nextId : Nat := 0
   binds : List KBind := []
   usedNames : List String := []
+  declaredFoldAccs : List String := []
 
 private abbrev LowerM := StateM LowerState
 
@@ -261,7 +336,11 @@ private def runScoped (action : LowerM KTail) : LowerM KBlock := do
   set { outer with binds := [] }
   let tail ← action
   let inner ← get
-  set { outer with nextId := inner.nextId, usedNames := inner.usedNames }
+  set { outer with
+    nextId := inner.nextId
+    usedNames := inner.usedNames
+    declaredFoldAccs := inner.declaredFoldAccs
+  }
   pure (.mk inner.binds tail)
 
 /-- Run `lowerFlat` in a captured child scope so any bindings referencing a lambda
@@ -271,7 +350,11 @@ private def runScopedFlat (action : LowerM KFlatExpr) : LowerM (KFlatExpr × Lis
   set { outer with binds := [] }
   let expr ← action
   let inner ← get
-  set { outer with nextId := inner.nextId, usedNames := inner.usedNames }
+  set { outer with
+    nextId := inner.nextId
+    usedNames := inner.usedNames
+    declaredFoldAccs := inner.declaredFoldAccs
+  }
   pure (expr, inner.binds)
 
 mutual
@@ -388,7 +471,8 @@ mutual
       pure (.bin op lt fl fr)
     | .listEmpty elemTy => pure (.listEmpty elemTy)
     | .listLen xs =>
-      let fx ← lowerFlat m env xs
+      let xsTy := inferTy m env xs
+      let fx ← ensureAtomic "items" xsTy (← lowerFlat m env xs)
       pure (.listLen fx)
     | .listHead xs =>
       let xsTy := inferTy m env xs
@@ -424,7 +508,8 @@ mutual
         pure (.listAny fx elemTy binder fp)
       else
         let tmp ← freshTemp "any"
-        emitBind (.letLoop tmp "" .any elemTy fx binder pBinds fp)
+        let used := exprUsesVar binder pred
+        emitBind (.letLoop tmp "" .any elemTy fx binder used pBinds fp)
         pure (.var tmp .bool)
     | .listAll xs binder pred =>
       let xsTy := inferTy m env xs
@@ -435,7 +520,8 @@ mutual
         pure (.listAll fx elemTy binder fp)
       else
         let tmp ← freshTemp "all"
-        emitBind (.letLoop tmp "" .all elemTy fx binder pBinds fp)
+        let used := exprUsesVar binder pred
+        emitBind (.letLoop tmp "" .all elemTy fx binder used pBinds fp)
         pure (.var tmp .bool)
     | .listFilter xs binder pred =>
       let xsTy := inferTy m env xs
@@ -447,7 +533,7 @@ mutual
       else
         let tmp ← freshTemp "filtered"
         let outVar ← allocHelperName s!"{tmp}_out"
-        emitBind (.letLoop tmp outVar .filter elemTy fx binder pBinds fp)
+        emitBind (.letLoop tmp outVar .filter elemTy fx binder true pBinds fp)
         pure (.var tmp (.list elemTy))
     | .listMap xs binder body =>
       let xsTy := inferTy m env xs
@@ -460,7 +546,8 @@ mutual
       else
         let tmp ← freshTemp "mapped"
         let outVar ← allocHelperName s!"{tmp}_out"
-        emitBind (.letLoop tmp outVar (.map outTy) elemTy fx binder bBinds fb)
+        let used := exprUsesVar binder body
+        emitBind (.letLoop tmp outVar (.map outTy) elemTy fx binder used bBinds fb)
         pure (.var tmp (.list outTy))
     | .listFind xs binder pred =>
       let xsTy := inferTy m env xs
@@ -471,7 +558,7 @@ mutual
         pure (.listFind fx elemTy binder fp)
       else
         let tmp ← freshTemp "found"
-        emitBind (.letLoop tmp "" .find elemTy fx binder pBinds fp)
+        emitBind (.letLoop tmp "" .find elemTy fx binder true pBinds fp)
         pure (.var tmp (.option elemTy))
     | .listRemoveFirstWhere _ _ _ =>
       let tmp ← freshTemp "rem"
@@ -560,7 +647,8 @@ mutual
       let sBlk ← runScoped (lowerTail m ((binder, innerTy) :: env) onSome)
       emitBind (.letMatchOption name ty fs innerTy binder used nBlk sBlk)
     | .matchEnum ename scrut arms =>
-      let fs ← lowerFlat m env scrut
+      let scrutTy := inferTy m env scrut
+      let fs ← ensureAtomic "scrut" scrutTy (← lowerFlat m env scrut)
       let orderedArms ←
         match m.findEnum ename with
         | some ed =>
@@ -574,15 +662,31 @@ mutual
             pure (v, blk)
       emitBind (.letMatchEnum name ty ename fs orderedArms)
     | .listFold xs init accBinder itemBinder body =>
-      let elemTy := match inferTy m env xs with | .list t => t | other => other
+      let xsTy := inferTy m env xs
+      let elemTy := match xsTy with | .list t => t | other => other
       let accTy := inferTy m env init
-      let fx ← lowerFlat m env xs
+      let fx ← ensureAtomic "items" xsTy (← lowerFlat m env xs)
       let fi ← lowerFlat m env init
-      let stepBlk ← runScoped (lowerTail m ((itemBinder, elemTy) :: (accBinder, accTy) :: env) body)
-      emitBind (.letFold name accTy elemTy fx fi accBinder itemBinder stepBlk)
+      let st ← get
+      let (accVar, stepBody) ←
+        if st.declaredFoldAccs.contains accBinder || env.any (fun p => p.1 == accBinder) then
+          let freshAcc ← freshTemp accBinder
+          let st2 ← get
+          set { st2 with declaredFoldAccs := freshAcc :: st2.declaredFoldAccs }
+          let renamed :=
+            if itemBinder == accBinder then body
+            else renameExprVar accBinder freshAcc body
+          pure (freshAcc, renamed)
+        else
+          set { st with declaredFoldAccs := accBinder :: st.declaredFoldAccs }
+          pure (accBinder, body)
+      let itemUsed := exprUsesVar itemBinder stepBody
+      let stepBlk ← runScoped (lowerTail m ((itemBinder, elemTy) :: (accVar, accTy) :: env) stepBody)
+      emitBind (.letFold name accTy elemTy fx fi accVar itemBinder itemUsed stepBlk)
     | .listRemoveFirstWhere xs binder pred =>
-      let elemTy := match inferTy m env xs with | .list t => t | other => other
-      let fx ← lowerFlat m env xs
+      let xsTy := inferTy m env xs
+      let elemTy := match xsTy with | .list t => t | other => other
+      let fx ← ensureAtomic "items" xsTy (← lowerFlat m env xs)
       let (fp, pBinds) ← runScopedFlat (lowerFlat m ((binder, elemTy) :: env) pred)
       let outVar ← allocHelperName s!"{name}_out"
       let remVar ← allocHelperName s!"{name}_removed"
@@ -612,7 +716,8 @@ mutual
       let sBlk ← runScoped (lowerTail m ((binder, innerTy) :: env) onSome)
       pure (.matchOptionTail fs innerTy binder used nBlk sBlk)
     | .matchEnum ename scrut arms =>
-      let fs ← lowerFlat m env scrut
+      let scrutTy := inferTy m env scrut
+      let fs ← ensureAtomic "scrut" scrutTy (← lowerFlat m env scrut)
       let orderedArms ←
         match m.findEnum ename with
         | some ed =>
@@ -644,8 +749,36 @@ end
 def lowerFunction (m : KModule) (fn : KFnDecl) : KBlock :=
   let initEnv : List (String × KTy) := [(fn.paramName, .struct fn.paramStruct)]
   let initUsed : List String := fn.paramName :: (m.fns.map (·.name)) ++ collectBoundVars fn.body
-  let (tail, st) := (lowerTail m initEnv fn.body).run { usedNames := initUsed }
+  let initFoldAccs : List String := fn.paramName :: collectNonFoldBinders fn.body
+  let (tail, st) := (lowerTail m initEnv fn.body).run {
+    usedNames := initUsed
+    declaredFoldAccs := initFoldAccs
+  }
   .mk st.binds tail
+
+/-- Check whether `target` appears free in a flattened expression (for unused-binder emission). -/
+partial def flatExprUsesVar (target : String) : KFlatExpr → Bool
+  | .var name _ => name == target
+  | .field t _ _ _ => flatExprUsesVar target t
+  | .structLit _ fs => fs.any fun (_, _, fv) => flatExprUsesVar target fv
+  | .structUpdate _ b us => flatExprUsesVar target b || us.any fun (_, _, fv) => flatExprUsesVar target fv
+  | .some v _ => flatExprUsesVar target v
+  | .optionIsSome s => flatExprUsesVar target s
+  | .optionIsNoneOr s _ b p => flatExprUsesVar target s || (b != target && flatExprUsesVar target p)
+  | .optionUnwrapOr s _ f => flatExprUsesVar target s || flatExprUsesVar target f
+  | .optionMapField s _ _ _ => flatExprUsesVar target s
+  | .unary _ e => flatExprUsesVar target e
+  | .bin _ _ a b => flatExprUsesVar target a || flatExprUsesVar target b
+  | .listLen xs | .listHead xs _ | .listLast xs _ => flatExprUsesVar target xs
+  | .listPush xs i _ | .listContains xs i _ => flatExprUsesVar target xs || flatExprUsesVar target i
+  | .listConcat xs ys _ => flatExprUsesVar target xs || flatExprUsesVar target ys
+  | .listAny xs _ b p | .listAll xs _ b p | .listFilter xs _ b p | .listFind xs _ b p =>
+    flatExprUsesVar target xs || (b != target && flatExprUsesVar target p)
+  | .listMap xs _ _ b body =>
+    flatExprUsesVar target xs || (b != target && flatExprUsesVar target body)
+  | .inlineIf c t e _ => flatExprUsesVar target c || flatExprUsesVar target t || flatExprUsesVar target e
+  | .call _ _ a _ => flatExprUsesVar target a
+  | _ => false
 
 /-! ### Shared Emitter Formatting Utilities -/
 
@@ -666,13 +799,44 @@ def escapeStringLiteral (s : String) : String :=
 def quoteStr (s : String) : String :=
   "\"" ++ escapeStringLiteral s ++ "\""
 
-/-- Convert `snake_case` to `camelCase` (useful if needed; canonical JSON keys stay `snake_case`). -/
-def snakeToCamel (s : String) : String :=
-  let rec go (capNext : Bool) : List Char → List Char
-    | [] => []
-    | '_' :: rest => go true rest
-    | c :: rest => (if capNext then c.toUpper else c) :: go false rest
-  String.ofList (go false s.toList)
+/-- Substitute free occurrences of `target` with `repl` in a flat expression (avoiding shadowed binders). -/
+partial def substFlatVar (target : String) (repl : KFlatExpr) : KFlatExpr → KFlatExpr
+  | .var n ty => if n == target then repl else .var n ty
+  | .field e sn fn ft => .field (substFlatVar target repl e) sn fn ft
+  | .structLit sn fs =>
+    .structLit sn (fs.map fun (fn, fty, fe) => (fn, fty, substFlatVar target repl fe))
+  | .structUpdate sn base ups =>
+    .structUpdate sn (substFlatVar target repl base)
+      (ups.map fun (fn, fty, fe) => (fn, fty, substFlatVar target repl fe))
+  | .some e t => .some (substFlatVar target repl e) t
+  | .optionIsSome e => .optionIsSome (substFlatVar target repl e)
+  | .optionIsNoneOr s t b p =>
+    .optionIsNoneOr (substFlatVar target repl s) t b
+      (if b == target then p else substFlatVar target repl p)
+  | .optionUnwrapOr s t f => .optionUnwrapOr (substFlatVar target repl s) t (substFlatVar target repl f)
+  | .optionMapField s sn fn ft => .optionMapField (substFlatVar target repl s) sn fn ft
+  | .unary op e => .unary op (substFlatVar target repl e)
+  | .bin op ty a b => .bin op ty (substFlatVar target repl a) (substFlatVar target repl b)
+  | .listLen xs => .listLen (substFlatVar target repl xs)
+  | .listHead xs t => .listHead (substFlatVar target repl xs) t
+  | .listLast xs t => .listLast (substFlatVar target repl xs) t
+  | .listPush xs i t => .listPush (substFlatVar target repl xs) (substFlatVar target repl i) t
+  | .listConcat xs ys t => .listConcat (substFlatVar target repl xs) (substFlatVar target repl ys) t
+  | .listContains xs i t => .listContains (substFlatVar target repl xs) (substFlatVar target repl i) t
+  | .listAny xs t b p =>
+    .listAny (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
+  | .listAll xs t b p =>
+    .listAll (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
+  | .listFilter xs t b p =>
+    .listFilter (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
+  | .listMap xs t ot b body =>
+    .listMap (substFlatVar target repl xs) t ot b (if b == target then body else substFlatVar target repl body)
+  | .listFind xs t b p =>
+    .listFind (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
+  | .inlineIf c t e ty =>
+    .inlineIf (substFlatVar target repl c) (substFlatVar target repl t) (substFlatVar target repl e) ty
+  | .call fn ps a rt => .call fn ps (substFlatVar target repl a) rt
+  | other => other
 
 /-- Check whether an expression tree uses a named operation family (`add`, `sub`, `mul`, `neg`, `len`, `update`). -/
 partial def exprUsesOp (tag : String) : KExpr → Bool

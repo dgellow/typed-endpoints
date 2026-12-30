@@ -1,6 +1,6 @@
 /**
  * 1,000-seed Differential Randomized Testing (Lean `te-oracle eval-kernel basis`
- * ↔ TypeScript `src/protocol/basis_kernel_generated.ts`) and 1,000-seed
+ * ↔ TypeScript `src/protocol/server/kernel_generated.ts`) and 1,000-seed
  * Deterministic Simulation Testing (DST) of the real `createServerProtocolEngine`
  * and `createSyncServerProtocolEngine` runtime shells.
  *
@@ -370,7 +370,7 @@ async function runAsyncDstScenario(
         effectsCompensated++;
       },
       rebasedBasisFromEffect: ({ captured, effectResult }) => ({
-        // Exercises BOTH same-basisId and changed-basisId speculative projections with revokeFacts (C1)!
+        // Exercises BOTH same-basisId and changed-basisId speculative projections with revokeFacts.
         basis: { rev: effectResult, patchId: captured.basis.patchId },
         allowFactRenewal: ["checks"],
       }),

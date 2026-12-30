@@ -1088,10 +1088,10 @@ Deno.test("BasisEngine (review hardening): rebasedBasisFromEffect drift, rollbac
   }
 });
 
-Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requireLiveFence=false with empty requires, atomic response validation, and inFlightRevision fence", async () => {
-  // H3: `revokeFacts` on a bound fact NOT YET present in `record.facts` still bumps
+Deno.test("BasisEngine hardening: revokeFacts on absent fact, requireLiveFence=false with empty requires, atomic response validation, and inFlightRevision fence", async () => {
+  // `revokeFacts` on a bound fact NOT YET present in `record.facts` still bumps
   // `basisEpoch` so an in-flight pre-revocation `stampFactsWith: "captured"` worker
-  // cannot stamp stale checks after revocation!
+  // cannot stamp stale checks after revocation.
   {
     let notifySlow!: () => void;
     let releaseSlow!: () => void;
@@ -1164,7 +1164,7 @@ Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requ
     );
   }
 
-  // H4: `requireLiveFence: false` with empty `requires` fails closed at engine startup!
+  // `requireLiveFence: false` with empty `requires` fails closed at engine startup.
   {
     const { store } = createMemoryLockedStore<{
       readonly checks: { readonly passed: true };
@@ -1202,8 +1202,8 @@ Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requ
     );
   }
 
-  // M1: Invalid response inside `execute` (`t.create` and `t.step`) rolls back store
-  // atomically AND runs `compensate`!
+  // Invalid response inside `execute` (`t.create` and `t.step`) rolls back store
+  // atomically and runs `compensate`.
   {
     const { store, rows } = createMemoryLockedStore<{
       readonly checks: { readonly passed: true };
@@ -1268,8 +1268,8 @@ Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requ
     assertEquals(compEvents, ["create:c-alloc", "step:s-alloc"]);
   }
 
-  // M2: `inFlightPhase` rollback fenced by `inFlightRevision` must NOT clobber
-  // a newer worker's `inFlightPhase` after an admin reset!
+  // `inFlightPhase` rollback fenced by `inFlightRevision` must NOT clobber
+  // a newer worker's `inFlightPhase` after an admin reset.
   {
     let notifyW1!: () => void;
     let rejectW1!: (err: Error) => void;
@@ -1716,7 +1716,7 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
     assertEquals(rows.get("e-ab")!.phase, "abandoned");
   }
 
-  // 4. Regression tests for C1, I1, C5, and I3 hardening
+  // 4. Regression tests for same-basis revoke, obligation consumption, capability overloads, and idempotent replay
   {
     const { store, rows } = createStore();
     let observerCalls = 0;
@@ -1846,8 +1846,8 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
 
     const engine = createServerProtocolEngine(proto, observedStore);
 
-    // C1: rebasedBasisFromEffect returning unchanged basisId + revokeFacts MUST bump epoch
-    //     and block a delayed stampFactsWith: "captured" worker!
+    // rebasedBasisFromEffect returning unchanged basisId + revokeFacts must bump epoch
+    // and block a delayed stampFactsWith: "captured" worker.
     await engine.execute("open", "c1", { rev: "sha-A" });
     assertEquals(rows.get("c1")!.basisEpoch, 1);
     const pendingStamp = engine.execute("delayedStamp", "c1", {});
@@ -1858,7 +1858,7 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
     await pendingStamp;
     assertEquals(engine.activeFactsOf(rows.get("c1")!).ready, undefined);
 
-    // I1: consumeObls fails closed on absent token, double-spend, and post-abandon
+    // consumeObls fails closed on absent token, double-spend, and post-abandon.
     const missErr = await assertRejects(
       () => engine.execute("spendTok", "c1", { tok: "does-not-exist" }),
       ProtocolConflictError,
@@ -1882,8 +1882,8 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
     assertEquals(doubleSpendErr.reason, "missing_obligation");
     assertEquals(oblCompensated, 2);
 
-    // C5: Distinguish omitted capability, `t.cap<undefined>()`, and `t.cap<never>()`,
-    //     and reject passing two simultaneous ExecuteOptions objects to capability-free steps!
+    // Distinguish omitted capability, `t.cap<undefined>()`, and `t.cap<never>()`,
+    // and reject passing two simultaneous ExecuteOptions objects to capability-free steps.
     void (() =>
       // @ts-expect-error capability: t.cap<undefined>() rejects ExecuteOptions in slot 0
       engine.execute("capUndefStep", "c1", {}, { idempotencyKey: "bad" }));
@@ -1929,7 +1929,7 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
     assertEquals(nc2, { n: 1 });
     assertEquals(bumpCount, 1);
 
-    // I3: Idempotent replay skips observeLiveBasis even when external state is deleted
+    // Idempotent replay skips observeLiveBasis even when external state is deleted.
     const f1 = await engine.execute("finish", "c1", {}, {
       idempotencyKey: "k-fin",
     });

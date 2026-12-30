@@ -185,6 +185,20 @@ theorem evalExprWith_lt_int {c : KEnv} {ce : String → KVal → Except String K
     evalExprWith c ce env (.bin .lt a b) = .ok (.bool (decide (na < nb))) := by
   simp [evalExprWith, ha, hb, evalBin]
 
+theorem evalExprWith_gt_int {c : KEnv} {ce : String → KVal → Except String KVal}
+    {env : KEnv} {a b : KExpr} {na nb : Int}
+    (ha : evalExprWith c ce env a = .ok (.int na))
+    (hb : evalExprWith c ce env b = .ok (.int nb)) :
+    evalExprWith c ce env (.bin .gt a b) = .ok (.bool (decide (na > nb))) := by
+  simp [evalExprWith, ha, hb, evalBin]
+
+theorem evalExprWith_ge_int {c : KEnv} {ce : String → KVal → Except String KVal}
+    {env : KEnv} {a b : KExpr} {na nb : Int}
+    (ha : evalExprWith c ce env a = .ok (.int na))
+    (hb : evalExprWith c ce env b = .ok (.int nb)) :
+    evalExprWith c ce env (.bin .ge a b) = .ok (.bool (decide (na ≥ nb))) := by
+  simp [evalExprWith, ha, hb, evalBin]
+
 theorem evalExprWith_add {c : KEnv} {ce : String → KVal → Except String KVal}
     {env : KEnv} {a b : KExpr} {na nb : Int}
     (ha : evalExprWith c ce env a = .ok (.int na))
@@ -192,11 +206,32 @@ theorem evalExprWith_add {c : KEnv} {ce : String → KVal → Except String KVal
     evalExprWith c ce env (.bin .add a b) = .ok (.int (satAdd na nb)) := by
   simp [evalExprWith, ha, hb, evalBin]
 
+theorem evalExprWith_sub {c : KEnv} {ce : String → KVal → Except String KVal}
+    {env : KEnv} {a b : KExpr} {na nb : Int}
+    (ha : evalExprWith c ce env a = .ok (.int na))
+    (hb : evalExprWith c ce env b = .ok (.int nb)) :
+    evalExprWith c ce env (.bin .sub a b) = .ok (.int (satSub na nb)) := by
+  simp [evalExprWith, ha, hb, evalBin]
+
+theorem evalExprWith_mul {c : KEnv} {ce : String → KVal → Except String KVal}
+    {env : KEnv} {a b : KExpr} {na nb : Int}
+    (ha : evalExprWith c ce env a = .ok (.int na))
+    (hb : evalExprWith c ce env b = .ok (.int nb)) :
+    evalExprWith c ce env (.bin .mul a b) = .ok (.int (satMul na nb)) := by
+  simp [evalExprWith, ha, hb, evalBin]
+
 theorem evalExprWith_max {c : KEnv} {ce : String → KVal → Except String KVal}
     {env : KEnv} {a b : KExpr} {na nb : Int}
     (ha : evalExprWith c ce env a = .ok (.int na))
     (hb : evalExprWith c ce env b = .ok (.int nb)) :
     evalExprWith c ce env (.bin .max a b) = .ok (.int (if na ≥ nb then na else nb)) := by
+  simp [evalExprWith, ha, hb, evalBin]
+
+theorem evalExprWith_min {c : KEnv} {ce : String → KVal → Except String KVal}
+    {env : KEnv} {a b : KExpr} {na nb : Int}
+    (ha : evalExprWith c ce env a = .ok (.int na))
+    (hb : evalExprWith c ce env b = .ok (.int nb)) :
+    evalExprWith c ce env (.bin .min a b) = .ok (.int (if na ≤ nb then na else nb)) := by
   simp [evalExprWith, ha, hb, evalBin]
 
 theorem evalExprWith_listContains_str {c : KEnv} {ce : String → KVal → Except String KVal}

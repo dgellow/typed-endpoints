@@ -637,10 +637,11 @@ def checkOneFn
     (enumNames structNames : List String)
     (seenFns : List KFnDecl)
     (f : KFnDecl) : Except String Unit :=
+  let allFnNames := m.fns.map (·.name)
   if !isSnakeCase f.name then .error s!"function '{f.name}' must be snake_case"
   else if seenFns.any (fun prev => prev.name == f.name) then .error s!"duplicate function '{f.name}'"
   else if !isSnakeCase f.paramName then .error s!"function '{f.name}' parameter '{f.paramName}' must be snake_case"
-  else if f.paramName == f.name || seenFns.any (fun prev => prev.name == f.paramName) then
+  else if allFnNames.contains f.paramName then
     .error s!"function '{f.name}' parameter '{f.paramName}' shadows declared function"
   else
     match checkDoc s!"function '{f.name}'" f.doc with
@@ -651,8 +652,7 @@ def checkOneFn
         match checkTy enumNames structNames f.retTy with
         | .error e => .error e
         | .ok () =>
-          let fnNames := f.name :: (seenFns.map (·.name))
-          match inferExpr m.consts m.enums m.structs enumNames structNames seenFns fnNames
+          match inferExpr m.consts m.enums m.structs enumNames structNames seenFns allFnNames
               [(f.paramName, .struct f.paramStruct)] f.body with
           | .error e => .error e
           | .ok actualRet =>

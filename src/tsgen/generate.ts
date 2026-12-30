@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { denoEval, isDeno } from "../core/runtime.ts";
+import { isDeno } from "../core/runtime.ts";
 import type { AnyPaginationMeta } from "../pagination/types.ts";
 import {
   apiPathToClientTemplate,
@@ -9,7 +9,9 @@ import {
   HTTP_METHODS,
   httpMethodToResourceMethod,
   pathToResourceSegments,
+  type RouteOptions,
   routeSources,
+  runSubprocessExtraction,
 } from "../core/routes.ts";
 import { pathToTypeName } from "./path.ts";
 import {
@@ -30,9 +32,9 @@ import {
   type Extraction,
   type ExtractOptions,
   extractRoutes,
-  type MethodSchemas,
-  type RouteSource,
 } from "./extract.ts";
+
+export type { RouteOptions };
 
 /** Options of `generateTypes()`. */
 export interface TypeGenOptions {
@@ -60,57 +62,6 @@ export interface TypeGenOptions {
    * Defaults to "@dgellow/typed-endpoints/client".
    */
   readonly clientImport?: string | undefined;
-}
-
-// =============================================================================
-// Extraction
-// =============================================================================
-
-/** Line prefix that marks the result in the subprocess output. */
-const RESULT_MARKER = "__TYPED_ENDPOINTS_RESULT__";
-
-/**
- * Run the extraction in a subprocess that uses the given config.
- *
- * One subprocess imports all route files. It loads `extract.ts` by URL, so
- * the same code runs here and there. Route modules may print while they are
- * imported; the result is the line that starts with the marker.
- */
-async function extractWithConfig(
-  sources: RouteSource[],
-  configPath: string,
-  extractOptions: ExtractOptions,
-): Promise<Extraction> {
-  const extractUrl = new URL("./extract.ts", import.meta.url).href;
-  const script = `
-    const { extractRoutes } = await import(${JSON.stringify(extractUrl)});
-    try {
-      const result = await extractRoutes(
-        JSON.parse(Deno.args[0]),
-        JSON.parse(Deno.args[1]),
-      );
-      console.log(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(result));
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
-      Deno.exit(1);
-    }
-  `;
-
-  const { code, stdout, stderr } = await denoEval(configPath, script, [
-    JSON.stringify(sources),
-    JSON.stringify(extractOptions),
-  ]);
-
-  if (code !== 0) {
-    throw new Error(stderr.trim());
-  }
-
-  const resultLine = stdout.split("\n")
-    .findLast((line) => line.startsWith(RESULT_MARKER));
-  if (resultLine === undefined) {
-    throw new Error("Route extraction subprocess produced no result");
-  }
-  return JSON.parse(resultLine.slice(RESULT_MARKER.length));
 }
 
 // =============================================================================
@@ -144,8 +95,6 @@ export interface EndpointType {
   readonly errors?: Readonly<Record<string, TypeId>> | undefined;
   readonly pagination?: AnyPaginationMeta | undefined;
   readonly operationId?: string | undefined;
-  /** The parts as JSON Schema, when the extraction was asked for them. */
-  readonly schemas?: MethodSchemas | undefined;
   readonly summary?: string | undefined;
   readonly description?: string | undefined;
   readonly tags?: readonly string[] | undefined;
@@ -244,7 +193,6 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
         errors: def.errors,
         pagination: def.pagination as AnyPaginationMeta | undefined,
         operationId: def.operationId,
-        schemas: def.schemas,
         summary: def.summary,
         description: def.description,
         tags: def.tags,
@@ -263,19 +211,10 @@ function buildEndpoints(extraction: Extraction): EndpointType[] {
   return endpoints;
 }
 
-/** What every generator needs from the routes: which, and from where. */
-export interface RouteOptions {
-  /** Directories containing route files. Defaults to ["routes/api"] */
-  readonly routesDirs?: readonly string[] | undefined;
-  /** Path to a deno.json whose import map the route files use. */
-  readonly config?: string | undefined;
-}
-
 /**
  * Import the route files and describe their endpoints.
  *
- * Shared by the TypeScript generator and by the generators for other
- * languages, which ask for JSON Schema (`extractOptions.jsonSchema`).
+ * Used by the TypeScript generator.
  */
 export async function loadEndpoints(
   options: RouteOptions,
@@ -292,7 +231,12 @@ export async function loadEndpoints(
   const sources = await routeSources(routesDirs, !inSubprocess);
 
   const extraction = inSubprocess
-    ? await extractWithConfig(sources, config, extractOptions)
+    ? await runSubprocessExtraction<Extraction>(
+      new URL("./extract.ts", import.meta.url).href,
+      "extractRoutes",
+      config,
+      [sources, extractOptions],
+    )
     : await extractRoutes(sources, extractOptions);
 
   return { endpoints: buildEndpoints(extraction), extraction };
