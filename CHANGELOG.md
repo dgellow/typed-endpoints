@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+### Bug Fixes
+
+- **protocol,formal:** retain epoch-fenced stale facts on drift and refresh\
+  same-basisId observations
+
 ## 0.7.0
 
 ### ⚠️ Breaking Changes
