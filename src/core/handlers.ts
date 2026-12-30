@@ -12,26 +12,26 @@
  */
 
 import type { z } from "zod";
-import type {
-  ApiMethodDef,
-  DeclaredHeaders,
-  DeclaredResponse,
-  DeclaredSuccessStatus,
-  ErrorStatus,
-  HeadersOf,
-  HttpMethod,
-  ResponsesDef,
-  SseEvent,
-  SseEventDef,
-  SseMethodDef,
-  StreamMethodDef,
-  SuccessStatus,
-  ValidatedRequest,
+import {
+  type ApiMethodDef,
+  type DeclaredHeaders,
+  type DeclaredResponse,
+  type DeclaredSuccessStatus,
+  type ErrorStatus,
+  type HeadersOf,
+  type HttpMethod,
+  type ResponsesDef,
+  SSE_FAILURE_COMMENT,
+  type SseEvent,
+  type SseEventDef,
+  type SseMethodDef,
+  type StreamMethodDef,
+  type SuccessStatus,
+  type ValidatedRequest,
 } from "./types.ts";
 import { applyDependentResponse, hasDependentRules } from "./dependent.ts";
 import type { ReadonlyDeep } from "./dependent_types.ts";
 import { compileSchema, type FastSafeParse } from "./compile.ts";
-import { SSE_FAILURE_COMMENT } from "../client/sse.ts";
 import {
   type PreparedRequestValidation,
   prepareRequestValidation,

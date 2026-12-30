@@ -82,18 +82,39 @@ as three orthogonal, kernel-verified cores plus an executable native oracle
      invariant preservation, epoch/revision monotonicity, reachable fence
      soundness, and permanent post-abandonment worker fencing), plus a
      28-theorem `Lean.collectAxioms` gate (`propext`, `Classical.choice`,
-     `Quot.sound` only). Emitted to `src/protocol/basis_kernel_generated.ts`,
+     `Quot.sound` only). Emitted to `src/protocol/server/kernel_generated.ts`,
      `e2e_tests/rust/src/basis_kernel_generated.rs`, and
      `e2e_tests/python/basis_kernel_generated.py`.
+
+   - `DuplexKernelSpec.lean`, `DuplexKernelIR.lean`, `DuplexKernelProofs.lean`:
+     Pure Lean specification, statically checked `KernelIR` module
+     (`duplexModule_valid`), universal bit-exact IR-to-spec equivalence proofs
+     across all 11 public functions (plus internal helpers), protocol safety
+     proofs (`negotiateVersion_sound`, `inbound_gate_sound_and_complete`,
+     `outbound_gate_allow_complete`, `outbound_gate_strip_sound` refining
+     `WireCore.QueryEvolution`, bounded-capacity & terminal-preserving priority
+     replay eviction, monotonic server stream frame ordering, `replay_sync` &
+     legacy tail-eviction guards, event-loop stall deferral & eviction guard),
+     and granular non-atomic multi-step inductive reachability
+     (`duplexTrace_sound` refining `DuplexFixed`), audited via a 27-theorem
+     `Lean.collectAxioms` gate (`propext`, `Classical.choice`, `Quot.sound`
+     only). Emitted to `src/protocol/duplex/kernel_generated.ts`,
+     `e2e_tests/rust/src/duplex_kernel_generated.rs`, and
+     `e2e_tests/python/duplex_kernel_generated.py`.
 
 6. **`TypedEndpoints/OracleCLI.lean`** (`te-oracle`)
    - Compiled native binary providing `--self-test` (including a `KernelIR`
      compiler regression suite), `audit-duplex` (auditing live
-     `generateDuplexContract()` JSON against `WireCore`), `gen-kernel [--check]`
-     (multi-target kernel codegen & drift check, plus live `deno check`/
-     `deno lint` & execution of the `compiler-regression` module in
-     `./scripts/test-formal`), and `eval-kernel` (NDJSON reference evaluator for
-     4-way Lean ↔ TS ↔ Rust ↔ Python DRT).
+     `generateDuplexContract()` JSON against `WireCore`), `audit-contract`
+     (auditing live HTTP `generateContract()` JSON Schema 2020-12 artifacts for
+     envelope/route validity, finite-value inhabitance vs certified
+     `Box<T>`-boxed `WellFoundedLayout` across `$defs` and `prefixItems` tuples,
+     unresolved/invalid `$ref`s, and recursive `Int53` `u64`/`i64` width
+     hazards), `gen-kernel [--check]` (multi-target `basis`/`duplex` kernel
+     codegen & drift check, plus live `deno check`/ `deno lint` & execution of
+     the `compiler-regression` module in `./scripts/test-formal`), and
+     `eval-kernel` (NDJSON reference evaluator for 4-way Lean ↔ TS ↔ Rust ↔
+     Python DRT).
 
 ## Running Verification
 

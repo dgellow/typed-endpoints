@@ -113,66 +113,33 @@ private partial def emitTSExpr (ind : Nat) (minPrec : Nat := 0) : KFlatExpr → 
   | .listConcat xs ys _ => s!"[...{emitTSExpr ind 90 xs}, ...{emitTSExpr ind 90 ys}]"
   | .listContains xs item _ => s!"{emitTSExpr ind 90 xs}.includes({emitTSExpr ind 0 item})"
   | .listAny xs _ binder pred =>
-    s!"{emitTSExpr ind 90 xs}.some(({binder}) => {emitTSExpr ind 0 pred})"
+    let param := if flatExprUsesVar binder pred then binder else if binder.startsWith "_" then binder else s!"_{binder}"
+    s!"{emitTSExpr ind 90 xs}.some(({param}) => {emitTSExpr ind 0 pred})"
   | .listAll xs _ binder pred =>
-    s!"{emitTSExpr ind 90 xs}.every(({binder}) => {emitTSExpr ind 0 pred})"
+    let param := if flatExprUsesVar binder pred then binder else if binder.startsWith "_" then binder else s!"_{binder}"
+    s!"{emitTSExpr ind 90 xs}.every(({param}) => {emitTSExpr ind 0 pred})"
   | .listFilter xs _ binder pred =>
-    s!"{emitTSExpr ind 90 xs}.filter(({binder}) => {emitTSExpr ind 0 pred})"
+    let param := if flatExprUsesVar binder pred then binder else if binder.startsWith "_" then binder else s!"_{binder}"
+    s!"{emitTSExpr ind 90 xs}.filter(({param}) => {emitTSExpr ind 0 pred})"
   | .listMap xs _ outElemTy binder body =>
     let xStr := emitTSExpr ind 90 xs
+    let param := if flatExprUsesVar binder body then binder else if binder.startsWith "_" then binder else s!"_{binder}"
     let retAnn :=
       match outElemTy with
       | .struct _ | .enum _ => s!": {tsTy outElemTy}"
       | _ => ""
     let bStr := emitTSExpr ind 0 body
     if bStr.startsWith "{" then
-      s!"{xStr}.map(({binder}){retAnn} => ({bStr}))"
+      s!"{xStr}.map(({param}){retAnn} => ({bStr}))"
     else
-      s!"{xStr}.map(({binder}){retAnn} => {bStr})"
+      s!"{xStr}.map(({param}){retAnn} => {bStr})"
   | .listFind xs _ binder pred =>
-    wrapTSPrec 15 minPrec s!"{emitTSExpr ind 90 xs}.find(({binder}) => {emitTSExpr ind 0 pred}) ?? null"
+    let param := if flatExprUsesVar binder pred then binder else if binder.startsWith "_" then binder else s!"_{binder}"
+    wrapTSPrec 15 minPrec s!"{emitTSExpr ind 90 xs}.find(({param}) => {emitTSExpr ind 0 pred}) ?? null"
   | .inlineIf cond t e _ =>
     wrapTSPrec 10 minPrec s!"{emitTSExpr ind 11 cond} ? {emitTSExpr ind 11 t} : {emitTSExpr ind 10 e}"
   | .call fnName _ arg _ =>
     s!"{fnName}({emitTSExpr ind 0 arg})"
-where
-  substFlatVar (target : String) (repl : KFlatExpr) : KFlatExpr → KFlatExpr
-    | .var n ty => if n == target then repl else .var n ty
-    | .field e sn fn ft => .field (substFlatVar target repl e) sn fn ft
-    | .structLit sn fs =>
-      .structLit sn (fs.map fun (fn, fty, fe) => (fn, fty, substFlatVar target repl fe))
-    | .structUpdate sn base ups =>
-      .structUpdate sn (substFlatVar target repl base)
-        (ups.map fun (fn, fty, fe) => (fn, fty, substFlatVar target repl fe))
-    | .some e t => .some (substFlatVar target repl e) t
-    | .optionIsSome e => .optionIsSome (substFlatVar target repl e)
-    | .optionIsNoneOr s t b p =>
-      .optionIsNoneOr (substFlatVar target repl s) t b
-        (if b == target then p else substFlatVar target repl p)
-    | .optionUnwrapOr s t f => .optionUnwrapOr (substFlatVar target repl s) t (substFlatVar target repl f)
-    | .optionMapField s sn fn ft => .optionMapField (substFlatVar target repl s) sn fn ft
-    | .unary op e => .unary op (substFlatVar target repl e)
-    | .bin op ty a b => .bin op ty (substFlatVar target repl a) (substFlatVar target repl b)
-    | .listLen xs => .listLen (substFlatVar target repl xs)
-    | .listHead xs t => .listHead (substFlatVar target repl xs) t
-    | .listLast xs t => .listLast (substFlatVar target repl xs) t
-    | .listPush xs i t => .listPush (substFlatVar target repl xs) (substFlatVar target repl i) t
-    | .listConcat xs ys t => .listConcat (substFlatVar target repl xs) (substFlatVar target repl ys) t
-    | .listContains xs i t => .listContains (substFlatVar target repl xs) (substFlatVar target repl i) t
-    | .listAny xs t b p =>
-      .listAny (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
-    | .listAll xs t b p =>
-      .listAll (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
-    | .listFilter xs t b p =>
-      .listFilter (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
-    | .listMap xs t ot b body =>
-      .listMap (substFlatVar target repl xs) t ot b (if b == target then body else substFlatVar target repl body)
-    | .listFind xs t b p =>
-      .listFind (substFlatVar target repl xs) t b (if b == target then p else substFlatVar target repl p)
-    | .inlineIf c t e ty =>
-      .inlineIf (substFlatVar target repl c) (substFlatVar target repl t) (substFlatVar target repl e) ty
-    | .call fn ps a rt => .call fn ps (substFlatVar target repl a) rt
-    | other => other
 
 private inductive TSTarget where
   | ret
@@ -194,10 +161,14 @@ mutual
       let pad := indentStr ind
       let needsAnn :=
         match rhs with
-        | .none _ | .listEmpty _ => true
+        | .none _ | .listEmpty _ | .structLit _ _ | .structUpdate _ _ _ | .enumLit _ _ => true
         | _ => false
       let lhs := if needsAnn then s!"const {name}: {tsTy ty}" else s!"const {name}"
-      [s!"{pad}{lhs} = {emitTSExpr ind 0 rhs};"]
+      let rhsStr :=
+        match rhs with
+        | .enumLit ename _ => s!"{emitTSExpr ind 0 rhs} as {ename}"
+        | _ => emitTSExpr ind 0 rhs
+      [s!"{pad}{lhs} = {rhsStr};"]
     | .letIf name ty cond (.mk [] (.expr te)) (.mk [] (.expr ee)) =>
       let pad := indentStr ind
       [s!"{pad}const {name}: {tsTy ty} = {emitTSExpr ind 11 cond} ? {emitTSExpr ind 11 te} : {emitTSExpr ind 10 ee};"]
@@ -222,11 +193,14 @@ mutual
         bindLine ++
         emitTSBlock (ind + 2) (.assign name) someBlk ++
         [s!"{pad}" ++ "}"]
-    | .letMatchEnum name ty _ scrut arms =>
+    | .letMatchEnum name ty ename scrut arms =>
       let pad := indentStr ind
       let casePad := indentStr (ind + 2)
       let bodyPad := indentStr (ind + 4)
-      let sStr := emitTSExpr ind 0 scrut
+      let sStr :=
+        match scrut with
+        | .enumLit _ _ => s!"{emitTSExpr ind 0 scrut} as {ename}"
+        | _ => emitTSExpr ind 0 scrut
       let armLines := arms.flatMap fun (variant, blk) =>
         [s!"{casePad}case {quoteStr variant}: " ++ "{"] ++
           emitTSBlock (ind + 4) (.assign name) blk ++
@@ -234,10 +208,11 @@ mutual
       [s!"{pad}let {name}: {tsTy ty};", s!"{pad}switch ({sStr}) " ++ "{"] ++
         armLines ++
         [s!"{pad}" ++ "}"]
-    | .letFold name accTy _ xs init accBinder itemBinder stepBlk =>
+    | .letFold name accTy _ xs init accBinder itemBinder itemUsed stepBlk =>
       let pad := indentStr ind
+      let loopVar := if itemUsed then itemBinder else if itemBinder.startsWith "_" then itemBinder else s!"_{itemBinder}"
       [s!"{pad}let {accBinder}: {tsTy accTy} = {emitTSExpr ind 0 init};",
-       s!"{pad}for (const {itemBinder} of {emitTSExpr ind 0 xs}) " ++ "{"] ++
+       s!"{pad}for (const {loopVar} of {emitTSExpr ind 0 xs}) " ++ "{"] ++
         emitTSBlock (ind + 2) (.assign accBinder) stepBlk ++
         [s!"{pad}" ++ "}",
          s!"{pad}const {name} = {accBinder};"]
@@ -256,32 +231,33 @@ mutual
          s!"{innerPad}{outVar}.push({binder});",
          s!"{pad}" ++ "}",
          s!"{pad}const {name}: readonly {tsTy elemTy}[] = {outVar};"]
-    | .letLoop name outVar kind elemTy xs binder bodyBinds bodyExpr =>
+    | .letLoop name outVar kind elemTy xs binder binderUsed bodyBinds bodyExpr =>
       let pad := indentStr ind
       let innerPad := indentStr (ind + 2)
       let inner2 := indentStr (ind + 4)
       let xsStr := emitTSExpr ind 0 xs
+      let loopVar := if binderUsed then binder else if binder.startsWith "_" then binder else s!"_{binder}"
       let bLines := bodyBinds.flatMap (emitTSBind (ind + 2))
       match kind with
       | .map outElemTy =>
         [s!"{pad}const {outVar}: {tsTy outElemTy}[] = [];",
-         s!"{pad}for (const {binder} of {xsStr}) " ++ "{"] ++
+         s!"{pad}for (const {loopVar} of {xsStr}) " ++ "{"] ++
           bLines ++
           [s!"{innerPad}{outVar}.push({emitTSExpr (ind + 2) 0 bodyExpr});",
            s!"{pad}" ++ "}",
            s!"{pad}const {name}: readonly {tsTy outElemTy}[] = {outVar};"]
       | .filter =>
         [s!"{pad}const {outVar}: {tsTy elemTy}[] = [];",
-         s!"{pad}for (const {binder} of {xsStr}) " ++ "{"] ++
+         s!"{pad}for (const {loopVar} of {xsStr}) " ++ "{"] ++
           bLines ++
           [s!"{innerPad}if ({emitTSExpr (ind + 2) 0 bodyExpr}) " ++ "{",
-           s!"{inner2}{outVar}.push({binder});",
+           s!"{inner2}{outVar}.push({loopVar});",
            s!"{innerPad}" ++ "}",
            s!"{pad}" ++ "}",
            s!"{pad}const {name}: readonly {tsTy elemTy}[] = {outVar};"]
       | .any =>
         [s!"{pad}let {name} = false;",
-         s!"{pad}for (const {binder} of {xsStr}) " ++ "{"] ++
+         s!"{pad}for (const {loopVar} of {xsStr}) " ++ "{"] ++
           bLines ++
           [s!"{innerPad}if ({emitTSExpr (ind + 2) 0 bodyExpr}) " ++ "{",
            s!"{inner2}{name} = true;",
@@ -290,7 +266,7 @@ mutual
            s!"{pad}" ++ "}"]
       | .all =>
         [s!"{pad}let {name} = true;",
-         s!"{pad}for (const {binder} of {xsStr}) " ++ "{"] ++
+         s!"{pad}for (const {loopVar} of {xsStr}) " ++ "{"] ++
           bLines ++
           [s!"{innerPad}if (!{emitTSExpr (ind + 2) 80 bodyExpr}) " ++ "{",
            s!"{inner2}{name} = false;",
@@ -299,10 +275,10 @@ mutual
            s!"{pad}" ++ "}"]
       | .find =>
         [s!"{pad}let {name}: {tsTy elemTy} | null = null;",
-         s!"{pad}for (const {binder} of {xsStr}) " ++ "{"] ++
+         s!"{pad}for (const {loopVar} of {xsStr}) " ++ "{"] ++
           bLines ++
           [s!"{innerPad}if ({emitTSExpr (ind + 2) 0 bodyExpr}) " ++ "{",
-           s!"{inner2}{name} = {binder};",
+           s!"{inner2}{name} = {loopVar};",
            s!"{inner2}break;",
            s!"{innerPad}" ++ "}",
            s!"{pad}" ++ "}"]
@@ -366,21 +342,28 @@ mutual
             bindLine ++
             emitTSBlock (ind + 2) tgt someBlk ++
             [s!"{pad}" ++ "}"]
-    | .matchEnumTail _ scrut arms =>
+    | .matchEnumTail ename scrut arms =>
       let pad := indentStr ind
       let casePad := indentStr (ind + 2)
       let bodyPad := indentStr (ind + 4)
-      let sStr := emitTSExpr ind 0 scrut
+      let sStr :=
+        match scrut with
+        | .enumLit _ _ => s!"{emitTSExpr ind 0 scrut} as {ename}"
+        | _ => emitTSExpr ind 0 scrut
       let armLines := arms.flatMap fun (variant, blk) =>
         match tgt with
         | .ret =>
           [s!"{casePad}case {quoteStr variant}: " ++ "{"] ++
             emitTSBlock (ind + 4) .ret blk ++
             [s!"{casePad}" ++ "}"]
-        | .assign _ =>
-          [s!"{casePad}case {quoteStr variant}: " ++ "{"] ++
-            emitTSBlock (ind + 4) tgt blk ++
-            [s!"{bodyPad}break;", s!"{casePad}" ++ "}"]
+        | .assign v =>
+          if isSelfAssignTS v blk then
+            [s!"{casePad}case {quoteStr variant}: " ++ "{",
+             s!"{bodyPad}break;", s!"{casePad}" ++ "}"]
+          else
+            [s!"{casePad}case {quoteStr variant}: " ++ "{"] ++
+              emitTSBlock (ind + 4) tgt blk ++
+              [s!"{bodyPad}break;", s!"{casePad}" ++ "}"]
       [s!"{pad}switch ({sStr}) " ++ "{"] ++
         armLines ++
         [s!"{pad}" ++ "}"]
@@ -388,12 +371,13 @@ mutual
   private partial def emitTSBlock (ind : Nat) (tgt : TSTarget) : KBlock → List String
     | .mk binds tail =>
       match tgt, binds.reverse, tail with
-      | .ret, (.letFold name accTy _ xs init accBinder itemBinder stepBlk) :: restRev, .expr (.var retName _) =>
+      | .ret, (.letFold name accTy _ xs init accBinder itemBinder itemUsed stepBlk) :: restRev, .expr (.var retName _) =>
         if name == retName then
           let pad := indentStr ind
+          let loopVar := if itemUsed then itemBinder else if itemBinder.startsWith "_" then itemBinder else s!"_{itemBinder}"
           (restRev.reverse.flatMap (emitTSBind ind)) ++
             [s!"{pad}let {accBinder}: {tsTy accTy} = {emitTSExpr ind 0 init};",
-             s!"{pad}for (const {itemBinder} of {emitTSExpr ind 0 xs}) " ++ "{"] ++
+             s!"{pad}for (const {loopVar} of {emitTSExpr ind 0 xs}) " ++ "{"] ++
             emitTSBlock (ind + 2) (.assign accBinder) stepBlk ++
             [s!"{pad}" ++ "}",
              s!"{pad}return {accBinder};"]
@@ -440,13 +424,15 @@ def emitTypeScript (m : KModule) : String := Id.run do
       "// produce bit-identical results without silent float64 precision loss.\n" ++
       "const MAX_INT53 = 9007199254740991;\nconst MIN_INT53 = -9007199254740991;"
     ]
-    if usesClamp then
+    if usesClamp || usesMul then
       helpers := helpers ++ [
-        "/** Clamp an integer to safe Int53 bounds and canonicalize IEEE-754 -0 to 0. */\n" ++
+        "/** Clamp a number to safe Int53 integer bounds and canonicalize IEEE-754 -0/NaN/Infinity. */\n" ++
         "function clampInt53(n: number): number {\n" ++
-        "  if (n > MAX_INT53) return MAX_INT53;\n" ++
-        "  if (n < MIN_INT53) return MIN_INT53;\n" ++
-        "  return n === 0 ? 0 : n;\n" ++
+        "  if (!Number.isFinite(n)) return n > 0 ? MAX_INT53 : n < 0 ? MIN_INT53 : 0;\n" ++
+        "  const t = Math.trunc(n);\n" ++
+        "  if (t > MAX_INT53) return MAX_INT53;\n" ++
+        "  if (t < MIN_INT53) return MIN_INT53;\n" ++
+        "  return t === 0 ? 0 : t;\n" ++
         "}"
       ]
     if usesAdd then
@@ -463,11 +449,13 @@ def emitTypeScript (m : KModule) : String := Id.run do
       helpers := helpers ++ [
         "// Use BigInt for the intermediate product because multiplying two Int53 numbers\n" ++
         "// can reach ~2^106, where float64 silently rounds low bits before clamping.\n" ++
+        "// Inputs are normalized through clampInt53 first so non-integer or non-finite\n" ++
+        "// JavaScript numbers can never trigger an uncaught RangeError from BigInt().\n" ++
         "const MAX_INT53_BIG = 9007199254740991n;\n" ++
         "const MIN_INT53_BIG = -9007199254740991n;\n\n" ++
         "/** Exact saturating Int53 multiplication matching Lean KernelIR semantics. */\n" ++
         "function satMul(a: number, b: number): number {\n" ++
-        "  const p = BigInt(a) * BigInt(b);\n" ++
+        "  const p = BigInt(clampInt53(a)) * BigInt(clampInt53(b));\n" ++
         "  if (p > MAX_INT53_BIG) return MAX_INT53;\n" ++
         "  if (p < MIN_INT53_BIG) return MIN_INT53;\n" ++
         "  return Number(p);\n" ++

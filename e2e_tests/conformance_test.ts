@@ -19,7 +19,7 @@ import { fileRouter } from "@/integrations/fetch.ts";
 import { generateContract } from "@/contract/index.ts";
 import { renderFastApi, renderPythonClient } from "@/python/index.ts";
 import { renderAxum, renderRustClient } from "@/rust/index.ts";
-import { generateTypes } from "@/tsgen/mod.ts";
+import { generateTypes } from "@/tsgen/generate.ts";
 
 import {
   conformance,

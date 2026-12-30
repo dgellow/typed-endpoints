@@ -15,8 +15,7 @@
  * @module
  */
 
-import type { JsonSchema } from "../tsgen/extract.ts";
-import type { Contract } from "./index.ts";
+import type { Contract, JsonSchema } from "./model.ts";
 import { withoutCase } from "./caseless.ts";
 import { type Check, CHECKS, withoutConstraintParts } from "./checks.ts";
 

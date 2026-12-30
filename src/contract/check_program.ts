@@ -17,8 +17,8 @@
  * @module
  */
 
-import { caseless } from "../contract/caseless.ts";
-import type { Check, LengthWords } from "../contract/checks.ts";
+import { caseless } from "./caseless.ts";
+import type { Check, LengthWords } from "./checks.ts";
 import {
   zodCheckInstances,
   zodConfig,

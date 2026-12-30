@@ -13,11 +13,13 @@
 const MAX_INT53 = 9007199254740991;
 const MIN_INT53 = -9007199254740991;
 
-/** Clamp an integer to safe Int53 bounds and canonicalize IEEE-754 -0 to 0. */
+/** Clamp a number to safe Int53 integer bounds and canonicalize IEEE-754 -0/NaN/Infinity. */
 function clampInt53(n: number): number {
-  if (n > MAX_INT53) return MAX_INT53;
-  if (n < MIN_INT53) return MIN_INT53;
-  return n === 0 ? 0 : n;
+  if (!Number.isFinite(n)) return n > 0 ? MAX_INT53 : n < 0 ? MIN_INT53 : 0;
+  const t = Math.trunc(n);
+  if (t > MAX_INT53) return MAX_INT53;
+  if (t < MIN_INT53) return MIN_INT53;
+  return t === 0 ? 0 : t;
 }
 
 /** Saturating Int53 addition matching Lean KernelIR semantics. */
@@ -446,7 +448,7 @@ export function append_ledger(inp: AppendLedgerInput): readonly LedgerEntry[] {
     return inp.ledger;
   }
   const key: string = inp.commit_key;
-  const new_entry = {
+  const new_entry: LedgerEntry = {
     commit_key: key,
     step_name: inp.step_name,
   };
@@ -614,7 +616,7 @@ export function evaluate_create(inp: CreateEvalInput): CreateEvalOutput {
         step_name: inp.step_name,
         max_entries: inp.max_ledger_entries,
       });
-      const created_state = {
+      const created_state: BasisState = {
         revision: INITIAL_REVISION,
         phase: inp.created_phase,
         basis_id: inp.created_basis_id,
@@ -692,7 +694,7 @@ function evaluate_capture_facts(inp: CaptureFactsInput): CaptureEvalOutput {
     const ifp: string = inp.req.in_flight_phase;
     if (ifp !== inp.synced.phase) {
       const next_rev = satAdd(inp.synced.revision, ONE);
-      const locked_state = {
+      const locked_state: BasisState = {
         ...inp.synced,
         revision: next_rev,
         phase: ifp,
@@ -905,7 +907,7 @@ export function evaluate_restore_in_flight(inp: RestoreInFlightInput): RestoreIn
     basis_epoch: adv.basis_epoch,
     facts: adv.facts,
   } : cur;
-  const restored_state = {
+  const restored_state: BasisState = {
     ...synced,
     revision: satAdd(synced.revision, ONE),
     phase: pre_phase,
@@ -1309,7 +1311,7 @@ function commit_apply_absent(inp: CommitApplyInput): CommitApplyOutput {
       step_name: inp.step_name,
       max_entries: inp.max_ledger_entries,
     });
-    const committed = {
+    const committed: BasisState = {
       revision: satAdd(inp.working_state.revision, ONE),
       phase: resolved_phase,
       basis_id: resolved_basis_id,
@@ -1378,7 +1380,7 @@ export function evaluate_abandon(inp: AbandonEvalInput): AbandonEvalOutput {
     };
   }
   const cur: BasisState = inp.current;
-  const abandoned_state = {
+  const abandoned_state: BasisState = {
     ...cur,
     revision: satAdd(cur.revision, ONE),
     phase: inp.terminal_phase,

@@ -19,7 +19,7 @@ import {
   protocol,
   type StepExecutor,
 } from "../src/protocol/index.ts";
-import { generateProtocolTypes } from "../src/protocol/typegen.ts";
+import { generateProtocolTypes } from "../src/tsgen/protocol.ts";
 
 // =============================================================================
 // Fresh Handlers (the actual endpoint definitions)

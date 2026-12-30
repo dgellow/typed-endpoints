@@ -2,7 +2,7 @@
  * Zod schema → TypeScript type text.
  *
  * Thin facade over the IR pipeline (`ir.ts` → `plan.ts` → `format.ts`) for
- * callers that convert one schema at a time (`protocol/typegen.ts`, unit
+ * callers that convert one schema at a time (`tsgen/protocol.ts`, unit
  * tests). Whole-API generation in `extract.ts` / `generate.ts` uses the
  * `TsTypeGraph` arena directly so shared types are deduplicated and formatted
  * across the entire API.

@@ -3,7 +3,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { generateContract } from "../contract/index.ts";
-import { generateOpenApiSpec } from "./openapi.ts";
+import { generateOpenApiSpec } from "../contract/openapi.ts";
 import {
   createCapabilityMint,
   definePolicy,

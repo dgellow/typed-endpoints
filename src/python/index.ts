@@ -16,9 +16,8 @@
 
 import { writeFile } from "node:fs/promises";
 
-import { generateContract } from "../contract/index.ts";
+import { generateContract, type RouteOptions } from "../contract/index.ts";
 import type { UnportableChecks } from "../contract/checks.ts";
-import type { RouteOptions } from "../tsgen/generate.ts";
 import { renderPythonClient } from "./client.ts";
 import { renderFastApi } from "./fastapi.ts";
 

@@ -9,18 +9,18 @@
  */
 
 import type { ZodType } from "zod";
-import { fileUrlOf } from "../core/routes.ts";
-import { denoEval, isDeno } from "../core/runtime.ts";
-import type { Protocol } from "./types.ts";
-import { isFieldMapping } from "./mapping.ts";
-import { protocolOfModule, topologicalSort } from "./dsl.ts";
+import { fileUrlOf, runSubprocessExtraction } from "../core/routes.ts";
+import { isDeno } from "../core/runtime.ts";
+import type { Protocol } from "../protocol/types.ts";
+import { isFieldMapping } from "../protocol/mapping.ts";
+import { protocolOfModule, topologicalSort } from "../protocol/dsl.ts";
 import { isOptionalField, zodDef, zodType } from "../core/zod_internals.ts";
 import {
   isIdentifier,
   propertyKey,
   TypeDeclarations,
   zodToTypeString,
-} from "../tsgen/zod.ts";
+} from "./zod.ts";
 
 // =============================================================================
 // Helpers
@@ -327,6 +327,18 @@ export function generateProtocolTypes(proto: Protocol<string, any>): string {
  * @param config Optional path to deno.json config (for import map resolution)
  * @returns Generated TypeScript source string
  */
+/** Internal in-process loader invoked directly on Node/Bun or inside the Deno subprocess. */
+export async function generateProtocolTypesInProcess(
+  protocolUrl: string,
+  protocolModulePath: string,
+): Promise<string> {
+  const proto = protocolOfModule(
+    await import(protocolUrl),
+    protocolModulePath,
+  );
+  return generateProtocolTypes(proto) + "\n";
+}
+
 export async function generateProtocolTypesFromModule(
   protocolModulePath: string,
   config?: string,
@@ -334,33 +346,16 @@ export async function generateProtocolTypesFromModule(
   const protocolUrl = await fileUrlOf(protocolModulePath);
 
   if (!isDeno()) {
-    const proto = protocolOfModule(
-      await import(protocolUrl),
+    return await generateProtocolTypesInProcess(
+      protocolUrl,
       protocolModulePath,
     );
-    return generateProtocolTypes(proto) + "\n";
   }
 
-  const typegenUrl = new URL("./typegen.ts", import.meta.url).href;
-  const dslUrl = new URL("./dsl.ts", import.meta.url).href;
-  const script = `
-    const { generateProtocolTypes } = await import("${typegenUrl}");
-    const { protocolOfModule } = await import("${dslUrl}");
-    try {
-      const proto = protocolOfModule(await import(Deno.args[0]), Deno.args[1]);
-      console.log(generateProtocolTypes(proto));
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
-      Deno.exit(1);
-    }
-  `;
-
-  const { code, stdout, stderr } = await denoEval(config, script, [
-    protocolUrl,
-    protocolModulePath,
-  ]);
-  if (code !== 0) {
-    throw new Error(stderr);
-  }
-  return stdout;
+  return await runSubprocessExtraction<string>(
+    new URL("./protocol.ts", import.meta.url).href,
+    "generateProtocolTypesInProcess",
+    config,
+    [protocolUrl, protocolModulePath],
+  );
 }

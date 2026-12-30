@@ -20,7 +20,7 @@ import {
   type SuccessBody,
 } from "@/client/index.ts";
 import { fileRouter } from "@/integrations/fetch.ts";
-import { generateTypes } from "@/tsgen/mod.ts";
+import { generateTypes } from "@/tsgen/generate.ts";
 
 import { type Api, routes } from "./fixtures/nested/api.generated.ts";
 

@@ -9,7 +9,6 @@ import {
   createDuplexClientPeer,
   createDuplexServerHub,
   createInMemoryDuplexSocketPair,
-  createTextDeltaBatcher,
   defineDuplexProtocol,
   DUPLEX_CLOSE_CODES,
   DuplexDisconnectError,
@@ -18,8 +17,6 @@ import {
   durableOutbox,
   ephemeralRpc,
   exceedsUtf8Bytes,
-  formatDuplexFuzzReport,
-  fuzzDuplexProtocol,
   parseDuplexInboundFrame,
   prepareDuplexOutboundFrame,
   PriorityReplayBuffer,
@@ -809,28 +806,24 @@ Deno.test("duplex PriorityReplayBuffer interior eviction, pre-welcome barrier, c
     // seq=2 (step - structural), seq=3 (stderr - low priority, WILL BE EVICTED IN INTERIOR!),
     // seq=4 (text_delta - WILL BE EVICTED IN INTERIOR!), seq=5..8 (steps - structural).
     // Buffer retains [seq=2, seq=5, seq=6, seq=7, seq=8] -> minBufferedSeq=2, interior gap 3..4!
-    const batcher = createTextDeltaBatcher<
-      z.infer<typeof StreamEventPayloadSchema>
-    >({
-      emit: (ev) => {
-        activeTurn.emitEvent((seq) => ({
-          type: "turn_event",
-          turnId: "turn_1",
-          epoch: 1,
-          seq,
-          event: ev,
-        }));
-      },
-    });
-    batcher.push({ type: "step", stepIndex: 0, name: "s0" }); // seq 2
-    batcher.push({ type: "stderr", line: "noise" }); // seq 3 (evicted)
-    batcher.push({ type: "text_delta", stepIndex: 1, text: "hel" });
-    batcher.push({ type: "text_delta", stepIndex: 1, text: "lo" }); // merged & flushed before step -> seq 4 (evicted)
-    batcher.push({ type: "step", stepIndex: 1, name: "s1" }); // seq 5
-    batcher.push({ type: "step", stepIndex: 2, name: "s2" }); // seq 6
-    batcher.push({ type: "step", stepIndex: 3, name: "s3" }); // seq 7
-    batcher.push({ type: "step", stepIndex: 4, name: "s4" }); // seq 8
-    batcher.flush();
+    const emitTurnEvent = (
+      ev: z.infer<typeof StreamEventPayloadSchema>,
+    ): void => {
+      activeTurn.emitEvent((seq) => ({
+        type: "turn_event",
+        turnId: "turn_1",
+        epoch: 1,
+        seq,
+        event: ev,
+      }));
+    };
+    emitTurnEvent({ type: "step", stepIndex: 0, name: "s0" }); // seq 2
+    emitTurnEvent({ type: "stderr", line: "noise" }); // seq 3 (evicted)
+    emitTurnEvent({ type: "text_delta", stepIndex: 1, text: "hello" }); // seq 4 (evicted)
+    emitTurnEvent({ type: "step", stepIndex: 1, name: "s1" }); // seq 5
+    emitTurnEvent({ type: "step", stepIndex: 2, name: "s2" }); // seq 6
+    emitTurnEvent({ type: "step", stepIndex: 3, name: "s3" }); // seq 7
+    emitTurnEvent({ type: "step", stepIndex: 4, name: "s4" }); // seq 8
 
     assertEquals(activeTurn.minBufferedSeq, 2);
     assertEquals(activeTurn.bufferedCount, 5);
@@ -1082,13 +1075,34 @@ Deno.test("duplex durableOutbox (post-persistence ack + unsolicited post-restart
   }
 });
 
-Deno.test("fuzzDuplexProtocol: 30 adversarial walks across drops, priority eviction, 4001..4006 faults, rolling v1 downgrade, childRpc dedup, and durableOutbox restarts", async () => {
-  const report = await fuzzDuplexProtocol({
-    protocol: TestDuplexProtocol,
-    seed: 0x0600_f022,
-    walks: 30,
-    stepsPerWalk: 12,
-    runWalk: async (ctx) => {
+Deno.test("duplex adversarial walks: 30 seeded walks across drops, priority eviction, 4001..4006 faults, rolling v1 downgrade, childRpc dedup, and durableOutbox restarts", async () => {
+  const walks = 30;
+  let rngState = 0x0600_f022 >>> 0;
+  const nextUint32 = (): number => {
+    rngState ^= rngState << 13;
+    rngState ^= rngState >>> 17;
+    rngState ^= rngState << 5;
+    return rngState >>> 0;
+  };
+  const rng = {
+    nextInt: (maxExclusive: number) =>
+      maxExclusive <= 1 ? 0 : nextUint32() % maxExclusive,
+  };
+  const faultCounts: Record<string, number> = {};
+  const findings: Array<{ walk: number; fault: string; detail: string }> = [];
+
+  for (let walk = 0; walk < walks; walk++) {
+    const ctx = {
+      walk,
+      rng,
+      recordFault(kind: string) {
+        faultCounts[kind] = (faultCounts[kind] ?? 0) + 1;
+      },
+      fail(fault: string, detail: string) {
+        findings.push({ walk, fault, detail });
+      },
+    };
+    {
       let nowMs = 10_000_000 + ctx.walk * 100_000;
       let shouldFailPersist = ctx.rng.nextInt(2) === 0;
       const persistedOutbox = new Map<string, string>();
@@ -1485,13 +1499,13 @@ Deno.test("fuzzDuplexProtocol: 30 adversarial walks across drops, priority evict
         peer.close();
         hub.close();
       }
-    },
-  });
+    }
+  }
 
-  assertEquals(report.findings, [], formatDuplexFuzzReport(report));
-  assert(report.faultCounts.priority_eviction_burst === 30);
-  assert(report.faultCounts.durable_outbox_retry_and_restart === 30);
-  assert(report.faultCounts.event_loop_stall_vs_timeout_4006 === 30);
+  assertEquals(findings, []);
+  assertEquals(faultCounts.priority_eviction_burst, 30);
+  assertEquals(faultCounts.durable_outbox_retry_and_restart, 30);
+  assertEquals(faultCounts.event_loop_stall_vs_timeout_4006, 30);
 });
 
 Deno.test("duplex (DuplexFixed Theorem 10): tail priority eviction & in-RTT replaySync barrier avoid false 4005", async () => {
@@ -2240,7 +2254,7 @@ Deno.test("duplex (review hardening Finding 4): rejects skipped-replay loophole 
   }
 });
 
-Deno.test("duplex (second-pass hardening C1/H2/M3): legacy hello without min/maxBufferedSeq preserves frames, replaySync version/Live/monotonic guards, and validateOutbound default handling", async () => {
+Deno.test("duplex hardening: legacy hello without min/maxBufferedSeq preserves frames, replaySync version/Live/monotonic guards, and validateOutbound default handling", async () => {
   // C1: Legacy protocol whose `hello` activeTurns only transmits `{ id, epoch, lastSeq }`
   // (omitting optional `minBufferedSeq` / `maxBufferedSeq`) MUST NOT drop unacked buffered
   // events or terminal complete frames on reconnect!
@@ -2757,4 +2771,401 @@ Deno.test("duplex (second-pass hardening C1/H2/M3): legacy hello without min/max
       assertInstanceOf(badReject.error, DuplexVersionError);
     }
   }
+});
+
+Deno.test("duplex runtime: prototype keys, replay monotonicity, post-terminal emits, and welcome replay fail closed", async () => {
+  // 1. Object.prototype frame types never crash parseDuplexInboundFrame or prepareDuplexOutboundFrame.
+  for (const protoKey of ["toString", "constructor", "valueOf", "__proto__"]) {
+    const parsed = parseDuplexInboundFrame(
+      TestDuplexProtocol.clientToServer,
+      JSON.stringify({ type: protoKey }),
+    );
+    assertEquals(parsed.ok, false);
+    if (!parsed.ok) {
+      assertEquals(parsed.reason, "unknown_type");
+    }
+    const prepared = prepareDuplexOutboundFrame(
+      TestDuplexProtocol.clientToServer,
+      { type: protoKey } as never,
+    );
+    assertEquals(prepared.ok, false);
+  }
+
+  // 2. PriorityReplayBuffer enforces positive safe-int seq, strict monotonicity even after ack drain, and safe ackedSeq.
+  const buf = new PriorityReplayBuffer<{ readonly n: number }>({
+    maxFrames: 4,
+  });
+  let threw = false;
+  try {
+    buf.push(0, { n: 0 });
+  } catch {
+    threw = true;
+  }
+  assertEquals(threw, true);
+  buf.push(5, { n: 5 });
+  threw = false;
+  try {
+    buf.ack(Number.NaN);
+  } catch {
+    threw = true;
+  }
+  assertEquals(threw, true);
+  assertEquals(buf.size, 1);
+  assertEquals(buf.ack(5), 0);
+  threw = false;
+  try {
+    buf.push(3, { n: 3 });
+  } catch {
+    threw = true;
+  }
+  assertEquals(threw, true);
+  buf.push(6, { n: 6 });
+  assertEquals(buf.size, 1);
+
+  // 3. Stream ID "toString" in ackedStreamSeqs does NOT wipe buffered frames via Object.prototype lookup,
+  //    and post-terminal emits throw DuplexProtocolError.
+  const replayedSeqs: number[] = [];
+  let peerMessages = 0;
+  const peer = createDuplexClientPeer({
+    protocol: TestDuplexProtocol,
+    enableWatchdogTimer: false,
+    onMessage: () => {
+      peerMessages += 1;
+    },
+  });
+  const turn = peer.openStream("turns", {
+    id: "toString",
+    epoch: 1,
+    metadata: undefined,
+  });
+  turn.emitEvent((seq) => ({
+    type: "turn_event",
+    turnId: "toString",
+    epoch: 1,
+    seq,
+    event: { type: "init", model: "m" },
+  }));
+  turn.emitComplete((seq) => ({
+    type: "turn_complete",
+    turnId: "toString",
+    epoch: 1,
+    seq,
+    output: "done",
+  }));
+  let postTermThrew = false;
+  try {
+    turn.emitEvent((seq) => ({
+      type: "turn_event",
+      turnId: "toString",
+      epoch: 1,
+      seq,
+      event: { type: "init", model: "m2" },
+    }));
+  } catch {
+    postTermThrew = true;
+  }
+  assertEquals(postTermThrew, true);
+
+  const pair1 = createInMemoryDuplexSocketPair({
+    filterClientToServer: (raw) => {
+      const parsed = JSON.parse(raw) as { type?: string; seq?: number };
+      if (parsed.type === "turn_event" || parsed.type === "turn_complete") {
+        replayedSeqs.push(parsed.seq ?? -1);
+      }
+      return true;
+    },
+  });
+  peer.attachSocket(pair1.client, () => ({
+    type: "hello",
+    protocolVersion: 2,
+    peerId: "p-proto",
+    activeTurns: [],
+  }));
+  pair1.server.send(
+    JSON.stringify({
+      type: "welcome",
+      protocolVersion: 2,
+      peerId: "p-proto",
+      ackedTurnSeqs: {},
+      staleTurnIds: [],
+      staleBuildIds: [],
+    }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(peer.isWelcomed(), true);
+  assertEquals(replayedSeqs, [1, 2]);
+  peer.close();
+
+  // 4. Failing sendRaw during welcome replay synchronously detaches activeSocket so queued frames
+  //    arriving before an async WebSocket "close" event are ignored.
+  let throwOnReplay = false;
+  let asyncClosedCode: number | undefined;
+  const messageListeners: Array<(ev: { data: unknown }) => void> = [];
+  const asyncStubSocket = {
+    readyState: 1,
+    send(_data: string) {
+      if (throwOnReplay) throw new Error("boom during replay");
+    },
+    close(code?: number, reason?: string) {
+      asyncClosedCode = code;
+      // Intentionally do NOT fire "close" synchronously (mirrors real WebSocket CLOSING state).
+      void reason;
+    },
+    addEventListener(
+      type: "message" | "close" | "error",
+      cb:
+        | ((ev: { data: unknown }) => void)
+        | ((ev: { code?: number; reason?: string }) => void)
+        | ((ev: unknown) => void),
+    ) {
+      if (type === "message") {
+        messageListeners.push(cb as (ev: { data: unknown }) => void);
+      }
+    },
+  };
+  const emitStubMessage = (frame: unknown): void => {
+    const raw = JSON.stringify(frame);
+    for (const cb of messageListeners) {
+      cb({ data: raw });
+    }
+  };
+  const peerFail = createDuplexClientPeer({
+    protocol: TestDuplexProtocol,
+    enableWatchdogTimer: false,
+    onMessage: () => {
+      peerMessages += 1;
+    },
+  });
+  const sFail = peerFail.openStream("turns", {
+    id: "t-fail",
+    epoch: 1,
+    metadata: undefined,
+  });
+  sFail.emitEvent((seq) => ({
+    type: "turn_event",
+    turnId: "t-fail",
+    epoch: 1,
+    seq,
+    event: { type: "init", model: "m" },
+  }));
+  peerFail.attachSocket(asyncStubSocket, () => ({
+    type: "hello",
+    protocolVersion: 2,
+    peerId: "p-fail",
+    activeTurns: [],
+  }));
+  await Promise.resolve();
+  throwOnReplay = true;
+  const messagesBefore = peerMessages;
+  emitStubMessage({
+    type: "welcome",
+    protocolVersion: 2,
+    peerId: "p-fail",
+    ackedTurnSeqs: {},
+    staleTurnIds: [],
+    staleBuildIds: [],
+  });
+  // Queued frame arrives before the async "close" event fires: MUST be ignored!
+  emitStubMessage({ type: "ping", ts: 123 });
+  assertEquals(peerFail.isWelcomed(), false);
+  assertEquals(peerMessages, messagesBefore);
+  assertEquals(asyncClosedCode, DUPLEX_CLOSE_CODES.INVALID_FRAME);
+  peerFail.close();
+
+  // 5. Hub rejects untrusted {"type":"toString"}, non-safe-int, and MAX_SAFE_INTEGER
+  //    hello reattach watermarks with INVALID_FRAME, cleans up idle/failed sessions,
+  //    and defineDuplexProtocol rejects unknown catalog references at definition time.
+  let badDefThrew = false;
+  try {
+    defineDuplexProtocol({
+      name: "BadCatalogRefProto",
+      minVersion: 1,
+      maxVersion: 1,
+      clientToServer: {
+        hello: {
+          schema: z.strictObject({
+            type: z.literal("hello"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+          }),
+        },
+      },
+      serverToClient: {
+        welcome: {
+          schema: z.strictObject({
+            type: z.literal("welcome"),
+            protocolVersion: z.number().int().positive(),
+            peerId: z.string().min(1),
+          }),
+        },
+      },
+      handshake: {
+        helloType: "hello",
+        welcomeType: "welcome",
+        extractHello: (h) => ({
+          protocolVersion: h.protocolVersion,
+          peerId: h.peerId,
+        }),
+        extractWelcome: (w) => ({
+          protocolVersion: w.protocolVersion,
+          peerId: w.peerId,
+        }),
+      },
+      operations: {
+        broken: ephemeralRpc({
+          requestType: "does_not_exist" as never,
+          responseType: "hello",
+          getRequestId: () => "1",
+          getResponseId: () => "1",
+        }),
+      },
+    });
+  } catch {
+    badDefThrew = true;
+  }
+  assertEquals(badDefThrew, true);
+
+  const LooseHelloProto = defineDuplexProtocol({
+    name: "LooseHelloProto",
+    minVersion: 1,
+    maxVersion: 1,
+    clientToServer: {
+      hello: {
+        schema: z.strictObject({
+          type: z.literal("hello"),
+          protocolVersion: z.number().int().positive(),
+          peerId: z.string().min(1),
+          lastSeq: z.number(),
+        }),
+      },
+      work_event: {
+        schema: z.strictObject({
+          type: z.literal("work_event"),
+          id: z.string().min(1),
+          seq: z.number().int().positive(),
+        }),
+      },
+      work_complete: {
+        schema: z.strictObject({
+          type: z.literal("work_complete"),
+          id: z.string().min(1),
+          seq: z.number().int().positive(),
+        }),
+      },
+      work_error: {
+        schema: z.strictObject({
+          type: z.literal("work_error"),
+          id: z.string().min(1),
+          seq: z.number().int().positive(),
+          message: z.string(),
+        }),
+      },
+    },
+    serverToClient: {
+      welcome: {
+        schema: z.strictObject({
+          type: z.literal("welcome"),
+          protocolVersion: z.number().int().positive(),
+          peerId: z.string().min(1),
+        }),
+      },
+      work_dispatch: {
+        schema: z.strictObject({
+          type: z.literal("work_dispatch"),
+          id: z.string().min(1),
+        }),
+      },
+      work_ack: {
+        schema: z.strictObject({
+          type: z.literal("work_ack"),
+          id: z.string().min(1),
+          seq: z.number().int().nonnegative(),
+        }),
+      },
+    },
+    handshake: {
+      helloType: "hello",
+      welcomeType: "welcome",
+      extractHello: (h) => ({
+        protocolVersion: h.protocolVersion,
+        peerId: h.peerId,
+        activeStreams: {
+          work: [{ id: "s1", lastSeq: h.lastSeq }],
+        },
+      }),
+      extractWelcome: (w) => ({
+        protocolVersion: w.protocolVersion,
+        peerId: w.peerId,
+      }),
+    },
+    operations: {
+      work: resumableStream({
+        requestType: "work_dispatch",
+        eventType: "work_event",
+        completeType: "work_complete",
+        errorType: "work_error",
+        ackType: "work_ack",
+        getRequestMeta: () => ({ id: "s1" }),
+        getEventMeta: () => ({ id: "s1", seq: 1 }),
+        getCompleteMeta: () => ({ id: "s1", seq: 1 }),
+        getErrorMeta: () => ({ id: "s1", seq: 1, message: "e" }),
+        getAckMeta: () => ({ id: "s1", seq: 1 }),
+        makeAck: (id, seq) => ({
+          type: "work_ack" as const,
+          id,
+          seq,
+        }),
+      }),
+    },
+  });
+  let connectedCount = 0;
+  const hub = createDuplexServerHub({
+    protocol: LooseHelloProto,
+    buildWelcome: ({ peerId, negotiatedVersion }) => ({
+      type: "welcome" as const,
+      protocolVersion: negotiatedVersion,
+      peerId,
+    }),
+    onPeerConnected: () => {
+      connectedCount += 1;
+    },
+  });
+  let protoCloseCode: number | undefined;
+  const pProto = createInMemoryDuplexSocketPair();
+  pProto.client.addEventListener("close", (ev) => {
+    protoCloseCode = ev.code;
+  });
+  hub.attachSocket({ peerId: "bad-proto", meta: undefined }, pProto.server);
+  pProto.client.send(JSON.stringify({ type: "toString" }));
+  await Promise.resolve();
+  assertEquals(protoCloseCode, DUPLEX_CLOSE_CODES.INVALID_FRAME);
+  assertEquals(hub.getPeerSession("bad-proto"), null);
+
+  for (
+    const [peerId, lastSeq] of [
+      ["bad-seq-float", 1.5],
+      ["bad-seq-max", Number.MAX_SAFE_INTEGER],
+    ] as const
+  ) {
+    let badSeqCloseCode: number | undefined;
+    const pBadSeq = createInMemoryDuplexSocketPair();
+    pBadSeq.client.addEventListener("close", (ev) => {
+      badSeqCloseCode = ev.code;
+    });
+    hub.attachSocket({ peerId, meta: undefined }, pBadSeq.server);
+    pBadSeq.client.send(
+      JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        peerId,
+        lastSeq,
+      }),
+    );
+    await Promise.resolve();
+    assertEquals(badSeqCloseCode, DUPLEX_CLOSE_CODES.INVALID_FRAME);
+    assertEquals(hub.getPeerSession(peerId), null);
+  }
+  assertEquals(connectedCount, 0);
+  hub.close();
 });

@@ -21,7 +21,7 @@
  */
 
 import { z } from "zod";
-import { apiPathToTemplate, deriveOperationId } from "../core/routes.ts";
+import { apiPathToTemplate, deriveOperationId } from "../core/route_paths.ts";
 import type {
   DeclaredHeaders,
   DeclaredResponse,

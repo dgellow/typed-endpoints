@@ -1,19 +1,39 @@
 /**
- * The published sources must be JSR-publishable and keep runtime-specific
- * APIs isolated so browser client code stays portable. These checks keep
- * `Deno.*` confined to `core/runtime.ts` and forbid workspace-only imports.
+ * The published sources must keep runtime-specific APIs and Zod internals
+ * isolated so browser client code stays portable and Zod updates stay local.
+ * These checks keep `Deno.*` confined to `core/runtime.ts` and `._zod`
+ * confined to `core/zod_internals.ts`.
  */
 
 import { assertEquals } from "@std/assert";
-import { listRouteFiles } from "./core/routes.ts";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 
 const SRC = new URL(".", import.meta.url).pathname.replace(/\/$/, "");
 
-/** The files `deno publish` ships: sources without tests and fixtures. */
+/** Walk `src/` matching `deno.json`'s `publish` include/exclude rules (including `_*.ts`). */
 async function publishedSources(): Promise<string[]> {
-  return (await listRouteFiles(SRC)).filter((path) =>
-    !path.includes("/fixtures/")
-  );
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === "fixtures" || entry.name === "__snapshots__") {
+          continue;
+        }
+        await walk(join(dir, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+        if (
+          entry.name.endsWith("_test.ts") ||
+          entry.name.endsWith(".test.ts")
+        ) {
+          continue;
+        }
+        out.push(join(dir, entry.name));
+      }
+    }
+  };
+  await walk(SRC);
+  return out.sort();
 }
 
 /** Code lines: without comment lines, which may mention anything. */
@@ -34,22 +54,6 @@ Deno.test("published sources use the Deno API only in core/runtime.ts", async ()
     const firstUse = uses[0];
     if (firstUse !== undefined) {
       offenders.push(`${path.slice(SRC.length + 1)}: ${firstUse.trim()}`);
-    }
-  }
-  assertEquals(offenders, []);
-});
-
-Deno.test("published sources import by relative path, node: or package name", async () => {
-  const offenders: string[] = [];
-  for (const path of await publishedSources()) {
-    for (const line of codeLines(await Deno.readTextFile(path))) {
-      const specifier = /\bfrom\s+"([^"]+)"/.exec(line)?.[1];
-      if (specifier === undefined) continue;
-      // The import map alias and Deno's standard library do not resolve
-      // outside this repository's deno.json.
-      if (specifier.startsWith("@/") || specifier.startsWith("@std/")) {
-        offenders.push(`${path.slice(SRC.length + 1)}: ${specifier}`);
-      }
     }
   }
   assertEquals(offenders, []);

@@ -1,5 +1,43 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { fileUrlOf, listRouteFiles } from "./routes.ts";
+import {
+  filePathToApiPath,
+  fileUrlOf,
+  listRouteFiles,
+  shouldSkipFile,
+} from "./routes.ts";
+
+Deno.test("shouldSkipFile skips dotfiles, underscore-prefixed, and test files", () => {
+  assertEquals(shouldSkipFile(".hidden.ts"), true);
+  assertEquals(shouldSkipFile("_private.ts"), true);
+  assertEquals(shouldSkipFile("users_test.ts"), true);
+  assertEquals(shouldSkipFile("users.test.ts"), true);
+  assertEquals(shouldSkipFile("component_test.tsx"), true);
+  assertEquals(shouldSkipFile("users.ts"), false);
+  assertEquals(shouldSkipFile("component.tsx"), false);
+  assertEquals(shouldSkipFile("testing-utils.ts"), false);
+});
+
+Deno.test("filePathToApiPath converts file routes, index files, groups, and Windows paths", () => {
+  assertEquals(filePathToApiPath("routes/api/users.ts"), "/api/users");
+  assertEquals(filePathToApiPath("routes/api/users.tsx"), "/api/users");
+  assertEquals(filePathToApiPath("routes/api/users/index.ts"), "/api/users");
+  assertEquals(filePathToApiPath("routes/index.ts"), "/");
+  assertEquals(filePathToApiPath("routes/api/(auth)/login.ts"), "/api/login");
+  assertEquals(
+    filePathToApiPath("routes/api/(auth)/(admin)/settings.ts"),
+    "/api/settings",
+  );
+  assertEquals(filePathToApiPath("routes\\api\\users.ts"), "/api/users");
+  assertEquals(filePathToApiPath("routes\\api/users.ts"), "/api/users");
+  assertEquals(
+    filePathToApiPath("/home/user/project/routes/api/users.ts"),
+    "/api/users",
+  );
+  assertEquals(
+    filePathToApiPath("/home/user/project/routes/api/users/[id].ts"),
+    "/api/users/[id]",
+  );
+});
 
 Deno.test("listRouteFiles: sorted, recursive, without tests and private files", async () => {
   const dir = await Deno.makeTempDir();

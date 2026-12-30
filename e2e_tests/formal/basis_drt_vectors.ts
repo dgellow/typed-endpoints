@@ -7,7 +7,7 @@
  * to emit canonical NDJSON vectors consumed by the isolated Rust and Python CI jobs.
  */
 
-import * as bk from "../../src/protocol/basis_kernel_generated.ts";
+import * as bk from "../../src/protocol/server/kernel_generated.ts";
 
 export const BASIS_KERNEL_PUBLIC_FNS = [
   "active_fact_names",

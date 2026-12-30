@@ -1,6 +1,6 @@
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { generateContract } from "@/contract/index.ts";
-import { generateOpenApiSpec } from "@/core/openapi.ts";
+import { generateOpenApiSpec } from "@/contract/openapi.ts";
 import { addProtocolsToSpec } from "@/protocol/openapi.ts";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

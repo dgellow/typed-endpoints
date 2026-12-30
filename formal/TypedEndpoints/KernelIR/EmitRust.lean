@@ -66,30 +66,6 @@ private def isRustCheapCopyExpr : KFlatExpr → Bool
   | .field target _ _ _ => isRustCheapCopyExpr target
   | _ => false
 
-/-- Check whether `target` appears free in a flattened expression (for unused `|_|` binders). -/
-private partial def flatExprUsesVar (target : String) : KFlatExpr → Bool
-  | .var name _ => name == target
-  | .field t _ _ _ => flatExprUsesVar target t
-  | .structLit _ fs => fs.any fun (_, _, fv) => flatExprUsesVar target fv
-  | .structUpdate _ b us => flatExprUsesVar target b || us.any fun (_, _, fv) => flatExprUsesVar target fv
-  | .some v _ => flatExprUsesVar target v
-  | .optionIsSome s => flatExprUsesVar target s
-  | .optionIsNoneOr s _ b p => flatExprUsesVar target s || (b != target && flatExprUsesVar target p)
-  | .optionUnwrapOr s _ f => flatExprUsesVar target s || flatExprUsesVar target f
-  | .optionMapField s _ _ _ => flatExprUsesVar target s
-  | .unary _ e => flatExprUsesVar target e
-  | .bin _ _ a b => flatExprUsesVar target a || flatExprUsesVar target b
-  | .listLen xs | .listHead xs _ | .listLast xs _ => flatExprUsesVar target xs
-  | .listPush xs i _ | .listContains xs i _ => flatExprUsesVar target xs || flatExprUsesVar target i
-  | .listConcat xs ys _ => flatExprUsesVar target xs || flatExprUsesVar target ys
-  | .listAny xs _ b p | .listAll xs _ b p | .listFilter xs _ b p | .listFind xs _ b p =>
-    flatExprUsesVar target xs || (b != target && flatExprUsesVar target p)
-  | .listMap xs _ _ b body =>
-    flatExprUsesVar target xs || (b != target && flatExprUsesVar target body)
-  | .inlineIf c t e _ => flatExprUsesVar target c || flatExprUsesVar target t || flatExprUsesVar target e
-  | .call _ _ a _ => flatExprUsesVar target a
-  | _ => false
-
 /-- Precedence-aware Rust expression emitter. When `owned = true`, inserts `.clone()`
     only for non-`Copy` variable/field references, preventing `clippy::clone_on_copy`.
     Precedence levels: `10` inline `if`, `30` `||`, `40` `&&`, `50` comparisons (`> 50`
@@ -390,7 +366,7 @@ mutual
       [s!"{pad}let {name} = match {emitRustExpr m refVars ind false scrut 0} " ++ "{"] ++
         armLines ++
         [s!"{pad}" ++ "};"]
-    | .letFold name accTy elemTy xs init accBinder itemBinder stepBlk =>
+    | .letFold name accTy elemTy xs init accBinder itemBinder itemUsed stepBlk =>
       let pad := indentStr ind
       let inner := indentStr (ind + 4)
       let needsAnn :=
@@ -400,8 +376,11 @@ mutual
       let initDecl :=
         if needsAnn then s!"{pad}let mut {accBinder}: {rustTy accTy} = {emitRustExpr m refVars ind true init 0};"
         else s!"{pad}let mut {accBinder} = {emitRustExpr m refVars ind true init 0};"
-      let loopPat := if elemTy.isCopyRust then s!"&{itemBinder}" else itemBinder
-      let stepRefVars := if !elemTy.isCopyRust then itemBinder :: refVars else refVars
+      let loopPat :=
+        if !itemUsed then "_"
+        else if elemTy.isCopyRust then s!"&{itemBinder}"
+        else itemBinder
+      let stepRefVars := if itemUsed && !elemTy.isCopyRust then itemBinder :: refVars else refVars
       let stepLines := emitRustBlock m stepRefVars (ind + 8) stepBlk
       [initDecl,
        s!"{pad}for {loopPat} in {emitRustExpr.emitRustRef m refVars ind xs} " ++ "{",
@@ -429,14 +408,17 @@ mutual
          s!"{inner}" ++ "}",
          s!"{inner}{name}.push({pushVal});",
          s!"{pad}" ++ "}"]
-    | .letLoop name _ kind elemTy xs binder bodyBinds bodyExpr =>
+    | .letLoop name _ kind elemTy xs binder binderUsed bodyBinds bodyExpr =>
       let pad := indentStr ind
       let inner := indentStr (ind + 4)
       let inner2 := indentStr (ind + 8)
       let xStr := emitRustExpr m refVars ind false xs 90
       let xRef := emitRustExpr.emitRustRef m refVars ind xs
-      let loopPat := if elemTy.isCopyRust then s!"&{binder}" else binder
-      let loopRefVars := if !elemTy.isCopyRust then binder :: refVars else refVars
+      let loopPat :=
+        if !binderUsed then "_"
+        else if elemTy.isCopyRust then s!"&{binder}"
+        else binder
+      let loopRefVars := if binderUsed && !elemTy.isCopyRust then binder :: refVars else refVars
       let pushBinder := if elemTy.isCopyRust then binder else s!"{binder}.clone()"
       let bLines := bodyBinds.flatMap (emitRustBind m loopRefVars (ind + 4))
       match kind with
@@ -550,7 +532,7 @@ mutual
   private partial def emitRustBlock (m : KModule) (refVars : List String) (ind : Nat) : KBlock → List String
     | .mk binds tail =>
       match binds.reverse, tail with
-      | (.letFold name accTy elemTy xs init accBinder itemBinder stepBlk) :: restRev, .expr (.var retName _) =>
+      | (.letFold name accTy elemTy xs init accBinder itemBinder itemUsed stepBlk) :: restRev, .expr (.var retName _) =>
         if name == retName then
           let pad := indentStr ind
           let inner := indentStr (ind + 4)
@@ -561,8 +543,11 @@ mutual
           let initDecl :=
             if needsAnn then s!"{pad}let mut {accBinder}: {rustTy accTy} = {emitRustExpr m refVars ind true init 0};"
             else s!"{pad}let mut {accBinder} = {emitRustExpr m refVars ind true init 0};"
-          let loopPat := if elemTy.isCopyRust then s!"&{itemBinder}" else itemBinder
-          let stepRefVars := if !elemTy.isCopyRust then itemBinder :: refVars else refVars
+          let loopPat :=
+            if !itemUsed then "_"
+            else if elemTy.isCopyRust then s!"&{itemBinder}"
+            else itemBinder
+          let stepRefVars := if itemUsed && !elemTy.isCopyRust then itemBinder :: refVars else refVars
           let stepLines := emitRustBlock m stepRefVars (ind + 8) stepBlk
           (restRev.reverse.flatMap (emitRustBind m refVars ind)) ++
             [initDecl,

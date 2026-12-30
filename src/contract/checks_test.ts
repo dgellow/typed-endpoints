@@ -1,8 +1,8 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import { z } from "zod";
 
-import { jsonSchemaOf } from "../tsgen/extract.ts";
-import { checkProgram } from "../tsgen/check_program.ts";
+import { jsonSchemaOf } from "./schema.ts";
+import { checkProgram } from "./check_program.ts";
 import { renderFastApi } from "../python/fastapi.ts";
 import { renderAxum } from "../rust/axum.ts";
 import { CHECKS, checksOf } from "./checks.ts";

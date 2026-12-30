@@ -1,4 +1,4 @@
-import { toPascalCase } from "./casing.ts";
+import { pascalCase } from "./plan.ts";
 
 export function pathToTypeName(path: string): string {
   const cleaned = path
@@ -7,7 +7,5 @@ export function pathToTypeName(path: string): string {
       /\[(?:\.\.\.)?([^\]]+)\]/g,
       (_, p) => `By${p.charAt(0).toUpperCase()}${p.slice(1)}`,
     );
-  return toPascalCase(cleaned);
+  return pascalCase(cleaned);
 }
-
-export { filePathToApiPath } from "../core/routes.ts";

@@ -377,3 +377,39 @@ export type SseEvent<TEvents extends SseEventDef> = {
 
 /** Infer SSE events union from method def */
 export type InferSseEvents<T extends SseMethodDef> = SseEvent<T["events"]>;
+
+/**
+ * Comment line written to an SSE stream when a server handler throws after the
+ * stream has started. Both server emission (`core/handlers.ts`) and client
+ * parsing (`client/sse.ts`) share this wire sentinel.
+ */
+export const SSE_FAILURE_COMMENT = ": error";
+
+/** Structural equality over JSON values (object key order insensitive, own properties only). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (
+    typeof a !== "object" || typeof b !== "object" || a === null || b === null
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJson(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key) || !sameJson(left[key], right[key])) {
+      return false;
+    }
+  }
+  return true;
+}

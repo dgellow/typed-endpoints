@@ -1,55 +1,20 @@
 import { assertEquals } from "@std/assert";
-import { filePathToApiPath, pathToTypeName } from "./path.ts";
+import { pathToTypeName } from "./path.ts";
+import { pascalCase } from "./plan.ts";
 
-// filePathToApiPath tests
+// pascalCase tests
 
-Deno.test("filePathToApiPath basic conversion", () => {
-  assertEquals(filePathToApiPath("routes/api/users.ts"), "/api/users");
-});
-
-Deno.test("filePathToApiPath handles .tsx extension", () => {
-  assertEquals(filePathToApiPath("routes/api/users.tsx"), "/api/users");
-});
-
-Deno.test("filePathToApiPath handles index files", () => {
-  assertEquals(filePathToApiPath("routes/api/users/index.ts"), "/api/users");
-});
-
-Deno.test("filePathToApiPath handles root index", () => {
-  assertEquals(filePathToApiPath("routes/index.ts"), "/");
-});
-
-Deno.test("filePathToApiPath handles route groups", () => {
-  assertEquals(filePathToApiPath("routes/api/(auth)/login.ts"), "/api/login");
-});
-
-Deno.test("filePathToApiPath handles nested route groups", () => {
+Deno.test("pascalCase converts kebab-case, snake_case, and path segments", () => {
+  assertEquals(pascalCase("store-notification"), "StoreNotification");
+  assertEquals(pascalCase("store_notification"), "StoreNotification");
+  assertEquals(pascalCase("users/settings"), "UsersSettings");
   assertEquals(
-    filePathToApiPath("routes/api/(auth)/(admin)/settings.ts"),
-    "/api/settings",
+    pascalCase("user-profile/settings_page"),
+    "UserProfileSettingsPage",
   );
-});
-
-Deno.test("filePathToApiPath handles Windows backslashes", () => {
-  assertEquals(filePathToApiPath("routes\\api\\users.ts"), "/api/users");
-});
-
-Deno.test("filePathToApiPath handles mixed slashes", () => {
-  assertEquals(filePathToApiPath("routes\\api/users.ts"), "/api/users");
-});
-
-Deno.test("filePathToApiPath handles absolute paths", () => {
-  assertEquals(
-    filePathToApiPath("/home/user/project/routes/api/users.ts"),
-    "/api/users",
-  );
-});
-
-Deno.test("filePathToApiPath handles absolute paths with params", () => {
-  assertEquals(
-    filePathToApiPath("/home/user/project/routes/api/users/[id].ts"),
-    "/api/users/[id]",
-  );
+  assertEquals(pascalCase("users"), "Users");
+  assertEquals(pascalCase(""), "");
+  assertEquals(pascalCase("foo--bar"), "FooBar");
 });
 
 // pathToTypeName tests

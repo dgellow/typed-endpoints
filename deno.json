@@ -9,7 +9,7 @@
   "fmt": {
     "exclude": [
       "**/*.generated.ts",
-      "src/protocol/*_generated.ts"
+      "src/protocol/**/*_generated.ts"
     ]
   },
   "exclude": [
@@ -46,7 +46,8 @@
     "exclude": [
       "**/*_test.ts",
       "**/*.test.ts",
-      "**/fixtures/**"
+      "**/fixtures/**",
+      "**/__snapshots__/**"
     ]
   },
   "tasks": {

@@ -40,44 +40,6 @@ private def pyConstVal : KExpr → String
 private def wrapPyPrec (prec minPrec : Nat) (s : String) : String :=
   if prec < minPrec then s!"({s})" else s
 
-private partial def substPyVar (target : String) (repl : KFlatExpr) : KFlatExpr → KFlatExpr
-  | .var n ty => if n == target then repl else .var n ty
-  | .field e sn fn ft => .field (substPyVar target repl e) sn fn ft
-  | .structLit sn fs =>
-    .structLit sn (fs.map fun (fn, fty, fe) => (fn, fty, substPyVar target repl fe))
-  | .structUpdate sn base ups =>
-    .structUpdate sn (substPyVar target repl base)
-      (ups.map fun (fn, fty, fe) => (fn, fty, substPyVar target repl fe))
-  | .some e t => .some (substPyVar target repl e) t
-  | .optionIsSome e => .optionIsSome (substPyVar target repl e)
-  | .optionIsNoneOr s t b p =>
-    .optionIsNoneOr (substPyVar target repl s) t b
-      (if b == target then p else substPyVar target repl p)
-  | .optionUnwrapOr s t f => .optionUnwrapOr (substPyVar target repl s) t (substPyVar target repl f)
-  | .optionMapField s sn fn ft => .optionMapField (substPyVar target repl s) sn fn ft
-  | .unary op e => .unary op (substPyVar target repl e)
-  | .bin op ty a b => .bin op ty (substPyVar target repl a) (substPyVar target repl b)
-  | .listLen xs => .listLen (substPyVar target repl xs)
-  | .listHead xs t => .listHead (substPyVar target repl xs) t
-  | .listLast xs t => .listLast (substPyVar target repl xs) t
-  | .listPush xs i t => .listPush (substPyVar target repl xs) (substPyVar target repl i) t
-  | .listConcat xs ys t => .listConcat (substPyVar target repl xs) (substPyVar target repl ys) t
-  | .listContains xs i t => .listContains (substPyVar target repl xs) (substPyVar target repl i) t
-  | .listAny xs t b p =>
-    .listAny (substPyVar target repl xs) t b (if b == target then p else substPyVar target repl p)
-  | .listAll xs t b p =>
-    .listAll (substPyVar target repl xs) t b (if b == target then p else substPyVar target repl p)
-  | .listFilter xs t b p =>
-    .listFilter (substPyVar target repl xs) t b (if b == target then p else substPyVar target repl p)
-  | .listMap xs t ot b body =>
-    .listMap (substPyVar target repl xs) t ot b (if b == target then body else substPyVar target repl body)
-  | .listFind xs t b p =>
-    .listFind (substPyVar target repl xs) t b (if b == target then p else substPyVar target repl p)
-  | .inlineIf c t e ty =>
-    .inlineIf (substPyVar target repl c) (substPyVar target repl t) (substPyVar target repl e) ty
-  | .call fn ps a rt => .call fn ps (substPyVar target repl a) rt
-  | other => other
-
 /-- Precedence-aware Python expression emitter.
     Precedence levels: `10` ternary `x if c else y`, `25` `or`, `35` `and`, `45` `not`,
     `60` ALL Python comparisons (`== != < <= > >= in not in is is not` — children
@@ -109,7 +71,7 @@ private partial def emitPyExpr (m : KModule) (ind : Nat) (minPrec : Nat := 0) : 
     wrapPyPrec 60 minPrec s!"{emitPyExpr m ind 61 scrut} is not None"
   | .optionIsNoneOr scrut _ binder pred =>
     let sStr := emitPyExpr m ind 61 scrut
-    let pStr := emitPyExpr m ind 26 (substPyVar binder scrut pred)
+    let pStr := emitPyExpr m ind 26 (substFlatVar binder scrut pred)
     wrapPyPrec 25 minPrec s!"{sStr} is None or {pStr}"
   | .optionUnwrapOr scrut _ fallback =>
     let sStr := emitPyExpr m ind 61 scrut
@@ -190,13 +152,16 @@ private partial def emitPyExpr (m : KModule) (ind : Nat) (minPrec : Nat := 0) : 
   | .listContains xs item _ =>
     wrapPyPrec 60 minPrec s!"{emitPyExpr m ind 61 item} in {emitPyExpr m ind 61 xs}"
   | .listAny xs _ binder pred =>
-    s!"any({emitPyExpr m ind 0 pred} for {binder} in {emitPyExpr m ind 11 xs})"
+    let loopVar := if flatExprUsesVar binder pred then binder else "_"
+    s!"any({emitPyExpr m ind 0 pred} for {loopVar} in {emitPyExpr m ind 11 xs})"
   | .listAll xs _ binder pred =>
-    s!"all({emitPyExpr m ind 0 pred} for {binder} in {emitPyExpr m ind 11 xs})"
+    let loopVar := if flatExprUsesVar binder pred then binder else "_"
+    s!"all({emitPyExpr m ind 0 pred} for {loopVar} in {emitPyExpr m ind 11 xs})"
   | .listFilter xs _ binder pred =>
     s!"tuple({binder} for {binder} in {emitPyExpr m ind 11 xs} if {emitPyExpr m ind 11 pred})"
   | .listMap xs _ _ binder body =>
-    s!"tuple({emitPyExpr m ind 0 body} for {binder} in {emitPyExpr m ind 11 xs})"
+    let loopVar := if flatExprUsesVar binder body then binder else "_"
+    s!"tuple({emitPyExpr m ind 0 body} for {loopVar} in {emitPyExpr m ind 11 xs})"
   | .listFind xs _ binder pred =>
     s!"next(({binder} for {binder} in {emitPyExpr m ind 11 xs} if {emitPyExpr m ind 11 pred}), None)"
   | .inlineIf cond t e _ =>
@@ -208,8 +173,26 @@ private inductive PyTarget where
   | ret
   | assign (varName : String)
 
-private def isSelfAssignPy (varName : String) : KBlock → Bool
+private inductive PyGuard where
+  | expr (e : KFlatExpr)
+  | isNone (scrut : KFlatExpr)
+  | isNotNone (scrut : KFlatExpr)
+  | eqEnum (scrut : KFlatExpr) (variant : String)
+
+private def formatPyGuards (m : KModule) (ind : Nat) (guards : List PyGuard) : String :=
+  let prec := if guards.length > 1 then 36 else 0
+  let renderOne : PyGuard → String
+    | .expr e => emitPyExpr m ind prec e
+    | .isNone s => s!"{emitPyExpr m ind 61 s} is None"
+    | .isNotNone s => s!"{emitPyExpr m ind 61 s} is not None"
+    | .eqEnum s v => s!"{emitPyExpr m ind 61 s} == {quoteStr v}"
+  String.intercalate " and " (guards.map renderOne)
+
+private partial def isSelfAssignPy (varName : String) : KBlock → Bool
   | .mk [] (.expr (.var n _)) => n == varName
+  | .mk [] (.ifTail _ t e) => isSelfAssignPy varName t && isSelfAssignPy varName e
+  | .mk [] (.matchOptionTail _ _ _ _ n s) => isSelfAssignPy varName n && isSelfAssignPy varName s
+  | .mk [] (.matchEnumTail _ _ arms) => arms.all fun (_, blk) => isSelfAssignPy varName blk
   | _ => false
 
 private def emitPyResult (m : KModule) (ind : Nat) (tgt : PyTarget) (expr : KFlatExpr) : List String :=
@@ -289,10 +272,11 @@ mutual
               emitPyBlock m (ind + 4) (.assign name) blk ++
               go false rest
         (s!"{pad}{name}: {pyTy m ty}") :: go true arms
-    | .letFold name accTy _ xs init accBinder itemBinder stepBlk =>
+    | .letFold name accTy _ xs init accBinder itemBinder itemUsed stepBlk =>
       let pad := indentStr ind
+      let loopVar := if itemUsed then itemBinder else "_"
       [s!"{pad}{accBinder}: {pyTy m accTy} = {emitPyExpr m ind 0 init}",
-       s!"{pad}for {itemBinder} in {emitPyExpr m ind 0 xs}:"] ++
+       s!"{pad}for {loopVar} in {emitPyExpr m ind 0 xs}:"] ++
         emitPyBlock m (ind + 4) (.assign accBinder) stepBlk ++
         [s!"{pad}{name} = {accBinder}"]
     | .letRemoveFirst name outVar remVar elemTy xs binder predBinds pred =>
@@ -308,58 +292,165 @@ mutual
          s!"{inner2}continue",
          s!"{inner}{outVar}.append({binder})",
          s!"{pad}{name} = tuple({outVar})"]
-    | .letLoop name outVar kind elemTy xs binder bodyBinds bodyExpr =>
+    | .letLoop name outVar kind elemTy xs binder binderUsed bodyBinds bodyExpr =>
       let pad := indentStr ind
       let inner := indentStr (ind + 4)
       let inner2 := indentStr (ind + 8)
       let xsStr := emitPyExpr m ind 0 xs
+      let loopVar := if binderUsed then binder else "_"
       let bLines := bodyBinds.flatMap (emitPyBind m (ind + 4))
       match kind with
       | .map outElemTy =>
         [s!"{pad}{outVar}: list[{pyTy m outElemTy}] = []",
-         s!"{pad}for {binder} in {xsStr}:"] ++
+         s!"{pad}for {loopVar} in {xsStr}:"] ++
           bLines ++
           [s!"{inner}{outVar}.append({emitPyExpr m (ind + 4) 0 bodyExpr})",
            s!"{pad}{name} = tuple({outVar})"]
       | .filter =>
         [s!"{pad}{outVar}: list[{pyTy m elemTy}] = []",
-         s!"{pad}for {binder} in {xsStr}:"] ++
+         s!"{pad}for {loopVar} in {xsStr}:"] ++
           bLines ++
           [s!"{inner}if {emitPyExpr m (ind + 4) 0 bodyExpr}:",
-           s!"{inner2}{outVar}.append({binder})",
+           s!"{inner2}{outVar}.append({loopVar})",
            s!"{pad}{name} = tuple({outVar})"]
       | .any =>
         [s!"{pad}{name} = False",
-         s!"{pad}for {binder} in {xsStr}:"] ++
+         s!"{pad}for {loopVar} in {xsStr}:"] ++
           bLines ++
           [s!"{inner}if {emitPyExpr m (ind + 4) 0 bodyExpr}:",
            s!"{inner2}{name} = True",
            s!"{inner2}break"]
       | .all =>
         [s!"{pad}{name} = True",
-         s!"{pad}for {binder} in {xsStr}:"] ++
+         s!"{pad}for {loopVar} in {xsStr}:"] ++
           bLines ++
           [s!"{inner}if not {emitPyExpr m (ind + 4) 61 bodyExpr}:",
            s!"{inner2}{name} = False",
            s!"{inner2}break"]
       | .find =>
         [s!"{pad}{name}: {pyTy m elemTy} | None = None",
-         s!"{pad}for {binder} in {xsStr}:"] ++
+         s!"{pad}for {loopVar} in {xsStr}:"] ++
           bLines ++
           [s!"{inner}if {emitPyExpr m (ind + 4) 0 bodyExpr}:",
-           s!"{inner2}{name} = {binder}",
+           s!"{inner2}{name} = {loopVar}",
            s!"{inner2}break"]
 
-  /-- Collapse `else: if ...` into `elif ...` (satisfies ruff PLR5501). -/
+  /-- Collapse `else: if ...` / `else: matchOption` / `else: matchEnum` into `elif ...`
+      (satisfies ruff PLR5501) and omit no-op self-assign branches (satisfies PLW0127). -/
   private partial def emitPyElseChain (m : KModule) (ind : Nat) (tgt : PyTarget) (blk : KBlock) : List String :=
     let pad := indentStr ind
-    match blk with
-    | .mk [] (.ifTail cond thenBlk elseBlk) =>
-      [s!"{pad}elif {emitPyExpr m ind 0 cond}:"] ++
-        emitPyBlock m (ind + 4) tgt thenBlk ++
-        emitPyElseChain m ind tgt elseBlk
-    | _ =>
-      [s!"{pad}else:"] ++ emitPyBlock m (ind + 4) tgt blk
+    match tgt with
+    | .assign v =>
+      if isSelfAssignPy v blk then
+        []
+      else
+        match blk with
+        | .mk [] (.ifTail cond thenBlk elseBlk) =>
+          if isSelfAssignPy v elseBlk then
+            emitPyGuardedBranch m ind "elif" v [.expr cond] thenBlk
+          else if isSelfAssignPy v thenBlk then
+            emitPyGuardedBranch m ind "elif" v [.expr (.unary .not cond)] elseBlk
+          else
+            [s!"{pad}elif {emitPyExpr m ind 0 cond}:"] ++
+              emitPyBlock m (ind + 4) tgt thenBlk ++
+              emitPyElseChain m ind tgt elseBlk
+        | .mk [] (.matchOptionTail scrut _ binder binderUsed noneBlk someBlk) =>
+          let sStr := emitPyExpr m ind 61 scrut
+          let inner := indentStr (ind + 4)
+          if isSelfAssignPy v someBlk then
+            emitPyGuardedBranch m ind "elif" v [.isNone scrut] noneBlk
+          else if isSelfAssignPy v noneBlk then
+            if !binderUsed then
+              emitPyGuardedBranch m ind "elif" v [.isNotNone scrut] someBlk
+            else
+              [s!"{pad}elif {sStr} is not None:",
+               s!"{inner}{binder} = {sStr}"] ++
+                emitPyBlock m (ind + 4) tgt someBlk
+          else
+            [s!"{pad}elif {sStr} is None:"] ++
+              emitPyBlock m (ind + 4) tgt noneBlk ++
+              if binderUsed then
+                [s!"{pad}else:",
+                 s!"{inner}{binder} = {sStr}"] ++
+                  emitPyBlock m (ind + 4) tgt someBlk
+              else
+                emitPyElseChain m ind tgt someBlk
+        | .mk [] (.matchEnumTail _ scrut arms) =>
+          let sStr := emitPyExpr m ind 61 scrut
+          let kept := arms.filter fun (_, armBlk) => !isSelfAssignPy v armBlk
+          let skipped := kept.length != arms.length
+          match kept with
+          | [] => []
+          | [(variant, armBlk)] =>
+            if skipped then
+              emitPyGuardedBranch m ind "elif" v [.eqEnum scrut variant] armBlk
+            else
+              emitPyElseChain m ind tgt armBlk
+          | _ =>
+            let rec goElif : List (String × KBlock) → List String
+              | [] => []
+              | [(variant, armBlk)] =>
+                if skipped then
+                  emitPyGuardedBranch m ind "elif" v [.eqEnum scrut variant] armBlk
+                else
+                  emitPyElseChain m ind tgt armBlk
+              | (variant, armBlk) :: rest =>
+                [s!"{pad}elif {sStr} == {quoteStr variant}:"] ++
+                  emitPyBlock m (ind + 4) tgt armBlk ++
+                  goElif rest
+            goElif kept
+        | _ =>
+          [s!"{pad}else:"] ++ emitPyBlock m (ind + 4) tgt blk
+    | .ret =>
+      match blk with
+      | .mk [] (.ifTail cond thenBlk elseBlk) =>
+        [s!"{pad}elif {emitPyExpr m ind 0 cond}:"] ++
+          emitPyBlock m (ind + 4) tgt thenBlk ++
+          emitPyElseChain m ind tgt elseBlk
+      | _ =>
+        [s!"{pad}else:"] ++ emitPyBlock m (ind + 4) tgt blk
+
+  /-- Emit a one-sided guarded assignment (`if`/`elif cond: body`), fusing nested
+      single-branch `if`, `matchOption`, and 1-kept-arm `matchEnum` guards with `and`
+      (satisfies ruff SIM102) without redundant outer parens. -/
+  private partial def emitPyGuardedBranch (m : KModule) (ind : Nat) (kw : String) (v : String)
+      (guards : List PyGuard) (body : KBlock) : List String :=
+    let pad := indentStr ind
+    if isSelfAssignPy v body then
+      if kw == "if" then [s!"{pad}pass"] else []
+    else
+      match body with
+      | .mk [] (.ifTail c2 t2 e2) =>
+        if isSelfAssignPy v e2 then
+          emitPyGuardedBranch m ind kw v (guards ++ [.expr c2]) t2
+        else if isSelfAssignPy v t2 then
+          emitPyGuardedBranch m ind kw v (guards ++ [.expr (.unary .not c2)]) e2
+        else
+          [s!"{pad}{kw} {formatPyGuards m ind guards}:"] ++ emitPyBlock m (ind + 4) (.assign v) body
+      | .mk [] (.matchOptionTail s2 _ b2 bUsed2 n2 sBlk2) =>
+        if isSelfAssignPy v n2 then
+          if !bUsed2 then
+            emitPyGuardedBranch m ind kw v (guards ++ [.isNotNone s2]) sBlk2
+          else
+            let s2Str := emitPyExpr m ind 61 s2
+            let inner := indentStr (ind + 4)
+            [s!"{pad}{kw} {formatPyGuards m ind (guards ++ [.isNotNone s2])}:",
+             s!"{inner}{b2} = {s2Str}"] ++
+              emitPyBlock m (ind + 4) (.assign v) sBlk2
+        else if isSelfAssignPy v sBlk2 then
+          emitPyGuardedBranch m ind kw v (guards ++ [.isNone s2]) n2
+        else
+          [s!"{pad}{kw} {formatPyGuards m ind guards}:"] ++ emitPyBlock m (ind + 4) (.assign v) body
+      | .mk [] (.matchEnumTail _ s2 arms2) =>
+        let kept := arms2.filter fun (_, blk) => !isSelfAssignPy v blk
+        match kept with
+        | [] => if kw == "if" then [s!"{pad}pass"] else []
+        | [(variant, armBlk)] =>
+          emitPyGuardedBranch m ind kw v (guards ++ [.eqEnum s2 variant]) armBlk
+        | _ =>
+          [s!"{pad}{kw} {formatPyGuards m ind guards}:"] ++ emitPyBlock m (ind + 4) (.assign v) body
+      | _ =>
+        [s!"{pad}{kw} {formatPyGuards m ind guards}:"] ++ emitPyBlock m (ind + 4) (.assign v) body
 
   private partial def emitPyTail (m : KModule) (ind : Nat) (tgt : PyTarget) : KTail → List String
     | .expr e => emitPyResult m ind tgt e
@@ -372,11 +463,12 @@ mutual
           emitPyBlock m ind .ret elseBlk
       | .assign v =>
         if isSelfAssignPy v elseBlk then
-          [s!"{pad}if {emitPyExpr m ind 0 cond}:"] ++
-            emitPyBlock m (ind + 4) tgt thenBlk
+          if isSelfAssignPy v thenBlk then
+            [s!"{pad}pass"]
+          else
+            emitPyGuardedBranch m ind "if" v [.expr cond] thenBlk
         else if isSelfAssignPy v thenBlk then
-          [s!"{pad}if {emitPyExpr m ind 0 (.unary .not cond)}:"] ++
-            emitPyBlock m (ind + 4) tgt elseBlk
+          emitPyGuardedBranch m ind "if" v [.expr (.unary .not cond)] elseBlk
         else
           [s!"{pad}if {emitPyExpr m ind 0 cond}:"] ++
             emitPyBlock m (ind + 4) tgt thenBlk ++
@@ -395,18 +487,26 @@ mutual
         let inner := indentStr (ind + 4)
         let bindLine := if binderUsed then [s!"{inner}{binder} = {sStr}"] else []
         if isSelfAssignPy v someBlk then
-          [s!"{pad}if {sStr} is None:"] ++
-            emitPyBlock m (ind + 4) tgt noneBlk
+          if isSelfAssignPy v noneBlk then
+            [s!"{pad}pass"]
+          else
+            emitPyGuardedBranch m ind "if" v [.isNone scrut] noneBlk
         else if isSelfAssignPy v noneBlk then
-          [s!"{pad}if {sStr} is not None:"] ++
-            bindLine ++
-            emitPyBlock m (ind + 4) tgt someBlk
+          if !binderUsed then
+            emitPyGuardedBranch m ind "if" v [.isNotNone scrut] someBlk
+          else
+            [s!"{pad}if {sStr} is not None:"] ++
+              bindLine ++
+              emitPyBlock m (ind + 4) tgt someBlk
         else
           [s!"{pad}if {sStr} is None:"] ++
             emitPyBlock m (ind + 4) tgt noneBlk ++
-            [s!"{pad}else:"] ++
-            bindLine ++
-            emitPyBlock m (ind + 4) tgt someBlk
+            if binderUsed then
+              [s!"{pad}else:"] ++
+                bindLine ++
+                emitPyBlock m (ind + 4) tgt someBlk
+            else
+              emitPyElseChain m ind tgt someBlk
     | .matchEnumTail _ scrut arms =>
       let pad := indentStr ind
       let sStr := emitPyExpr m ind 61 scrut
@@ -420,32 +520,59 @@ mutual
               emitPyBlock m (ind + 4) .ret blk ++
               go rest
         go arms
-      | .assign _ =>
-        let rec goAssign (first : Bool) : List (String × KBlock) → List String
-          | [] => []
-          | [(v, blk)] =>
-            if first then
-              [s!"{pad}if {sStr} == {quoteStr v}:"] ++ emitPyBlock m (ind + 4) tgt blk
-            else
-              [s!"{pad}else:"] ++ emitPyBlock m (ind + 4) tgt blk
-          | (v, blk) :: rest =>
-            let kw := if first then "if" else "elif"
-            [s!"{pad}{kw} {sStr} == {quoteStr v}:"] ++
-              emitPyBlock m (ind + 4) tgt blk ++
-              goAssign false rest
-        goAssign true arms
+      | .assign v =>
+        let kept := arms.filter fun (_, blk) => !isSelfAssignPy v blk
+        let skipped := kept.length != arms.length
+        match kept with
+        | [] => [s!"{pad}pass"]
+        | [(variant, blk)] =>
+          emitPyGuardedBranch m ind "if" v [.eqEnum scrut variant] blk
+        | _ =>
+          let rec goAssign (first : Bool) : List (String × KBlock) → List String
+            | [] => []
+            | [(variant, blk)] =>
+              if first then
+                emitPyGuardedBranch m ind "if" v [.eqEnum scrut variant] blk
+              else if skipped then
+                emitPyGuardedBranch m ind "elif" v [.eqEnum scrut variant] blk
+              else
+                emitPyElseChain m ind tgt blk
+            | (variant, blk) :: rest =>
+              let kw := if first then "if" else "elif"
+              [s!"{pad}{kw} {sStr} == {quoteStr variant}:"] ++
+                emitPyBlock m (ind + 4) tgt blk ++
+                goAssign false rest
+          goAssign true kept
 
   private partial def emitPyBlock (m : KModule) (ind : Nat) (tgt : PyTarget) : KBlock → List String
     | .mk binds tail =>
       match tgt, binds.reverse, tail with
-      | .ret, (.letFold name accTy _ xs init accBinder itemBinder stepBlk) :: restRev, .expr (.var retName _) =>
+      | .ret, (.letFold name accTy _ xs init accBinder itemBinder itemUsed stepBlk) :: restRev, .expr (.var retName _) =>
         if name == retName then
           let pad := indentStr ind
+          let loopVar := if itemUsed then itemBinder else "_"
           (restRev.reverse.flatMap (emitPyBind m ind)) ++
             [s!"{pad}{accBinder}: {pyTy m accTy} = {emitPyExpr m ind 0 init}",
-             s!"{pad}for {itemBinder} in {emitPyExpr m ind 0 xs}:"] ++
+             s!"{pad}for {loopVar} in {emitPyExpr m ind 0 xs}:"] ++
             emitPyBlock m (ind + 4) (.assign accBinder) stepBlk ++
             [s!"{pad}return {accBinder}"]
+        else
+          (binds.flatMap (emitPyBind m ind)) ++ emitPyTail m ind tgt tail
+      | .ret, (.letRemoveFirst name outVar remVar elemTy xs binder predBinds pred) :: restRev, .expr (.var retName _) =>
+        if name == retName then
+          let pad := indentStr ind
+          let inner := indentStr (ind + 4)
+          let inner2 := indentStr (ind + 8)
+          (restRev.reverse.flatMap (emitPyBind m ind)) ++
+            [s!"{pad}{outVar}: list[{pyTy m elemTy}] = []",
+             s!"{pad}{remVar} = False",
+             s!"{pad}for {binder} in {emitPyExpr m ind 0 xs}:"] ++
+            (predBinds.flatMap (emitPyBind m (ind + 4))) ++
+            [s!"{inner}if not {remVar} and {emitPyExpr m (ind + 4) 36 pred}:",
+             s!"{inner2}{remVar} = True",
+             s!"{inner2}continue",
+             s!"{inner}{outVar}.append({binder})",
+             s!"{pad}return tuple({outVar})"]
         else
           (binds.flatMap (emitPyBind m ind)) ++ emitPyTail m ind tgt tail
       | _, _, _ =>

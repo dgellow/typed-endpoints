@@ -369,3 +369,55 @@ export function zodConfig(): {
 export function zodIsJitless(): boolean {
   return zodConfig().jitless === true;
 }
+
+/** Sentinel returned by `zodFieldWireDefault()` when a field has no Zod default. */
+export const NO_ZOD_DEFAULT: unique symbol = Symbol("no_zod_default");
+
+/** Wire-input optionality and outermost Zod default metadata for an object field. */
+export interface FieldWireDefaultInfo {
+  readonly found: boolean;
+  readonly optionalOnWire: boolean;
+  readonly defaultValue: unknown;
+}
+
+/**
+ * Inspect a named field on an object schema for wire-input optionality and its
+ * outermost `default`/`prefault` value, unwrapping wrappers, pipes, and lazy
+ * schemas inside the `zod_internals.ts` boundary.
+ */
+export function zodFieldWireDefault(
+  objectSchema: unknown,
+  fieldName: string,
+): FieldWireDefaultInfo {
+  const fields = objectFields(objectSchema, "input");
+  const entry = fields?.find(([k]) => k === fieldName);
+  if (!entry) {
+    return {
+      found: false,
+      optionalOnWire: true,
+      defaultValue: NO_ZOD_DEFAULT,
+    };
+  }
+  const optionalOnWire = isOptionalField(entry[1], "input");
+  let defaultValue: unknown = NO_ZOD_DEFAULT;
+  let current: unknown = entry[1];
+  for (let depth = 0; depth < 16; depth++) {
+    const kind = zodType(current);
+    if (
+      (kind === "default" || kind === "prefault") &&
+      defaultValue === NO_ZOD_DEFAULT
+    ) {
+      const info = zodDefaultInfo(current);
+      if (info) {
+        const raw = info.getter();
+        defaultValue = typeof raw === "function"
+          ? (raw as () => unknown)()
+          : raw;
+      }
+    }
+    const next = unwrapOneStep(current, "input");
+    if (next === current) break;
+    current = next;
+  }
+  return { found: true, optionalOnWire, defaultValue };
+}

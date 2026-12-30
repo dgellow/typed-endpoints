@@ -10,7 +10,7 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import { createClient } from "@/client/index.ts";
-import { generateTypes } from "@/tsgen/mod.ts";
+import { generateTypes } from "@/tsgen/generate.ts";
 
 import { type Api, routes } from "./fixtures/pagination/api.generated.ts";
 import { ITEMS } from "./fixtures/pagination/data.ts";

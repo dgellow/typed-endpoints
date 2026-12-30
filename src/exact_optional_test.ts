@@ -14,9 +14,10 @@
  */
 
 import { assertEquals } from "@std/assert";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 
-import { listRouteFiles } from "./core/routes.ts";
 import { fail } from "./core/handlers.ts";
 import {
   createApiHandlers,
@@ -104,12 +105,33 @@ Deno.test("the scan finds an optional property that does not accept undefined", 
   ]);
 });
 
+async function publishedSources(): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === "fixtures" || entry.name === "__snapshots__") {
+          continue;
+        }
+        await walk(join(dir, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+        if (
+          entry.name.endsWith("_test.ts") ||
+          entry.name.endsWith(".test.ts")
+        ) {
+          continue;
+        }
+        out.push(join(dir, entry.name));
+      }
+    }
+  };
+  await walk(SRC);
+  return out.sort();
+}
+
 Deno.test("every optional property of the published sources accepts undefined", async () => {
   const offenders: string[] = [];
-  const files = (await listRouteFiles(SRC)).filter((path) =>
-    !path.includes("/fixtures/")
-  );
-  for (const path of files) {
+  for (const path of await publishedSources()) {
     for (
       const found of optionalWithoutUndefined(await Deno.readTextFile(path))
     ) {

@@ -290,12 +290,6 @@ export { createHttpExecutor, HttpError } from "./http.ts";
 // HTTP executor types
 export type { HttpExecutorConfig, RouteConfig } from "./http.ts";
 
-// Type generation
-export {
-  generateProtocolTypes,
-  generateProtocolTypesFromModule,
-} from "./typegen.ts";
-
 // Endpoint composition
 export {
   fromEndpoint,
@@ -366,7 +360,6 @@ export {
   createDuplexClientPeer,
   createDuplexServerHub,
   createInMemoryDuplexSocketPair,
-  createTextDeltaBatcher,
   DEFAULT_MAX_DUPLEX_FRAME_BYTES,
   DEFAULT_MAX_REPLAY_FRAMES,
   defineDuplexProtocol,
@@ -381,8 +374,6 @@ export {
   durableOutbox,
   ephemeralRpc,
   exceedsUtf8Bytes,
-  formatDuplexFuzzReport,
-  fuzzDuplexProtocol,
   negotiateDuplexVersion,
   parseDuplexInboundFrame,
   prepareDuplexOutboundFrame,
@@ -406,10 +397,6 @@ export type {
   DuplexFrameCatalog,
   DuplexFrameDef,
   DuplexFrameFailureReason,
-  DuplexFuzzContext,
-  DuplexFuzzFaultKind,
-  DuplexFuzzFinding,
-  DuplexFuzzReport,
   DuplexInvalidGoldenExample,
   DuplexProtocolDef,
   DuplexServerHub,
@@ -420,7 +407,6 @@ export type {
   EphemeralRpcOperationDef,
   ExtractedHelloInfo,
   ExtractedWelcomeInfo,
-  FuzzDuplexProtocolOptions,
   HelloActiveStreamSummary,
   InboundParseResult,
   InferCatalogFrame,
@@ -434,7 +420,6 @@ export type {
   ResumableStreamCallbacks,
   ResumableStreamOperationDef,
   StreamChildRpcDef,
-  TextDeltaLike,
   TrackedResumableStreamView,
   WelcomeBuildContext,
 } from "./duplex.ts";

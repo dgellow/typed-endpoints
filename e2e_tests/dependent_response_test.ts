@@ -9,7 +9,7 @@
 
 import { assertEquals } from "@std/assert";
 import { createClient } from "@/client/index.ts";
-import { generateTypes } from "@/tsgen/mod.ts";
+import { generateTypes } from "@/tsgen/generate.ts";
 
 import type { Api } from "./fixtures/dependent/api.generated.ts";
 import { handler as usersHandler } from "./fixtures/dependent/routes/api/users.ts";

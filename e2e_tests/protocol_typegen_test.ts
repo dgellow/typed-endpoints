@@ -18,7 +18,7 @@ import { assertEquals } from "@std/assert";
 import { z } from "zod";
 
 import { fromStep, mappedStep, protocol, step } from "../src/protocol/index.ts";
-import { generateProtocolTypes } from "../src/protocol/typegen.ts";
+import { generateProtocolTypes } from "../src/tsgen/protocol.ts";
 
 // =============================================================================
 // Test Protocol 1: OAuth2 Authorization Code Flow

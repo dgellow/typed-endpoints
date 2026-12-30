@@ -21,3 +21,6 @@ import TypedEndpoints.KernelIR.EmitPython
 import TypedEndpoints.Kernels.BasisKernelSpec
 import TypedEndpoints.Kernels.BasisKernelIR
 import TypedEndpoints.Kernels.BasisKernelProofs
+import TypedEndpoints.Kernels.DuplexKernelSpec
+import TypedEndpoints.Kernels.DuplexKernelIR
+import TypedEndpoints.Kernels.DuplexKernelProofs

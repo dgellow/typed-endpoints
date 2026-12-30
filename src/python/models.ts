@@ -35,9 +35,11 @@ import {
   itemName,
   type NumberBounds,
   type ObjectDefinition,
+  pascalCase,
   TypeGraph,
   type TypeNode,
 } from "../contract/types.ts";
+export { pascalCase };
 import {
   assignment,
   docstring,
@@ -217,18 +219,6 @@ export function importedNames(table: readonly ImportTable[]): string[] {
       names.length > 0 ? names : [module.split(".")[0] ?? module]
     )
   );
-}
-
-/** `usersRetrieve`, `users-list`, `user_posts` as `UsersRetrieve`... */
-export function pascalCase(name: string): string {
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .split(/[^A-Za-z0-9]+/)
-    .filter((word) => word !== "");
-  const joined = words
-    .map((word) => word.slice(0, 1).toUpperCase() + word.slice(1))
-    .join("");
-  return /^[0-9]/.test(joined) ? `_${joined}` : joined || "_";
 }
 
 /** `usersRetrieve` as `users_retrieve`. */
