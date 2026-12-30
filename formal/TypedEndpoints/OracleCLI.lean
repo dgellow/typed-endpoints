@@ -1607,7 +1607,15 @@ def runSelfTest : IO UInt32 := do
     match evalModuleFn basisModule "advance_basis" inp with
     | .ok (.structVal "AdvanceBasisOutput" fields) =>
       lookupVal fields "basis_epoch" == some (.int 2) &&
-      lookupVal fields "facts" == some (.listVal []) &&
+      lookupVal fields "facts" == some (.listVal [
+        .structVal "FactSlot" [
+          ("name", .str "reviewed"),
+          ("bound_to_basis", .bool true),
+          ("basis_id", .str "b1"),
+          ("basis_epoch", .some (.int 1)),
+          ("origin", .enumVal "FactOrigin" "KeepExisting")
+        ]
+      ]) &&
       lookupVal fields "changed" == some (.bool true)
     | _ => false
   let kernelEmitOk :=

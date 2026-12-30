@@ -57,24 +57,40 @@ export class UnknownStepError extends ProtocolError {
   }
 }
 
-/** A step this one depends on has not been executed yet. */
+/** A step this one depends on has not been executed yet, or a required fact is missing or stale. */
 export class StepNotAvailableError extends ProtocolError {
+  /**
+   * Structured cause: `"stale"` when a required fact was stamped on an earlier
+   * basis or epoch, `"missing"` when the step or fact has not been established.
+   */
+  readonly reason: "missing" | "stale";
+
+  /**
+   * When `reason === "stale"`, the `basisId` on which the required fact was
+   * last stamped; `undefined` otherwise.
+   */
+  readonly staleBasisId: string | undefined;
+
   /**
    * Create the error.
    *
    * @param message Error message.
    * @param protocol Name of the protocol.
    * @param step Name of the step that was being executed.
-   * @param requires The step that has to run first.
+   * @param requires The step or fact that has to run first.
+   * @param options Optional structured staleness metadata.
    */
   constructor(
     message: string,
     protocol: string,
     step: string,
-    /** The step that has to run first. */
+    /** The step or fact that has to run first. */
     readonly requires: string,
+    options?: { readonly staleBasisId?: string | undefined } | undefined,
   ) {
     super(message, protocol, step);
+    this.staleBasisId = options?.staleBasisId;
+    this.reason = options?.staleBasisId !== undefined ? "stale" : "missing";
   }
 }
 

@@ -568,7 +568,7 @@ def append_ledger(inp: AppendLedgerInput) -> tuple[LedgerEntry, ...]:
 
 
 def advance_basis(inp: AdvanceBasisInput) -> AdvanceBasisOutput:
-    """Advance basis, bump `basis_epoch`, and prune non-renewed bound facts."""
+    """Advance basis, bump `basis_epoch`, renew approved active bound facts, and retain non-renewed bound facts fenced to an earlier epoch."""
     if inp.next_basis_id == inp.basis_id:
         same_facts = tuple(replace(
             slot,
@@ -581,17 +581,39 @@ def advance_basis(inp: AdvanceBasisInput) -> AdvanceBasisOutput:
             changed=False,
         )
     next_epoch = _sat_add(inp.basis_epoch, ONE)
-    kept = tuple(cand for cand in inp.facts if not cand.bound_to_basis or (cand.basis_id == inp.basis_id and (cand.basis_epoch is None or cand.basis_epoch == inp.basis_epoch) and cand.name in inp.renewed_facts))
-    updated = tuple(replace(
-        kept_slot,
-        origin="KeepExisting",
-    ) if not kept_slot.bound_to_basis else FactSlot(
-        name=kept_slot.name,
-        bound_to_basis=True,
-        basis_id=inp.next_basis_id,
-        basis_epoch=next_epoch,
-        origin="Renewed",
-    ) for kept_slot in kept)
+    mapped_1_out_2: list[FactSlot] = []
+    for slot in inp.facts:
+        branch_0: FactSlot
+        if not slot.bound_to_basis:
+            branch_0 = replace(
+                slot,
+                origin="KeepExisting",
+            )
+        elif slot.basis_id == inp.basis_id and (slot.basis_epoch is None or slot.basis_epoch == inp.basis_epoch) and slot.name in inp.renewed_facts:
+            branch_0 = FactSlot(
+                name=slot.name,
+                bound_to_basis=True,
+                basis_id=inp.next_basis_id,
+                basis_epoch=next_epoch,
+                origin="Renewed",
+            )
+        else:
+            fenced_epoch: int
+            if slot.basis_epoch is None:
+                fenced_epoch = inp.basis_epoch
+            else:
+                sfe = slot.basis_epoch
+                fenced_epoch = min(sfe, inp.basis_epoch)
+            branch_0 = FactSlot(
+                name=slot.name,
+                bound_to_basis=True,
+                basis_id=slot.basis_id,
+                basis_epoch=fenced_epoch,
+                origin="KeepExisting",
+            )
+        mapped_1_out_2.append(branch_0)
+    mapped_1 = tuple(mapped_1_out_2)
+    updated = mapped_1
     return AdvanceBasisOutput(
         basis_id=inp.next_basis_id,
         basis_epoch=next_epoch,

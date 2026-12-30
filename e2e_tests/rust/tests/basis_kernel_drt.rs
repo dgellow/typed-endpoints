@@ -63,7 +63,52 @@ fn basis_kernel_smoke_invariants() {
     });
     assert!(adv.changed);
     assert_eq!(adv.basis_epoch, max_int53);
-    assert_eq!(adv.facts.len(), 0);
+    assert_eq!(adv.facts.len(), 1);
+    assert_eq!(adv.facts[0].basis_id, "sha-A");
+    assert_eq!(adv.facts[0].origin, bk::FactOrigin::KeepExisting);
+    assert_eq!(
+        bk::active_fact_names(&bk::ActiveFactsInput {
+            basis_id: adv.basis_id.clone(),
+            basis_epoch: adv.basis_epoch,
+            facts: adv.facts,
+        }),
+        Vec::<String>::new()
+    );
+
+    // Legacy epochless slot across ABA A -> B -> A is retained as stale and fenced to epoch 0
+    let aba1 = bk::advance_basis(&bk::AdvanceBasisInput {
+        basis_id: String::from("sha-A"),
+        basis_epoch: 0,
+        facts: vec![bk::FactSlot {
+            name: String::from("checks"),
+            bound_to_basis: true,
+            basis_id: String::from("sha-A"),
+            basis_epoch: None,
+            origin: bk::FactOrigin::SetNext,
+        }],
+        next_basis_id: String::from("sha-B"),
+        renewed_facts: Vec::new(),
+    });
+    assert_eq!(aba1.basis_epoch, 1);
+    assert_eq!(aba1.facts[0].basis_epoch, Some(0));
+    let aba2 = bk::advance_basis(&bk::AdvanceBasisInput {
+        basis_id: aba1.basis_id,
+        basis_epoch: aba1.basis_epoch,
+        facts: aba1.facts,
+        next_basis_id: String::from("sha-A"),
+        renewed_facts: vec![String::from("checks")],
+    });
+    assert_eq!(aba2.basis_epoch, 2);
+    assert_eq!(aba2.facts[0].basis_id, "sha-A");
+    assert_eq!(aba2.facts[0].basis_epoch, Some(0));
+    assert_eq!(
+        bk::active_fact_names(&bk::ActiveFactsInput {
+            basis_id: aba2.basis_id,
+            basis_epoch: aba2.basis_epoch,
+            facts: aba2.facts,
+        }),
+        Vec::<String>::new()
+    );
 
     // Bound revocation on unchanged basis bumps epoch and drains revoked fact
     let rev = bk::revoke_facts(&bk::RevokeFactsInput {

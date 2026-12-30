@@ -424,11 +424,14 @@ export function createServerProtocolCodec<
   ): StepNotAvailableError =>
     new StepNotAvailableError(
       staleBasis !== null
-        ? `Fact "${missingFact}" required by "${stepName}" is stale for current basis "${basisId}" (was stamped on "${staleBasis}")`
+        ? staleBasis === basisId
+          ? `Fact "${missingFact}" required by "${stepName}" is stale for current basis "${basisId}" (was stamped on an earlier epoch of "${staleBasis}")`
+          : `Fact "${missingFact}" required by "${stepName}" is stale for current basis "${basisId}" (was stamped on "${staleBasis}")`
         : `Fact "${missingFact}" required by "${stepName}" has not been established`,
       protocol.name,
       stepName,
       missingFact,
+      staleBasis !== null ? { staleBasisId: staleBasis } : undefined,
     );
 
   const idempotencyMismatchError = (
@@ -705,6 +708,8 @@ export function createServerProtocolCodec<
             preserveEmptyLedger: existing!.ledger !== undefined,
             preserveEmptyObls: existing!.openObls !== undefined,
           })
+          : observedBasis !== undefined
+          ? { ...existing!, basis: observedBasis }
           : existing!;
         const snap = buildSnapshot(key, syncedRec);
         if (transition.when) {
@@ -734,7 +739,9 @@ export function createServerProtocolCodec<
             preserveEmptyLedger: existing!.ledger !== undefined,
             preserveEmptyObls: existing!.openObls !== undefined,
           })
-          : syncedRec;
+          : capOut.drifted
+          ? syncedRec
+          : existing!;
         return {
           kind: "captured",
           record: persistedRec,

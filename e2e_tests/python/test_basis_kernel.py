@@ -64,7 +64,7 @@ def _to_json_value(val: object) -> object:
 
 
 class BasisKernelTests(unittest.TestCase):
-    def test_smoke_int53_saturation_and_aba_pruning(self) -> None:
+    def test_smoke_int53_saturation_and_aba_fencing(self) -> None:
         adv = bk.advance_basis(
             bk.AdvanceBasisInput(
                 basis_id="sha-A",
@@ -84,7 +84,71 @@ class BasisKernelTests(unittest.TestCase):
         )
         self.assertTrue(adv.changed)
         self.assertEqual(adv.basis_epoch, _MAX_INT53)
-        self.assertEqual(adv.facts, ())
+        self.assertEqual(
+            adv.facts,
+            (
+                bk.FactSlot(
+                    name="checks",
+                    bound_to_basis=True,
+                    basis_id="sha-A",
+                    basis_epoch=_MAX_INT53,
+                    origin="KeepExisting",
+                ),
+            ),
+        )
+        self.assertEqual(
+            bk.active_fact_names(
+                bk.ActiveFactsInput(
+                    basis_id=adv.basis_id,
+                    basis_epoch=adv.basis_epoch,
+                    facts=adv.facts,
+                )
+            ),
+            (),
+        )
+
+        # Legacy epochless slot across ABA A -> B -> A stays stale and fenced to epoch 0
+        aba1 = bk.advance_basis(
+            bk.AdvanceBasisInput(
+                basis_id="sha-A",
+                basis_epoch=0,
+                facts=(
+                    bk.FactSlot(
+                        name="checks",
+                        bound_to_basis=True,
+                        basis_id="sha-A",
+                        basis_epoch=None,
+                        origin="SetNext",
+                    ),
+                ),
+                next_basis_id="sha-B",
+                renewed_facts=(),
+            )
+        )
+        self.assertEqual(aba1.basis_epoch, 1)
+        self.assertEqual(aba1.facts[0].basis_epoch, 0)
+        aba2 = bk.advance_basis(
+            bk.AdvanceBasisInput(
+                basis_id=aba1.basis_id,
+                basis_epoch=aba1.basis_epoch,
+                facts=aba1.facts,
+                next_basis_id="sha-A",
+                renewed_facts=("checks",),
+            )
+        )
+        self.assertEqual(aba2.basis_epoch, 2)
+        self.assertEqual(aba2.facts[0].basis_id, "sha-A")
+        self.assertEqual(aba2.facts[0].basis_epoch, 0)
+        self.assertEqual(
+            bk.active_fact_names(
+                bk.ActiveFactsInput(
+                    basis_id=aba2.basis_id,
+                    basis_epoch=aba2.basis_epoch,
+                    facts=aba2.facts,
+                )
+            ),
+            (),
+        )
 
     def test_1000_seed_ts_parity(self) -> None:
         vec_path = os.environ.get("BASIS_DRT_VECTORS")

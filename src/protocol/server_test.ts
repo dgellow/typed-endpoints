@@ -1954,3 +1954,397 @@ Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op con
     assertEquals(postAbErr.reason, "missing_obligation");
   }
 });
+
+Deno.test("BasisKernel stale-fact retention: drift preserves storedFacts, reports structured staleBasisId, and fences legacy epochless ABA", async () => {
+  type Phase = "open" | "draining" | "landed";
+  interface Basis {
+    readonly headSha: string;
+    readonly ff: 0 | 1;
+  }
+  interface Facts {
+    readonly queueRebase: { readonly verifiedHead: string };
+  }
+
+  const rows = new Map<string, ProtocolRecord<Phase, Basis, Facts>>();
+  let liveBasis: Basis = { headSha: "head-1", ff: 1 };
+
+  let notifyEffect!: () => void;
+  let releaseEffect!: () => void;
+  const effectStarted = new Promise<void>((r) => {
+    notifyEffect = r;
+  });
+  const effectGate = new Promise<void>((r) => {
+    releaseEffect = r;
+  });
+
+  const store: ServerProtocolStore<string, Phase, Basis, Facts> = {
+    async transact(key, fn) {
+      const cur = rows.get(key) ?? null;
+      const out = await fn(cur);
+      if (out.record === null) rows.delete(key);
+      else rows.set(key, out.record);
+      return out.result;
+    },
+    observeLiveBasis: () => liveBasis,
+  };
+
+  const proto = serverProtocol<Phase, Basis>()({
+    name: "MergeQueueStaleFacts",
+    basisId: (b) => `${b.headSha}|ff=${b.ff}`,
+    facts: {
+      queueRebase: defineFact(z.object({ verifiedHead: z.string() })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({ withRebase: z.boolean().default(true) }),
+      response: z.object({ ok: z.literal(true) }),
+      create: ({ input }) => ({
+        phase: "open",
+        basis: liveBasis,
+        facts: input.withRebase
+          ? { queueRebase: { verifiedHead: liveBasis.headSha } }
+          : undefined,
+        response: { ok: true },
+      }),
+    }),
+    beginQueueDrain: t.step({
+      name: "beginQueueDrain",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({
+        sawStaleInWhen: z.boolean(),
+        sawStaleInApply: z.string().nullable(),
+        activeWasEmpty: z.boolean(),
+      }),
+      when: ({ snapshot }) => {
+        const prev = snapshot.storedFacts.queueRebase;
+        if (!prev) return "head_moved";
+        if (prev.basis.headSha !== snapshot.basis.headSha) return "head_moved";
+        return null;
+      },
+      apply: ({ captured, live }) => ({
+        nextPhase: "draining",
+        response: {
+          sawStaleInWhen: captured.storedFacts.queueRebase !== undefined,
+          sawStaleInApply: live.storedFacts.queueRebase?.basisId ?? null,
+          activeWasEmpty: live.activeFacts.queueRebase === undefined,
+        },
+      }),
+    }),
+    commitLand: t.step({
+      name: "commitLand",
+      allowedPhases: ["open", "draining"],
+      requires: ["queueRebase"],
+      request: z.object({ waitForDrift: z.boolean().default(false) }),
+      response: z.object({ landed: z.literal(true) }),
+      effect: async ({ input }) => {
+        if (input.waitForDrift) {
+          notifyEffect();
+          await effectGate;
+        }
+      },
+      apply: () => ({ nextPhase: "landed", response: { landed: true } }),
+    }),
+    revokeRebase: t.step({
+      name: "revokeRebase",
+      allowedPhases: ["open"],
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      apply: () => ({ revokeFacts: ["queueRebase"], response: { ok: true } }),
+    }),
+  }));
+
+  const engine = createServerProtocolEngine(proto, store);
+
+  // 1. Missing (never established) fact reports reason="missing", staleBasisId=undefined.
+  await engine.execute("open", "missing-case", { withRebase: false });
+  const neverErr = await assertRejects(
+    () => engine.execute("commitLand", "missing-case", {}),
+    StepNotAvailableError,
+  );
+  assertEquals(neverErr.reason, "missing");
+  assertEquals(neverErr.staleBasisId, undefined);
+  assertEquals(
+    neverErr.message.includes("has not been established"),
+    true,
+  );
+
+  // 2. Out-of-band drift (ff=1 -> ff=0, same headSha):
+  //    - commitLand fails in Stage 1 capture with reason="stale" and staleBasisId="head-1|ff=1"
+  //    - storedFacts retains queueRebase so beginQueueDrain succeeds in when() and apply()
+  //    - activeFacts strictly excludes the stale fact
+  await engine.execute("open", "cs-1", { withRebase: true });
+  liveBasis = { headSha: "head-1", ff: 0 };
+
+  const captureStaleErr = await assertRejects(
+    () => engine.execute("commitLand", "cs-1", {}),
+    StepNotAvailableError,
+  );
+  assertEquals(captureStaleErr.reason, "stale");
+  assertEquals(captureStaleErr.staleBasisId, "head-1|ff=1");
+  assertEquals(
+    captureStaleErr.message,
+    'Fact "queueRebase" required by "commitLand" is stale for current basis "head-1|ff=0" (was stamped on "head-1|ff=1")',
+  );
+
+  const drainRes = await engine.execute("beginQueueDrain", "cs-1", {});
+  assertEquals(drainRes, {
+    sawStaleInWhen: true,
+    sawStaleInApply: "head-1|ff=1",
+    activeWasEmpty: true,
+  });
+
+  // 3. Stage 3 live-fence drift during async effect ALSO reports reason="stale" and staleBasisId.
+  liveBasis = { headSha: "head-2", ff: 1 };
+  await engine.execute("open", "cs-2", { withRebase: true });
+  const inFlightLand = engine.execute("commitLand", "cs-2", {
+    waitForDrift: true,
+  });
+  await effectStarted;
+  liveBasis = { headSha: "head-2", ff: 0 };
+  releaseEffect();
+  const fenceStaleErr = await assertRejects(
+    () => inFlightLand,
+    StepNotAvailableError,
+  );
+  assertEquals(fenceStaleErr.reason, "stale");
+  assertEquals(fenceStaleErr.staleBasisId, "head-2|ff=1");
+  assertEquals(
+    fenceStaleErr.message,
+    'Fact "queueRebase" required by "commitLand" is stale for current basis "head-2|ff=0" (was stamped on "head-2|ff=1")',
+  );
+
+  // 4. Legacy epochless record (basisEpoch: undefined) across ABA cycle A -> B -> A:
+  //    advance_basis fences the legacy slot to epoch 0 so it NEVER resurrects on return to A,
+  //    while still reporting reason="stale" and staleBasisId="head-legacy|ff=1".
+  liveBasis = { headSha: "head-legacy", ff: 1 };
+  rows.set("cs-legacy", {
+    revision: 1,
+    phase: "open",
+    basis: liveBasis,
+    basisId: "head-legacy|ff=1",
+    facts: {
+      queueRebase: {
+        value: { verifiedHead: "head-legacy" },
+        basis: liveBasis,
+        basisId: "head-legacy|ff=1",
+        establishedAt: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  });
+  // Drift A -> B
+  liveBasis = { headSha: "head-legacy", ff: 0 };
+  await assertRejects(
+    () => engine.execute("commitLand", "cs-legacy", {}),
+    StepNotAvailableError,
+  );
+  assertEquals(rows.get("cs-legacy")!.basisEpoch, 1);
+  assertEquals(rows.get("cs-legacy")!.facts.queueRebase?.basisEpoch, 0);
+  // Drift B -> A (ABA return)
+  liveBasis = { headSha: "head-legacy", ff: 1 };
+  const abaErr = await assertRejects(
+    () => engine.execute("commitLand", "cs-legacy", {}),
+    StepNotAvailableError,
+  );
+  assertEquals(rows.get("cs-legacy")!.basisEpoch, 2);
+  assertEquals(
+    engine.activeFactsOf(rows.get("cs-legacy")!).queueRebase,
+    undefined,
+  );
+  assertEquals(abaErr.reason, "stale");
+  assertEquals(abaErr.staleBasisId, "head-legacy|ff=1");
+  assertEquals(
+    abaErr.message,
+    'Fact "queueRebase" required by "commitLand" is stale for current basis "head-legacy|ff=1" (was stamped on an earlier epoch of "head-legacy|ff=1")',
+  );
+
+  // 5. Explicit revokeFacts removes the slot so subsequent commitLand reports reason="missing".
+  liveBasis = { headSha: "head-3", ff: 1 };
+  await engine.execute("open", "cs-rev", { withRebase: true });
+  await engine.execute("revokeRebase", "cs-rev", {});
+  assertEquals(rows.get("cs-rev")!.facts.queueRebase, undefined);
+  const revErr = await assertRejects(
+    () => engine.execute("commitLand", "cs-rev", {}),
+    StepNotAvailableError,
+  );
+  assertEquals(revErr.reason, "missing");
+  assertEquals(revErr.staleBasisId, undefined);
+});
+
+Deno.test("observeLiveBasis refreshes non-key TBasis fields on same basisId without bumping epoch or invalidating bound facts", async () => {
+  type Phase = "open" | "landed";
+  interface Basis {
+    readonly headSha: string;
+    readonly baseIsAncestorOfHead: boolean;
+    readonly openContentions: number;
+  }
+  interface Facts {
+    readonly checks: { readonly ok: true };
+  }
+
+  const rows = new Map<string, ProtocolRecord<Phase, Basis, Facts>>();
+  let liveBasis: Basis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: true,
+    openContentions: 0,
+  };
+
+  let notifyEffect!: () => void;
+  let releaseEffect!: () => void;
+  const effectStarted = new Promise<void>((r) => {
+    notifyEffect = r;
+  });
+  const effectGate = new Promise<void>((r) => {
+    releaseEffect = r;
+  });
+
+  const store: ServerProtocolStore<string, Phase, Basis, Facts> = {
+    async transact(key, fn) {
+      const cur = rows.get(key) ?? null;
+      const out = await fn(cur);
+      if (out.record === null) rows.delete(key);
+      else rows.set(key, out.record);
+      return out.result;
+    },
+    transactSync(key, fn) {
+      const cur = rows.get(key) ?? null;
+      const out = fn(cur);
+      if (out.record === null) rows.delete(key);
+      else rows.set(key, out.record);
+      return out.result;
+    },
+    observeLiveBasis: () => liveBasis,
+    observeLiveBasisSync: () => liveBasis,
+  };
+
+  const proto = serverProtocol<Phase, Basis>()({
+    name: "SameBasisIdRefresh",
+    // Only headSha invalidates facts; baseIsAncestorOfHead & openContentions are live non-key fields.
+    basisId: (b) => b.headSha,
+    facts: {
+      checks: defineFact(z.object({ ok: z.literal(true) })),
+    },
+  }).transitions((t) => ({
+    open: t.create({
+      name: "open",
+      request: z.object({}),
+      response: z.object({ ok: z.literal(true) }),
+      create: () => ({
+        phase: "open",
+        basis: liveBasis,
+        facts: { checks: { ok: true } },
+        response: { ok: true },
+      }),
+    }),
+    land: t.step({
+      name: "land",
+      allowedPhases: ["open"],
+      requires: ["checks"],
+      request: z.object({ pauseInEffect: z.boolean().default(false) }),
+      response: z.object({
+        capturedContentions: z.number(),
+        liveContentions: z.number(),
+        proofContentions: z.number(),
+      }),
+      when: ({ snapshot }) => {
+        if (!snapshot.basis.baseIsAncestorOfHead) {
+          return "base moved ahead of verified commit";
+        }
+        return null;
+      },
+      effect: async ({ input }) => {
+        if (input.pauseInEffect) {
+          notifyEffect();
+          await effectGate;
+        }
+      },
+      apply: ({ captured, live, proof }) => ({
+        nextPhase: "landed",
+        response: {
+          capturedContentions: captured.basis.openContentions,
+          liveContentions: live.basis.openContentions,
+          proofContentions: proof.basis.openContentions,
+        },
+      }),
+    }),
+    syncTouch: t.step({
+      name: "syncTouch",
+      allowedPhases: ["open"],
+      requires: ["checks"],
+      request: z.object({}),
+      response: z.object({ contentions: z.number() }),
+      when: ({ snapshot }) =>
+        snapshot.basis.baseIsAncestorOfHead ? null : "base_moved",
+      apply: ({ live }) => ({
+        response: { contentions: live.basis.openContentions },
+      }),
+    }),
+  }));
+
+  const engine = createServerProtocolEngine(proto, store);
+
+  // 1. Stage 1 when() sees refreshed baseIsAncestorOfHead=false on same basisId,
+  //    without bumping basisEpoch or invalidating `checks`.
+  await engine.execute("open", "e1", {});
+  assertEquals(rows.get("e1")!.basisEpoch, 1);
+  liveBasis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: false,
+    openContentions: 2,
+  };
+  await assertRejects(
+    () => engine.execute("land", "e1", {}),
+    StepRefusedError,
+    "base moved ahead of verified commit",
+  );
+  assertEquals(rows.get("e1")!.basisEpoch, 1);
+  assertEquals(engine.activeFactsOf(rows.get("e1")!).checks, { ok: true });
+
+  // 2. Stage 3 when() sees non-key basis change that occurred mid-effect on same basisId.
+  liveBasis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: true,
+    openContentions: 1,
+  };
+  const midEffectLand = engine.execute("land", "e1", { pauseInEffect: true });
+  await effectStarted;
+  liveBasis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: false,
+    openContentions: 3,
+  };
+  releaseEffect();
+  await assertRejects(
+    () => midEffectLand,
+    StepRefusedError,
+    "base moved ahead of verified commit",
+  );
+  assertEquals(rows.get("e1")!.basisEpoch, 1);
+
+  // 3. Successful execute() and executeSync() pass fresh non-key fields into apply,
+  //    proof.basis, and committed record.basis without bumping basisEpoch.
+  liveBasis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: true,
+    openContentions: 4,
+  };
+  const syncRes = engine.executeSync("syncTouch", "e1", {});
+  assertEquals(syncRes, { contentions: 4 });
+  assertEquals(rows.get("e1")!.basis.openContentions, 4);
+  assertEquals(rows.get("e1")!.basisEpoch, 1);
+
+  liveBasis = {
+    headSha: "sha-1",
+    baseIsAncestorOfHead: true,
+    openContentions: 7,
+  };
+  const landRes = await engine.execute("land", "e1", {});
+  assertEquals(landRes, {
+    capturedContentions: 7,
+    liveContentions: 7,
+    proofContentions: 7,
+  });
+  assertEquals(rows.get("e1")!.basis.openContentions, 7);
+  assertEquals(rows.get("e1")!.basisEpoch, 1);
+});

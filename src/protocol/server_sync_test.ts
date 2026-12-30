@@ -347,17 +347,24 @@ Deno.test("executeSync (BasisEngineFixed parity): ABA A->B->A, SQLite basisEpoch
 
   const engine = createSyncServerProtocolEngine(proto, store);
   try {
-    // 1. ABA A -> B -> A must NOT resurrect `checks` persisted in SQLite!
+    // 1. ABA A -> B -> A must NOT resurrect `checks` persisted in SQLite,
+    //    while preserving the stale stamp in storedFacts with structured staleness!
     engine.executeSync("open", "k1", { rev: "sha-A" });
     assertEquals(readRecord("k1").basisEpoch, 1);
     engine.executeSync("move", "k1", { rev: "sha-B" });
     assertEquals(readRecord("k1").basisEpoch, 2);
+    assertEquals(readRecord("k1").facts.checks?.basisId, "sha-A");
+    assertEquals(readRecord("k1").facts.checks?.basisEpoch, 1);
+    assertEquals(engine.activeFactsOf(readRecord("k1")).checks, undefined);
     engine.executeSync("move", "k1", { rev: "sha-A" });
     assertEquals(readRecord("k1").basisEpoch, 3);
-    assertThrows(
+    assertEquals(engine.activeFactsOf(readRecord("k1")).checks, undefined);
+    const abaErr = assertThrows(
       () => engine.executeSync("commit", "k1", {}),
       StepNotAvailableError,
     );
+    assertEquals(abaErr.reason, "stale");
+    assertEquals(abaErr.staleBasisId, "sha-A");
 
     // 2. Revoking an ABSENT bound fact (`checks`) still bumps `basisEpoch` (1 -> 2)
     //    and migrates surviving active bound facts (`approved`) to epoch 2!

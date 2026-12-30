@@ -311,8 +311,12 @@ async function runAsyncDstScenario(
         const willChange = input.rev !== live.basisId;
         const nextEp = willChange ? live.basisEpoch + 1 : live.basisEpoch;
         if (input.allowRenew) {
-          const liveCheckPatch = live.storedFacts.checks?.basis.patchId;
-          const capCheckPatch = captured.storedFacts.checks?.basis.patchId;
+          const liveCheckPatch = live.activeFacts.checks !== undefined
+            ? live.storedFacts.checks?.basis.patchId
+            : undefined;
+          const capCheckPatch = captured.activeFacts.checks !== undefined
+            ? captured.storedFacts.checks?.basis.patchId
+            : undefined;
           if (
             willChange &&
             liveCheckPatch === nextBasis.patchId &&

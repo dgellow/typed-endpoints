@@ -469,7 +469,7 @@ export function append_ledger(inp: AppendLedgerInput): readonly LedgerEntry[] {
   return acc;
 }
 
-/** Advance basis, bump `basis_epoch`, and prune non-renewed bound facts. */
+/** Advance basis, bump `basis_epoch`, renew approved active bound facts, and retain non-renewed bound facts fenced to an earlier epoch. */
 export function advance_basis(inp: AdvanceBasisInput): AdvanceBasisOutput {
   if (inp.next_basis_id === inp.basis_id) {
     const same_facts = inp.facts.map((slot): FactSlot => ({
@@ -484,17 +484,44 @@ export function advance_basis(inp: AdvanceBasisInput): AdvanceBasisOutput {
     };
   }
   const next_epoch = satAdd(inp.basis_epoch, ONE);
-  const kept = inp.facts.filter((cand) => !cand.bound_to_basis || (cand.basis_id === inp.basis_id && (cand.basis_epoch === null || cand.basis_epoch === inp.basis_epoch) && inp.renewed_facts.includes(cand.name)));
-  const updated = kept.map((kept_slot): FactSlot => !kept_slot.bound_to_basis ? {
-    ...kept_slot,
-    origin: "KeepExisting",
-  } : {
-    name: kept_slot.name,
-    bound_to_basis: true,
-    basis_id: inp.next_basis_id,
-    basis_epoch: next_epoch,
-    origin: "Renewed",
-  });
+  const mapped_1_out_2: FactSlot[] = [];
+  for (const slot of inp.facts) {
+    let branch_0: FactSlot;
+    if (!slot.bound_to_basis) {
+      branch_0 = {
+        ...slot,
+        origin: "KeepExisting",
+      };
+    } else {
+      if (slot.basis_id === inp.basis_id && (slot.basis_epoch === null || slot.basis_epoch === inp.basis_epoch) && inp.renewed_facts.includes(slot.name)) {
+        branch_0 = {
+          name: slot.name,
+          bound_to_basis: true,
+          basis_id: inp.next_basis_id,
+          basis_epoch: next_epoch,
+          origin: "Renewed",
+        };
+      } else {
+        let fenced_epoch: number;
+        if (slot.basis_epoch === null) {
+          fenced_epoch = inp.basis_epoch;
+        } else {
+          const sfe: number = slot.basis_epoch;
+          fenced_epoch = Math.min(sfe, inp.basis_epoch);
+        }
+        branch_0 = {
+          name: slot.name,
+          bound_to_basis: true,
+          basis_id: slot.basis_id,
+          basis_epoch: fenced_epoch,
+          origin: "KeepExisting",
+        };
+      }
+    }
+    mapped_1_out_2.push(branch_0);
+  }
+  const mapped_1: readonly FactSlot[] = mapped_1_out_2;
+  const updated = mapped_1;
   return {
     basis_id: inp.next_basis_id,
     basis_epoch: next_epoch,
