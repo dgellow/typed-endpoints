@@ -603,47 +603,64 @@ private theorem evalCall_advance_basis (fuel : Nat) (inp : AdvanceBasisInput) :
       apply evalExprWith_letIn (rv := .int nextEpoch)
       · exact evalExprWith_add (by simp [evalExprWith, lookupVal, encAdvanceBasisInput])
           (by simp [evalExprWith, lookupVal, basisConstEnv, oneInt])
-      · set kept := inp.facts.filter fun slot =>
-          !slot.bound_to_basis ||
-            (slot.basis_id == inp.basis_id &&
+      · apply evalExprWith_letIn (rv := .listVal ((inp.facts.map fun slot =>
+          if !slot.bound_to_basis then { slot with origin := .KeepExisting }
+          else if slot.basis_id == inp.basis_id &&
               (match slot.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
-              inp.renewed_facts.contains slot.name)
-        apply evalExprWith_letIn (rv := .listVal (kept.map encFactSlot))
-        · apply evalExprWith_listFilter encFactSlot
-            (fun slot =>
-              !slot.bound_to_basis ||
-                (slot.basis_id == inp.basis_id &&
-                  (match slot.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
-                  inp.renewed_facts.contains slot.name))
+              inp.renewed_facts.contains slot.name then
+            { name := slot.name, bound_to_basis := true, basis_id := inp.next_basis_id,
+              basis_epoch := some nextEpoch, origin := .Renewed }
+          else
+            { name := slot.name, bound_to_basis := true, basis_id := slot.basis_id,
+              basis_epoch := some (match slot.basis_epoch with | none => inp.basis_epoch | some fe => if fe ≤ inp.basis_epoch then fe else inp.basis_epoch),
+              origin := .KeepExisting }).map encFactSlot))
+        · apply evalExprWith_listMap encFactSlot encFactSlot
           · simp [evalExprWith, lookupVal, encAdvanceBasisInput]
           · intro slot
-            apply evalExprWith_or
+            apply evalExprWith_ifThenElse (b := !slot.bound_to_basis)
             · exact evalExprWith_not (by simp [evalExprWith, lookupVal, encFactSlot])
-            · apply evalExprWith_and
-              · apply evalExprWith_and
-                · exact evalExprWith_eq_str (by simp [evalExprWith, lookupVal, encFactSlot])
-                    (by simp [evalExprWith, lookupVal, encAdvanceBasisInput])
-                · apply eval_epoch_match (oe := slot.basis_epoch) (te := inp.basis_epoch)
-                  · simp [evalExprWith, lookupVal, encFactSlot]
-                  · intro _; simp [evalExprWith, lookupVal, encAdvanceBasisInput]
-              · exact evalExprWith_listContains_str
-                  (by simp [evalExprWith, lookupVal, encAdvanceBasisInput, encStrList])
-                  (by simp [evalExprWith, lookupVal, encFactSlot])
-        · apply evalExprWith_letIn (rv := .listVal ((kept.map fun slot =>
-            if !slot.bound_to_basis then { slot with origin := .KeepExisting }
-            else { name := slot.name, bound_to_basis := true, basis_id := inp.next_basis_id,
-                   basis_epoch := some nextEpoch, origin := .Renewed }).map encFactSlot))
-          · apply evalExprWith_listMap encFactSlot encFactSlot
-            · simp [evalExprWith, lookupVal]
-            · intro slot
-              apply evalExprWith_ifThenElse (b := !slot.bound_to_basis)
-              · exact evalExprWith_not (by simp [evalExprWith, lookupVal, encFactSlot])
-              · cases hb : slot.bound_to_basis <;>
-                  simp [hb, encFactSlot, encFactOrigin, encOptInt, encAdvanceBasisInput,
-                    evalExprWith, evalFieldExprs, lookupVal, updateFieldList]
-          · simp only [evalExprWith, evalFieldExprs, lookupVal, encAdvanceBasisInput,
-              encAdvanceBasisOutput]
-            rfl
+            · cases hb : slot.bound_to_basis with
+              | false =>
+                simp [hb, encFactSlot, encFactOrigin, evalExprWith, evalFieldExprs, lookupVal, updateFieldList]
+              | true =>
+                simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                apply evalExprWith_ifThenElse
+                  (b := slot.basis_id == inp.basis_id &&
+                    (match slot.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
+                    inp.renewed_facts.contains slot.name)
+                · apply evalExprWith_and
+                  · apply evalExprWith_and
+                    · exact evalExprWith_eq_str (by simp [evalExprWith, lookupVal, encFactSlot])
+                        (by simp [evalExprWith, lookupVal, encAdvanceBasisInput])
+                    · apply eval_epoch_match (oe := slot.basis_epoch) (te := inp.basis_epoch)
+                      · simp [evalExprWith, lookupVal, encFactSlot]
+                      · intro _; simp [evalExprWith, lookupVal, encAdvanceBasisInput]
+                  · exact evalExprWith_listContains_str
+                      (by simp [evalExprWith, lookupVal, encAdvanceBasisInput, encStrList])
+                      (by simp [evalExprWith, lookupVal, encFactSlot])
+                · cases hren : (slot.basis_id == inp.basis_id &&
+                      (match slot.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
+                      inp.renewed_facts.contains slot.name) with
+                  | true =>
+                    simp [encFactSlot, encFactOrigin, encOptInt, encAdvanceBasisInput,
+                      evalExprWith, evalFieldExprs, lookupVal]
+                  | false =>
+                    simp only [Bool.false_eq_true, ↓reduceIte]
+                    set fencedEp := match slot.basis_epoch with
+                      | none => inp.basis_epoch
+                      | some fe => if fe ≤ inp.basis_epoch then fe else inp.basis_epoch
+                    apply evalExprWith_letIn (rv := .int fencedEp)
+                    · cases hse : slot.basis_epoch with
+                      | none =>
+                        simp [fencedEp, hse, encFactSlot, encOptInt, encAdvanceBasisInput,
+                          evalExprWith, lookupVal]
+                      | some fe =>
+                        simp [fencedEp, hse, encFactSlot, encOptInt, encAdvanceBasisInput,
+                          evalExprWith, evalBin, lookupVal]
+                    · simp [encFactSlot, encFactOrigin, encOptInt, evalExprWith, evalFieldExprs, lookupVal]
+        · simp only [evalExprWith, evalFieldExprs, lookupVal, encAdvanceBasisInput,
+            encAdvanceBasisOutput]
+          rfl
 
 theorem eval_advance_basis (inp : AdvanceBasisInput) :
     evalModuleFn basisModule "advance_basis" (encAdvanceBasisInput inp) =
@@ -2347,10 +2364,13 @@ private theorem satAdd_one_eq {e : Int} (hlo : 0 ≤ e) (hhi : e < maxInt53) :
   · omega
   · split <;> omega
 
-/-- **Theorem 13a (Monotonic Epoch, ABA Non-Resurrection & Unbound Fact Preservation):**
+/-- **Theorem 13a (Monotonic Epoch, Epoch-Fenced Stale Retention, ABA Non-Resurrection & Unbound Fact Preservation):**
     Advancing to a different basis strictly increments `basis_epoch` (`e + 1 > e`),
-    prunes ALL non-renewed bound facts (eliminating ABA `A → B → A` resurrection),
-    and preserves every `bound_to_basis = false` fact untouched. -/
+    ensures every active bound slot on `(next_basis_id, e + 1)` was explicitly renewed,
+    retains every non-renewed bound slot in `storedFacts` with its original `basis_id`
+    fenced to an epoch `≤ e` (making ABA `A → B → A` resurrection impossible for ALL
+    future epochs `≥ e + 1`, even for legacy epochless slots), and preserves every
+    `bound_to_basis = false` fact untouched. -/
 theorem basisKernel_advance_basis_monotonic_and_no_aba
     (inp : AdvanceBasisInput)
     (hlo : 0 ≤ inp.basis_epoch)
@@ -2360,27 +2380,62 @@ theorem basisKernel_advance_basis_monotonic_and_no_aba
     out.changed = true ∧
     out.basis_epoch = inp.basis_epoch + 1 ∧
     (∀ slot ∈ out.facts, slot.bound_to_basis = true →
-      slot.basis_id = inp.next_basis_id ∧
-      slot.basis_epoch = some (inp.basis_epoch + 1) ∧
-      inp.renewed_facts.contains slot.name = true) ∧
+      (slot.basis_id = inp.next_basis_id ∧
+        slot.basis_epoch = some (inp.basis_epoch + 1) ∧
+        inp.renewed_facts.contains slot.name = true) ∨
+      (∃ fe, slot.basis_epoch = some fe ∧ fe ≤ inp.basis_epoch ∧
+        ∀ futureBid futureEp, inp.basis_epoch + 1 ≤ futureEp →
+          isBoundSlotActive futureBid futureEp slot = false)) ∧
     (∀ slot ∈ inp.facts, slot.bound_to_basis = false →
-      { slot with origin := .KeepExisting } ∈ out.facts) := by
+      { slot with origin := .KeepExisting } ∈ out.facts) ∧
+    (∀ slot ∈ inp.facts, slot.bound_to_basis = true →
+      ∃ outSlot ∈ out.facts, outSlot.name = slot.name ∧
+        (outSlot.origin = .Renewed ∨ outSlot.basis_id = slot.basis_id)) := by
   have hne : (inp.next_basis_id == inp.basis_id) = false := beq_false_of_ne hdiff
   have hsat : satAdd inp.basis_epoch oneInt = inp.basis_epoch + 1 := satAdd_one_eq hlo hhi
   simp only [advanceBasis, hne, Bool.false_eq_true, ↓reduceIte, hsat]
-  refine ⟨trivial, trivial, ?_, ?_⟩
+  refine ⟨trivial, trivial, ?_, ?_, ?_⟩
   · intro slot hmem hbound
     rw [List.mem_map] at hmem
-    rcases hmem with ⟨orig, horig, rfl⟩
-    rw [List.mem_filter] at horig
+    rcases hmem with ⟨orig, _, rfl⟩
     cases hob : orig.bound_to_basis with
     | false => simp [hob] at hbound
     | true =>
-      simp only [hob, Bool.not_true, Bool.false_or, Bool.and_eq_true] at horig
-      refine ⟨by simp, by simp, by simpa [hob] using horig.2.2⟩
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases hren : (orig.basis_id == inp.basis_id &&
+          (match orig.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
+          inp.renewed_facts.contains orig.name) with
+      | true =>
+        simp only [↓reduceIte]
+        left
+        simp only [Bool.and_eq_true] at hren
+        exact ⟨trivial, trivial, hren.2⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        right
+        set fe' := match orig.basis_epoch with
+          | none => inp.basis_epoch
+          | some fe => if fe ≤ inp.basis_epoch then fe else inp.basis_epoch
+        have hfeLe : fe' ≤ inp.basis_epoch := by
+          dsimp only [fe']
+          cases orig.basis_epoch with
+          | none => exact Int.le_refl _
+          | some fe => split <;> omega
+        refine ⟨fe', rfl, hfeLe, fun futureBid futureEp hFuture => ?_⟩
+        change (true && orig.basis_id == futureBid && (fe' == futureEp)) = false
+        have hNeq : (fe' == futureEp) = false := beq_false_of_ne (by omega)
+        simp [hNeq]
   · intro slot hmem hnotbound
     rw [List.mem_map]
-    exact ⟨slot, List.mem_filter.mpr ⟨hmem, by simp [hnotbound]⟩, by simp [hnotbound]⟩
+    exact ⟨slot, hmem, by simp [hnotbound]⟩
+  · intro slot hmem hbound
+    refine ⟨_, List.mem_map.mpr ⟨slot, hmem, rfl⟩, ?_⟩
+    simp only [hbound, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases (slot.basis_id == inp.basis_id &&
+        (match slot.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
+        inp.renewed_facts.contains slot.name) with
+    | true => exact ⟨rfl, Or.inl rfl⟩
+    | false => exact ⟨rfl, Or.inr rfl⟩
 
 /-- Concrete non-vacuous `BasisEngineFixed.Theory` instantiated with `epoch := Nat`
     and `init_epoch := 0`. -/
@@ -3395,23 +3450,46 @@ private theorem factsInv_advanceBasis
     simp only [Bool.false_eq_true, ↓reduceIte, hsat]
     intro slot hMem
     rw [List.mem_map] at hMem
-    rcases hMem with ⟨orig, hFilt, rfl⟩
-    rw [List.mem_filter] at hFilt
-    rcases hFilt with ⟨hOrigMem, hKeep⟩
+    rcases hMem with ⟨orig, hOrigMem, rfl⟩
     rcases hInv orig hOrigMem with ⟨hEp, hBound⟩
     cases hb : orig.bound_to_basis with
     | false =>
       simp only [Bool.not_false, ↓reduceIte]
       exact ⟨fun fe hfe => by have := hEp fe hfe; omega, fun h => by cases h⟩
     | true =>
-      simp only [hb, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hKeep
-      rcases hKeep with ⟨⟨hBidEq, hEpEq⟩, hRen⟩
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      refine ⟨fun fe hfe => by injection hfe with h; omega, fun _ => ?_⟩
-      refine ⟨⟨inp.basis_epoch + 1, rfl, Int.le_refl _⟩, fun _ => ?_⟩
-      have hOrigAct : isBoundSlotActive inp.basis_id inp.basis_epoch orig = true := by
-        simp [isBoundSlotActive, hb, hBidEq, hEpEq]
-      exact Or.inr ⟨rfl, rfl, rfl, List.contains_iff_mem.mp hRen, (hBound hb).2 hOrigAct⟩
+      cases hKeep : (orig.basis_id == inp.basis_id &&
+          (match orig.basis_epoch with | none => true | some fe => fe == inp.basis_epoch) &&
+          inp.renewed_facts.contains orig.name) with
+      | true =>
+        simp only [↓reduceIte]
+        simp only [Bool.and_eq_true] at hKeep
+        rcases hKeep with ⟨⟨hBidEq, hEpEq⟩, hRen⟩
+        refine ⟨fun fe hfe => by injection hfe with h; omega, fun _ => ?_⟩
+        refine ⟨⟨inp.basis_epoch + 1, rfl, Int.le_refl _⟩, fun _ => ?_⟩
+        have hOrigAct : isBoundSlotActive inp.basis_id inp.basis_epoch orig = true := by
+          simp [isBoundSlotActive, hb, hBidEq]
+          exact hEpEq
+        exact Or.inr ⟨rfl, rfl, rfl, List.contains_iff_mem.mp hRen, (hBound hb).2 hOrigAct⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        set fe' := match orig.basis_epoch with
+          | none => inp.basis_epoch
+          | some fe => if fe ≤ inp.basis_epoch then fe else inp.basis_epoch
+        have hfeLe : fe' ≤ inp.basis_epoch := by
+          dsimp only [fe']
+          cases orig.basis_epoch with
+          | none => exact Int.le_refl _
+          | some fe => split <;> omega
+        refine ⟨fun fe hfe => ?_, fun _ => ?_⟩
+        · have hfeEq : fe' = fe := by injection hfe
+          omega
+        · refine ⟨⟨fe', rfl, by omega⟩, fun hAct => ?_⟩
+          exfalso
+          have hAct' : fe' = inp.basis_epoch + 1 := by
+            simp only [isBoundSlotActive, Bool.true_and, Bool.and_eq_true, beq_iff_eq] at hAct
+            exact hAct.2
+          omega
 
 private theorem factsInv_advanceBasis_no_renew
     (inp : AdvanceBasisInput) (gv : String → Int → String → Prop)
@@ -4386,7 +4464,11 @@ theorem basisKernelStep_preserves_inv_and_monotone {m₁ m₂ : MachineState}
                   rw [← hEqS] at hRen; cases hRen
                 | true =>
                   simp only [hb0, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hEqS
-                  rw [← hEqS]
+                  cases hse0 : s0.basis_epoch <;> (
+                    simp only [hse0] at hEqS
+                    split at hEqS
+                    · rw [← hEqS]
+                    · rw [← hEqS] at hRen; cases hRen)
             have hId : ({ orig with basis_epoch := some adv.basis_epoch } : FactSlot) = orig := by
               cases orig; dsimp only at hOrigRenew ⊢; rw [hOrigRenew]
             simp only [↓reduceIte, hId]

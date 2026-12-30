@@ -527,7 +527,9 @@ export function createServerProtocolEngine<
             return { record: cur, result: undefined };
           }
           const restoredRec = codec.hydrateRecord(restOut.next_state, {
-            recordBasis: restOut.drifted ? observedBasis! : cur.basis,
+            recordBasis: observedBasis !== undefined
+              ? observedBasis
+              : cur.basis,
             existingFacts: cur.facts,
             ledgerResponses: codec.ledgerResponseMap(cur),
             preserveEmptyLedger: cur.ledger !== undefined,
@@ -805,6 +807,8 @@ export function createServerProtocolEngine<
                     preserveEmptyLedger: liveExisting.ledger !== undefined,
                     preserveEmptyObls: liveExisting.openObls !== undefined,
                   })
+                  : observedBasis !== undefined
+                  ? { ...preSyncRec, basis: observedBasis }
                   : preSyncRec;
 
                 const liveSnapshot = codec.buildSnapshot(key, workingRec);

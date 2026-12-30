@@ -390,23 +390,32 @@ def advanceBasis (inp : AdvanceBasisInput) : AdvanceBasisOutput :=
     }
   else
     let nextEpoch := satAdd inp.basis_epoch oneInt
-    let kept := inp.facts.filter fun slot =>
-      !slot.bound_to_basis ||
-        (slot.basis_id == inp.basis_id &&
+    let updated := inp.facts.map fun slot =>
+      if !slot.bound_to_basis then
+        { slot with origin := .KeepExisting }
+      else if slot.basis_id == inp.basis_id &&
           (match slot.basis_epoch with
           | none => true
           | some fe => fe == inp.basis_epoch) &&
-          inp.renewed_facts.contains slot.name)
-    let updated := kept.map fun slot =>
-      if !slot.bound_to_basis then
-        { slot with origin := .KeepExisting }
-      else
+          inp.renewed_facts.contains slot.name then
         {
           name := slot.name
           bound_to_basis := true
           basis_id := inp.next_basis_id
           basis_epoch := some nextEpoch
           origin := .Renewed
+        }
+      else
+        let fencedEpoch : Int :=
+          match slot.basis_epoch with
+          | none => inp.basis_epoch
+          | some fe => if fe ≤ inp.basis_epoch then fe else inp.basis_epoch
+        {
+          name := slot.name
+          bound_to_basis := true
+          basis_id := slot.basis_id
+          basis_epoch := some fencedEpoch
+          origin := .KeepExisting
         }
     {
       basis_id := inp.next_basis_id

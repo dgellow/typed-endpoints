@@ -767,7 +767,7 @@ pub fn append_ledger(inp: &AppendLedgerInput) -> Vec<LedgerEntry> {
     }
 }
 
-/// Advance basis, bump `basis_epoch`, and prune non-renewed bound facts.
+/// Advance basis, bump `basis_epoch`, renew approved active bound facts, and retain non-renewed bound facts fenced to an earlier epoch.
 #[must_use]
 pub fn advance_basis(inp: &AdvanceBasisInput) -> AdvanceBasisOutput {
     if inp.next_basis_id.as_str() == inp.basis_id.as_str() {
@@ -786,20 +786,43 @@ pub fn advance_basis(inp: &AdvanceBasisInput) -> AdvanceBasisOutput {
         }
     } else {
         let next_epoch = sat_add(inp.basis_epoch, ONE);
-        let kept = inp.facts.iter().filter(|&cand| !cand.bound_to_basis || (cand.basis_id.as_str() == inp.basis_id.as_str() && cand.basis_epoch.is_none_or(|fe| fe == inp.basis_epoch) && inp.renewed_facts.iter().any(|k_elem| k_elem.as_str() == cand.name.as_str()))).cloned().collect::<Vec<_>>();
-        let updated = kept.iter().map(|kept_slot| if kept_slot.bound_to_basis { FactSlot {
-            name: kept_slot.name.clone(),
-            bound_to_basis: true,
-            basis_id: inp.next_basis_id.clone(),
-            basis_epoch: Some(next_epoch),
-            origin: FactOrigin::Renewed,
-        } } else { FactSlot {
-            name: kept_slot.name.clone(),
-            bound_to_basis: kept_slot.bound_to_basis,
-            basis_id: kept_slot.basis_id.clone(),
-            basis_epoch: kept_slot.basis_epoch,
-            origin: FactOrigin::KeepExisting,
-        } }).collect::<Vec<_>>();
+        let mut mapped_1: Vec<FactSlot> = Vec::with_capacity(inp.facts.len());
+        for slot in &inp.facts {
+            let branch_0 = if slot.bound_to_basis {
+                if slot.basis_id.as_str() == inp.basis_id.as_str() && slot.basis_epoch.is_none_or(|fe| fe == inp.basis_epoch) && inp.renewed_facts.iter().any(|k_elem| k_elem.as_str() == slot.name.as_str()) {
+                    FactSlot {
+                        name: slot.name.clone(),
+                        bound_to_basis: true,
+                        basis_id: inp.next_basis_id.clone(),
+                        basis_epoch: Some(next_epoch),
+                        origin: FactOrigin::Renewed,
+                    }
+                } else {
+                    let fenced_epoch = if let Some(sfe) = slot.basis_epoch {
+                        i64::min(sfe, inp.basis_epoch)
+                    } else {
+                        inp.basis_epoch
+                    };
+                    FactSlot {
+                        name: slot.name.clone(),
+                        bound_to_basis: true,
+                        basis_id: slot.basis_id.clone(),
+                        basis_epoch: Some(fenced_epoch),
+                        origin: FactOrigin::KeepExisting,
+                    }
+                }
+            } else {
+                FactSlot {
+                    name: slot.name.clone(),
+                    bound_to_basis: slot.bound_to_basis,
+                    basis_id: slot.basis_id.clone(),
+                    basis_epoch: slot.basis_epoch,
+                    origin: FactOrigin::KeepExisting,
+                }
+            };
+            mapped_1.push(branch_0.clone());
+        }
+        let updated = mapped_1.clone();
         AdvanceBasisOutput {
             basis_id: inp.next_basis_id.clone(),
             basis_epoch: next_epoch,

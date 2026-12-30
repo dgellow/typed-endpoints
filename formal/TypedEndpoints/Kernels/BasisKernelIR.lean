@@ -589,7 +589,7 @@ def fnAppendLedger : KFnDecl := {
 
 def fnAdvanceBasis : KFnDecl := {
   name := "advance_basis"
-  doc := "Advance basis, bump `basis_epoch`, and prune non-renewed bound facts."
+  doc := "Advance basis, bump `basis_epoch`, renew approved active bound facts, and retain non-renewed bound facts fenced to an earlier epoch."
   paramStruct := "AdvanceBasisInput"
   retTy := .struct "AdvanceBasisOutput"
   body :=
@@ -608,36 +608,43 @@ def fnAdvanceBasis : KFnDecl := {
         ]))
       (.letIn "next_epoch"
         (.bin .add (f (v "inp") "basis_epoch") (c "ONE"))
-        (.letIn "kept"
-          (.listFilter (f (v "inp") "facts") "cand"
-            (.bin .or
-              (.unary .not (f (v "cand") "bound_to_basis"))
-              (.bin .and
-                (.bin .and
-                  (.bin .eq (f (v "cand") "basis_id") (f (v "inp") "basis_id"))
-                  (.matchOption (f (v "cand") "basis_epoch") (.litBool true) "fe"
-                    (.bin .eq (v "fe") (f (v "inp") "basis_epoch"))))
-                (.listContains (f (v "inp") "renewed_facts") (f (v "cand") "name")))))
-          (.letIn "updated"
-            (.listMap (v "kept") "kept_slot"
+        (.letIn "updated"
+          (.listMap (f (v "inp") "facts") "slot"
+            (.ifThenElse
+              (.unary .not (f (v "slot") "bound_to_basis"))
+              (.structUpdate "FactSlot" (v "slot") [
+                ("origin", .enumLit "FactOrigin" "KeepExisting")
+              ])
               (.ifThenElse
-                (.unary .not (f (v "kept_slot") "bound_to_basis"))
-                (.structUpdate "FactSlot" (v "kept_slot") [
-                  ("origin", .enumLit "FactOrigin" "KeepExisting")
-                ])
+                (.bin .and
+                  (.bin .and
+                    (.bin .eq (f (v "slot") "basis_id") (f (v "inp") "basis_id"))
+                    (.matchOption (f (v "slot") "basis_epoch") (.litBool true) "fe"
+                      (.bin .eq (v "fe") (f (v "inp") "basis_epoch"))))
+                  (.listContains (f (v "inp") "renewed_facts") (f (v "slot") "name")))
                 (.structLit "FactSlot" [
-                  ("name", f (v "kept_slot") "name"),
+                  ("name", f (v "slot") "name"),
                   ("bound_to_basis", .litBool true),
                   ("basis_id", f (v "inp") "next_basis_id"),
                   ("basis_epoch", .some (v "next_epoch")),
                   ("origin", .enumLit "FactOrigin" "Renewed")
-                ])))
-            (.structLit "AdvanceBasisOutput" [
-              ("basis_id", f (v "inp") "next_basis_id"),
-              ("basis_epoch", v "next_epoch"),
-              ("facts", v "updated"),
-              ("changed", .litBool true)
-            ]))))
+                ])
+                (.letIn "fenced_epoch"
+                  (.matchOption (f (v "slot") "basis_epoch") (f (v "inp") "basis_epoch") "sfe"
+                    (.bin .min (v "sfe") (f (v "inp") "basis_epoch")))
+                  (.structLit "FactSlot" [
+                    ("name", f (v "slot") "name"),
+                    ("bound_to_basis", .litBool true),
+                    ("basis_id", f (v "slot") "basis_id"),
+                    ("basis_epoch", .some (v "fenced_epoch")),
+                    ("origin", .enumLit "FactOrigin" "KeepExisting")
+                  ])))))
+          (.structLit "AdvanceBasisOutput" [
+            ("basis_id", f (v "inp") "next_basis_id"),
+            ("basis_epoch", v "next_epoch"),
+            ("facts", v "updated"),
+            ("changed", .litBool true)
+          ])))
 }
 
 def fnRevokeFacts : KFnDecl := {
