@@ -27,8 +27,9 @@ uv sync --frozen --quiet
 # by themselves. They are checked with everything else below, and the
 # runtime tests run what the fixture's module no longer has (a module
 # without declared headers). Removed when the script ends.
+drt_vectors="$(mktemp)"
 partial() {
-  rm -f "$project"/partial_*.py
+  rm -f "$project"/partial_*.py "$drt_vectors"
 }
 trap partial EXIT
 (cd "$root" && deno run --allow-write="$project" e2e_tests/python/partial_modules.ts "$project")
@@ -55,6 +56,10 @@ uv run --frozen python -m unittest --quiet test_pagination
 # generated client does with answers that are not the API's.
 uv run --frozen python -m unittest --quiet test_streams
 uv run --frozen python -m unittest --quiet test_client_offline
+
+# 1,000-seed transitive DRT comparing TS and Python BasisKernel implementations.
+(cd "$root" && deno run --allow-write="$drt_vectors" e2e_tests/formal/basis_drt_vectors.ts --out "$drt_vectors")
+BASIS_DRT_VECTORS="$drt_vectors" uv run --frozen python -m unittest --quiet test_basis_kernel
 
 # The adversarial corpus (e2e_tests/corpus/cases.ts): small APIs that each
 # break one assumption, through ruff, pyright and an import; then the

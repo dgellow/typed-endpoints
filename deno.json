@@ -8,7 +8,8 @@
   },
   "fmt": {
     "exclude": [
-      "**/*.generated.ts"
+      "**/*.generated.ts",
+      "src/protocol/*_generated.ts"
     ]
   },
   "exclude": [

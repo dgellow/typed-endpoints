@@ -25,13 +25,16 @@ required-version = "==0.11.32"
 python-preference = "only-managed"
 
 [tool.pyright]
-include = ["api_generated.py", "app.py", "client_generated.py", "partial_*.py", "test_client.py", "test_client_offline.py", "test_pagination.py", "test_requests.py", "test_runtime.py", "test_runtime_without_headers.py", "test_streams.py"]
+include = ["api_generated.py", "app.py", "basis_kernel_generated.py", "client_generated.py", "partial_*.py", "test_basis_kernel.py", "test_client.py", "test_client_offline.py", "test_pagination.py", "test_requests.py", "test_runtime.py", "test_runtime_without_headers.py", "test_streams.py"]
 typeCheckingMode = "strict"
 
 # The generated modules and the code written against them are formatted as
 # ruff formats and pass every rule ruff has, except the ones listed here.
 [tool.ruff]
 target-version = "py312"
+
+[tool.ruff.format]
+exclude = ["basis_kernel_generated.py"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -50,6 +53,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"basis_kernel_generated.py" = [
+    # Generated Lean kernel is excluded from ruff format; keep all semantic rules active.
+    "E501",
+]
 "test_*.py" = [
     # The tests are unittest's, which the standard library has: its
     # assertions, not pytest's.

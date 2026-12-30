@@ -1357,3 +1357,600 @@ Deno.test("BasisEngine (second-pass hardening): revokeFacts on absent fact, requ
     assertEquals(rows.get("doc-m2")!.phase, "published");
   }
 });
+
+Deno.test("BasisKernel (ContractCore.Protocol): idempotency replay, cross-op conflict, concurrent loser compensation, maxLedgerEntries, obligations, and abandon", async () => {
+  type Phase = "draft" | "publishing" | "published" | "abandoned";
+  interface Basis {
+    readonly rev: string;
+  }
+
+  const createStore = () => {
+    const rows = new Map<
+      string,
+      ProtocolRecord<Phase, Basis, {
+        readonly ready: { readonly ok: true };
+      }>
+    >();
+    const locks = new Map<string, Promise<void>>();
+    const store: ServerProtocolStore<
+      string,
+      Phase,
+      Basis,
+      { readonly ready: { readonly ok: true } }
+    > = {
+      async transact(key, fn) {
+        const prev = locks.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((r) => {
+          release = r;
+        });
+        locks.set(key, prev.then(() => gate));
+        await prev;
+        try {
+          const cur = rows.get(key) ?? null;
+          const { record, result } = await fn(cur);
+          if (record === null) rows.delete(key);
+          else rows.set(key, record);
+          return result;
+        } finally {
+          release();
+        }
+      },
+    };
+    return { store, rows };
+  };
+
+  // Validate fail-closed maxLedgerEntries bounds
+  {
+    const { store } = createStore();
+    const tiny = serverProtocol<Phase, Basis>()({
+      name: "TinyCap",
+      basisId: (b) => b.rev,
+      facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        create: () => ({
+          phase: "draft",
+          basis: { rev: "r1" },
+          response: { ok: true },
+        }),
+      }),
+    }));
+    assertThrows(
+      () => createServerProtocolEngine(tiny, store, { maxLedgerEntries: 0 }),
+      RangeError,
+    );
+    assertThrows(
+      () => createServerProtocolEngine(tiny, store, { maxLedgerEntries: -2 }),
+      RangeError,
+    );
+    assertThrows(
+      () => createServerProtocolEngine(tiny, store, { maxLedgerEntries: 1.5 }),
+      RangeError,
+    );
+  }
+
+  // 1. Create & step idempotency replay + cross-op mismatch + maxLedgerEntries cap
+  {
+    const { store, rows } = createStore();
+    let createEffects = 0;
+    let publishEffects = 0;
+    let bumpApplies = 0;
+
+    const proto = serverProtocol<Phase, Basis>()({
+      name: "IdempotentFlow",
+      basisId: (b) => b.rev,
+      facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ rev: z.string() }),
+        response: z.object({ createdRev: z.string(), seq: z.number() }),
+        effect: () => ++createEffects,
+        create: ({ input, effectResult }) => ({
+          phase: "draft",
+          basis: { rev: input.rev },
+          initialOpenObls: ["lease-0"],
+          response: { createdRev: input.rev, seq: effectResult },
+        }),
+      }),
+      bump: t.step({
+        name: "bump",
+        allowedPhases: ["draft"],
+        request: z.object({ rev: z.string() }),
+        response: z.object({ bumpedTo: z.string(), count: z.number() }),
+        apply: ({ input }) => ({
+          nextBasis: { rev: input.rev },
+          acquireObls: [`obl-${input.rev}`],
+          response: { bumpedTo: input.rev, count: ++bumpApplies },
+        }),
+      }),
+      publish: t.step({
+        name: "publish",
+        allowedPhases: ["draft"],
+        capability: t.cap<{ readonly actor: string }>(),
+        request: z.object({}),
+        response: z.object({ publishedBy: z.string(), run: z.number() }),
+        effect: () => ++publishEffects,
+        apply: ({ capability, effectResult }) => ({
+          nextPhase: "published",
+          consumeObls: ["lease-0"],
+          response: { publishedBy: capability.actor, run: effectResult },
+        }),
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, store, {
+      maxLedgerEntries: 2,
+    });
+
+    // Idempotent t.create: first call runs effect; replay returns exact saved response with zero effect re-run
+    const c1 = await engine.execute("open", "e1", { rev: "r1" }, {
+      idempotencyKey: "k-open",
+    });
+    assertEquals(c1, { createdRev: "r1", seq: 1 });
+    const c2 = await engine.execute("open", "e1", { rev: "r999" }, {
+      idempotencyKey: "k-open",
+    });
+    assertEquals(c2, { createdRev: "r1", seq: 1 });
+    assertEquals(createEffects, 1);
+
+    // Cross-operation reuse of same commitKey rejects with idempotency_conflict
+    const mismatchErr = await assertRejects(
+      () =>
+        engine.execute("bump", "e1", { rev: "r2" }, {
+          idempotencyKey: "k-open",
+        }),
+      ProtocolConflictError,
+    );
+    assertEquals(mismatchErr.reason, "idempotency_conflict");
+
+    // Step with idempotencyKey + obligation acquisition
+    const b1 = await engine.execute("bump", "e1", { rev: "r2" }, {
+      idempotencyKey: "k-bump-1",
+    });
+    assertEquals(b1, { bumpedTo: "r2", count: 1 });
+    assertEquals(rows.get("e1")!.openObls, ["obl-r2", "lease-0"]);
+
+    // Publish with capability + idempotencyKey: transitions to terminal "published" and consumes "lease-0"
+    const p1 = await engine.execute(
+      "publish",
+      "e1",
+      {},
+      { actor: "sam" },
+      { idempotencyKey: "k-pub" },
+    );
+    assertEquals(p1, { publishedBy: "sam", run: 1 });
+    assertEquals(rows.get("e1")!.phase, "published");
+    assertEquals(rows.get("e1")!.openObls, ["obl-r2"]);
+
+    // Post-commit retry of publish succeeds via ledger replay EVEN THOUGH phase is now "published" (not in allowedPhases)
+    const p2 = await engine.execute(
+      "publish",
+      "e1",
+      {},
+      { actor: "someone-else" },
+      { idempotencyKey: "k-pub" },
+    );
+    assertEquals(p2, { publishedBy: "sam", run: 1 });
+    assertEquals(publishEffects, 1);
+
+    // Ledger bounded to maxLedgerEntries = 2 (k-pub, k-bump-1 retained; oldest k-open evicted)
+    assertEquals(
+      rows.get("e1")!.ledger?.map((e) => e.commitKey),
+      ["k-pub", "k-bump-1"],
+    );
+  }
+
+  // 2. Concurrent duplicate-key loser compensation on BOTH t.create and t.step
+  {
+    const { store } = createStore();
+    let createArrived = 0;
+    let releaseCreate!: () => void;
+    let notifyBothCreate!: () => void;
+    const bothCreateReady = new Promise<void>((r) => {
+      notifyBothCreate = r;
+    });
+    const createGate = new Promise<void>((r) => {
+      releaseCreate = r;
+    });
+
+    let stepArrived = 0;
+    let releaseStep!: () => void;
+    let notifyBothStep!: () => void;
+    const bothStepReady = new Promise<void>((r) => {
+      notifyBothStep = r;
+    });
+    const stepGate = new Promise<void>((r) => {
+      releaseStep = r;
+    });
+
+    const compensatedCreates: string[] = [];
+    const compensatedSteps: string[] = [];
+
+    const proto = serverProtocol<Phase, Basis>()({
+      name: "ConcurrentIdem",
+      basisId: (b) => b.rev,
+      facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ worker: z.string() }),
+        response: z.object({ winner: z.string() }),
+        effect: async ({ input }) => {
+          createArrived++;
+          if (createArrived === 2) notifyBothCreate();
+          await createGate;
+          return `res-${input.worker}`;
+        },
+        compensate: ({ effectResult }) => {
+          compensatedCreates.push(effectResult);
+        },
+        create: ({ input }) => ({
+          phase: "draft",
+          basis: { rev: "r1" },
+          response: { winner: input.worker },
+        }),
+      }),
+      publish: t.step({
+        name: "publish",
+        allowedPhases: ["draft"],
+        request: z.object({ worker: z.string() }),
+        response: z.object({ winner: z.string() }),
+        effect: async ({ input }) => {
+          stepArrived++;
+          if (stepArrived === 2) notifyBothStep();
+          await stepGate;
+          return `pub-${input.worker}`;
+        },
+        compensate: ({ effectResult }) => {
+          compensatedSteps.push(effectResult);
+        },
+        apply: ({ input }) => ({
+          nextPhase: "published",
+          response: { winner: input.worker },
+        }),
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, store);
+
+    // Concurrent t.create race with identical idempotencyKey
+    const cA = engine.execute("open", "race-1", { worker: "A" }, {
+      idempotencyKey: "idem-open",
+    });
+    const cB = engine.execute("open", "race-1", { worker: "B" }, {
+      idempotencyKey: "idem-open",
+    });
+    await bothCreateReady;
+    releaseCreate();
+    const [resCA, resCB] = await Promise.all([cA, cB]);
+    assertEquals(resCA, resCB);
+    assertEquals(compensatedCreates.length, 1);
+
+    // Concurrent t.step race with identical idempotencyKey
+    const sA = engine.execute("publish", "race-1", { worker: "A" }, {
+      idempotencyKey: "idem-pub",
+    });
+    const sB = engine.execute("publish", "race-1", { worker: "B" }, {
+      idempotencyKey: "idem-pub",
+    });
+    await bothStepReady;
+    releaseStep();
+    const [resSA, resSB] = await Promise.all([sA, sB]);
+    assertEquals(resSA, resSB);
+    assertEquals(compensatedSteps.length, 1);
+  }
+
+  // 3. abandon() drains openObls and fences in-flight workers (including rollback)
+  {
+    const { store, rows } = createStore();
+    let notifyInFlight!: () => void;
+    const inFlightStarted = new Promise<void>((r) => {
+      notifyInFlight = r;
+    });
+    let rejectEffect!: (err: Error) => void;
+    const effectGate = new Promise<void>((_, rej) => {
+      rejectEffect = rej;
+    });
+
+    const proto = serverProtocol<Phase, Basis>()({
+      name: "AbandonFlow",
+      basisId: (b) => b.rev,
+      facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        create: () => ({
+          phase: "draft",
+          basis: { rev: "r1" },
+          initialOpenObls: ["gpu-slot-1", "temp-branch"],
+          response: { ok: true },
+        }),
+      }),
+      publish: t.step({
+        name: "publish",
+        allowedPhases: ["draft"],
+        inFlightPhase: "publishing",
+        request: z.object({}),
+        response: z.object({ ok: z.literal(true) }),
+        effect: async () => {
+          notifyInFlight();
+          await effectGate;
+        },
+        apply: () => ({ nextPhase: "published", response: { ok: true } }),
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, store);
+
+    // Abandoning a missing entity is a clean no-op
+    assertEquals(await engine.abandon("missing", "abandoned"), {
+      abandoned: false,
+      dischargedObls: [],
+    });
+
+    await engine.execute("open", "e-ab", {});
+    const inFlight = engine.execute("publish", "e-ab", {});
+    await inFlightStarted;
+    assertEquals(rows.get("e-ab")!.phase, "publishing");
+
+    // Abandon while worker is in-flight: drains all obligations and bumps revision
+    const abRes = await engine.abandon("e-ab", "abandoned");
+    assertEquals(abRes, {
+      abandoned: true,
+      dischargedObls: ["gpu-slot-1", "temp-branch"],
+    });
+    assertEquals(rows.get("e-ab")!.phase, "abandoned");
+    assertEquals(rows.get("e-ab")!.openObls, []);
+
+    // When the in-flight worker fails and runs restoreInFlightPhaseOnAbort,
+    // its stale revision MUST NOT revert "abandoned" back to "draft"!
+    rejectEffect(new Error("worker cancelled"));
+    await assertRejects(() => inFlight, Error, "worker cancelled");
+    assertEquals(rows.get("e-ab")!.phase, "abandoned");
+  }
+
+  // 4. Regression tests for C1, I1, C5, and I3 hardening
+  {
+    const { store, rows } = createStore();
+    let observerCalls = 0;
+    let observerThrows = false;
+    const observedStore: ServerProtocolStore<
+      string,
+      Phase,
+      Basis,
+      { readonly ready: { readonly ok: true } }
+    > = {
+      transact: (k, fn) => store.transact(k, fn),
+      observeLiveBasis: (_k, cur) => {
+        observerCalls++;
+        if (observerThrows) throw new Error("external worktree deleted");
+        return cur.basis;
+      },
+    };
+
+    let releaseDelayedStamp!: () => void;
+    let notifyStampPaused!: () => void;
+    const stampPaused = new Promise<void>((r) => {
+      notifyStampPaused = r;
+    });
+    const stampGate = new Promise<void>((r) => {
+      releaseDelayedStamp = r;
+    });
+
+    let oblCompensated = 0;
+    let bumpCount = 0;
+    let capUndefCount = 0;
+    let finishCount = 0;
+
+    const proto = serverProtocol<Phase, Basis>()({
+      name: "HardeningRegressions",
+      basisId: (b) => b.rev,
+      facts: { ready: defineFact(z.object({ ok: z.literal(true) })) },
+    }).transitions((t) => ({
+      open: t.create({
+        name: "open",
+        request: z.object({ rev: z.string() }),
+        response: z.object({ ok: z.literal(true) }),
+        create: ({ input }) => ({
+          phase: "draft",
+          basis: { rev: input.rev },
+          initialOpenObls: ["single-use-tok"],
+          response: { ok: true },
+        }),
+      }),
+      delayedStamp: t.step({
+        name: "delayedStamp",
+        allowedPhases: ["draft"],
+        request: z.object({}),
+        response: z.object({ stamped: z.literal(true) }),
+        effect: async () => {
+          notifyStampPaused();
+          await stampGate;
+        },
+        apply: () => ({
+          setFacts: { ready: { ok: true } },
+          stampFactsWith: "captured",
+          response: { stamped: true },
+        }),
+      }),
+      rebasedSameBasisRevoke: t.step({
+        name: "rebasedSameBasisRevoke",
+        allowedPhases: ["draft"],
+        request: z.object({}),
+        response: z.object({ revoked: z.literal(true) }),
+        effect: () => "same-basis",
+        rebasedBasisFromEffect: ({ captured }) => ({
+          // Projects the UNCHANGED basisId — must NOT suppress revokeFacts epoch bump!
+          basis: captured.basis,
+        }),
+        apply: () => ({
+          revokeFacts: ["ready"],
+          response: { revoked: true },
+        }),
+      }),
+      spendTok: t.step({
+        name: "spendTok",
+        allowedPhases: ["draft", "abandoned"],
+        request: z.object({ tok: z.string() }),
+        response: z.object({ spent: z.string() }),
+        effect: () => "side-effect",
+        compensate: () => {
+          oblCompensated++;
+        },
+        apply: ({ input }) => ({
+          consumeObls: [input.tok],
+          response: { spent: input.tok },
+        }),
+      }),
+      capUndefStep: t.step({
+        name: "capUndefStep",
+        allowedPhases: ["draft"],
+        capability: t.cap<undefined>(),
+        request: z.object({}),
+        response: z.object({ n: z.number() }),
+        apply: () => ({ response: { n: ++capUndefCount } }),
+      }),
+      capNeverStep: t.step({
+        name: "capNeverStep",
+        allowedPhases: ["draft"],
+        capability: t.cap<never>(),
+        request: z.object({}),
+        response: z.object({ n: z.number() }),
+        apply: () => ({ response: { n: 0 } }),
+      }),
+      noCapStep: t.step({
+        name: "noCapStep",
+        allowedPhases: ["draft"],
+        request: z.object({}),
+        response: z.object({ n: z.number() }),
+        apply: () => ({ response: { n: ++bumpCount } }),
+      }),
+      finish: t.step({
+        name: "finish",
+        allowedPhases: ["draft"],
+        request: z.object({}),
+        response: z.object({ done: z.number() }),
+        apply: () => ({
+          nextPhase: "published",
+          response: { done: ++finishCount },
+        }),
+      }),
+    }));
+
+    const engine = createServerProtocolEngine(proto, observedStore);
+
+    // C1: rebasedBasisFromEffect returning unchanged basisId + revokeFacts MUST bump epoch
+    //     and block a delayed stampFactsWith: "captured" worker!
+    await engine.execute("open", "c1", { rev: "sha-A" });
+    assertEquals(rows.get("c1")!.basisEpoch, 1);
+    const pendingStamp = engine.execute("delayedStamp", "c1", {});
+    await stampPaused;
+    await engine.execute("rebasedSameBasisRevoke", "c1", {});
+    assertEquals(rows.get("c1")!.basisEpoch, 2);
+    releaseDelayedStamp();
+    await pendingStamp;
+    assertEquals(engine.activeFactsOf(rows.get("c1")!).ready, undefined);
+
+    // I1: consumeObls fails closed on absent token, double-spend, and post-abandon
+    const missErr = await assertRejects(
+      () => engine.execute("spendTok", "c1", { tok: "does-not-exist" }),
+      ProtocolConflictError,
+    );
+    assertEquals(missErr.reason, "missing_obligation");
+    assertEquals(oblCompensated, 1);
+    assertEquals(rows.get("c1")!.openObls, ["single-use-tok"]);
+
+    // First spend succeeds
+    assertEquals(
+      await engine.execute("spendTok", "c1", { tok: "single-use-tok" }),
+      { spent: "single-use-tok" },
+    );
+    assertEquals(rows.get("c1")!.openObls, []);
+
+    // Double spend fails closed and compensates
+    const doubleSpendErr = await assertRejects(
+      () => engine.execute("spendTok", "c1", { tok: "single-use-tok" }),
+      ProtocolConflictError,
+    );
+    assertEquals(doubleSpendErr.reason, "missing_obligation");
+    assertEquals(oblCompensated, 2);
+
+    // C5: Distinguish omitted capability, `t.cap<undefined>()`, and `t.cap<never>()`,
+    //     and reject passing two simultaneous ExecuteOptions objects to capability-free steps!
+    void (() =>
+      // @ts-expect-error capability: t.cap<undefined>() rejects ExecuteOptions in slot 0
+      engine.execute("capUndefStep", "c1", {}, { idempotencyKey: "bad" }));
+    void (() =>
+      // @ts-expect-error capability: t.cap<never>() is genuinely uncallable without a `never` value
+      engine.execute("capNeverStep", "c1", {}));
+    void (() =>
+      // @ts-expect-error capability: t.cap<never>() rejects `undefined` capability
+      engine.execute("capNeverStep", "c1", {}, undefined));
+    void (() =>
+      engine.execute(
+        "noCapStep",
+        "c1",
+        {},
+        // @ts-expect-error capability-free step rejects two simultaneous ExecuteOptions arguments
+        { idempotencyKey: "first" },
+        { idempotencyKey: "second" },
+      ));
+    const cu1 = await engine.execute("capUndefStep", "c1", {}, undefined, {
+      idempotencyKey: "k-cu",
+    });
+    const cu2 = await engine.execute("capUndefStep", "c1", {}, undefined, {
+      idempotencyKey: "k-cu",
+    });
+    assertEquals(cu1, { n: 1 });
+    assertEquals(cu2, { n: 1 });
+    assertEquals(capUndefCount, 1);
+
+    const nc1 = await engine.execute(
+      "noCapStep",
+      "c1",
+      {},
+      { idempotencyKey: "k-nc" },
+    );
+    const nc2 = await engine.execute(
+      "noCapStep",
+      "c1",
+      {},
+      undefined,
+      { idempotencyKey: "k-nc" },
+    );
+    assertEquals(nc1, { n: 1 });
+    assertEquals(nc2, { n: 1 });
+    assertEquals(bumpCount, 1);
+
+    // I3: Idempotent replay skips observeLiveBasis even when external state is deleted
+    const f1 = await engine.execute("finish", "c1", {}, {
+      idempotencyKey: "k-fin",
+    });
+    assertEquals(f1, { done: 1 });
+    const callsBeforeReplay = observerCalls;
+    observerThrows = true;
+    const f2 = await engine.execute("finish", "c1", {}, {
+      idempotencyKey: "k-fin",
+    });
+    assertEquals(f2, { done: 1 });
+    assertEquals(observerCalls, callsBeforeReplay);
+    assertEquals(finishCount, 1);
+
+    // Post-abandon spend also fails closed with missing_obligation
+    observerThrows = false;
+    await engine.execute("open", "c1-ab", { rev: "sha-B" });
+    await engine.abandon("c1-ab", "abandoned");
+    const postAbErr = await assertRejects(
+      () => engine.execute("spendTok", "c1-ab", { tok: "single-use-tok" }),
+      ProtocolConflictError,
+    );
+    assertEquals(postAbErr.reason, "missing_obligation");
+  }
+});

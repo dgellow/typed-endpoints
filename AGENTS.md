@@ -22,8 +22,9 @@ permissions):
 - `./scripts/test-rust` — pinned `cargo`/`rustfmt` (2021 & 2024 editions),
   `clippy::pedantic`, adversarial corpus, and axum conformance/client tests
 - `./scripts/test-formal` — pinned Lean 4 + Veil 2.0 proofs,
-  `te-oracle --self-test`, and live `DuplexContract` oracle tests
-  (`e2e_tests/formal/against_oracle.ts`)
+  `te-oracle --self-test`, `gen-kernel --check`, `DuplexContract` oracle tests
+  (`e2e_tests/formal/against_oracle.ts`), and 1,000-seed `BasisKernel` DRT/DST
+  (`e2e_tests/formal/basis_dst.ts`)
 - Benchmarks (timing only, assert nothing): `./scripts/bench-codegen`,
   `./scripts/bench-response`, `./scripts/bench-types`
 
@@ -59,9 +60,9 @@ is not a result.
   every optional property in published `src/` must explicitly allow `undefined`
   (`readonly a?: T | undefined`).
 - **Generated files:** Never hand-edit `*.generated.ts`,
-  `e2e_tests/python/{api,client}_generated.py`, or
-  `e2e_tests/rust/src/{api,client}_generated.rs`; regenerate and verify with the
-  matching `./scripts/test-*` script.
+  `src/protocol/*_generated.ts`, `e2e_tests/python/*_generated.py`, or
+  `e2e_tests/rust/src/*_generated.rs`; regenerate and verify with the matching
+  `./scripts/test-*` script (`te-oracle gen-kernel` for Lean kernels).
 - **Cross-language verification:** Claims about generated Python, Rust, or
   formal/oracle behavior require running `./scripts/test-python`,
   `./scripts/test-rust`, or `./scripts/test-formal`. In

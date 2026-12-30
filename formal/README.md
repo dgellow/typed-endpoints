@@ -55,9 +55,45 @@ as three orthogonal, kernel-verified cores plus an executable native oracle
      `BasisEngineFixed.ic3_safe`; `propext`, `Classical.choice`, `Quot.sound`
      only; zero `sorryAx`, zero trusted SMT axioms).
 
-4. **`TypedEndpoints/OracleCLI.lean`** (`te-oracle`)
-   - Compiled native binary checking real `generateDuplexContract()` JSON
-     against the verified `WireCore` kernels.
+4. **`TypedEndpoints/KernelIR/`** (Verified First-Order Kernel IR & Multi-Target
+   Emitters)
+   - `Syntax.lean`, `Check.lean`, `Eval.lean`, `EvalLemmas.lean`, `Json.lean`:
+     Total, non-recursive first-order IR with saturating IEEE-754 `Int53`
+     arithmetic, compile-time static checking (`checkModule` enforcing strict
+     typing, topological calls, canonical struct field order, and exhaustive
+     matches), compositional evaluator lemmas, and canonical JSON codecs.
+   - `Normalize.lean`, `EmitTS.lean`, `EmitRust.lean`, `EmitPython.lean`:
+     Scope-preserving lowering + zero-dependency emitters producing
+     `deno check`/ `deno lint`, `clippy::pedantic`, and `ruff check`
+     (`ALL`)/`pyright --strict` clean kernels with zero lint suppressions and
+     zero Lean/WASM runtime on user machines (code formatting is left to target
+     formatters, with generated kernels excluded from formatter checks).
+
+5. **`TypedEndpoints/Kernels/`** (Verified Executable Kernels)
+   - `BasisKernelSpec.lean`, `BasisKernelIR.lean`, `BasisKernelProofs.lean`:
+     Pure Lean specification, statically checked `KernelIR` module
+     (`basisModule_valid`), universal bit-exact IR-to-spec equivalence proofs
+     across all 13 exported functions, single-step `BasisEngineFixed`
+     (`epoch := Nat`, `init_epoch := 0`) and `ContractCore.Protocol` refinement
+     proofs (Theorems 13a–13j, including fail-closed linear obligation
+     consumption and end-to-end fence→commit bound-revocation epoch bumping),
+     multi-step inductive reachability proofs directly over all 6 concrete
+     `BasisKernelSpec` lifecycle reducers (Theorems 14a–14d: global safety
+     invariant preservation, epoch/revision monotonicity, reachable fence
+     soundness, and permanent post-abandonment worker fencing), plus a
+     28-theorem `Lean.collectAxioms` gate (`propext`, `Classical.choice`,
+     `Quot.sound` only). Emitted to `src/protocol/basis_kernel_generated.ts`,
+     `e2e_tests/rust/src/basis_kernel_generated.rs`, and
+     `e2e_tests/python/basis_kernel_generated.py`.
+
+6. **`TypedEndpoints/OracleCLI.lean`** (`te-oracle`)
+   - Compiled native binary providing `--self-test` (including a `KernelIR`
+     compiler regression suite), `audit-duplex` (auditing live
+     `generateDuplexContract()` JSON against `WireCore`), `gen-kernel [--check]`
+     (multi-target kernel codegen & drift check, plus live `deno check`/
+     `deno lint` & execution of the `compiler-regression` module in
+     `./scripts/test-formal`), and `eval-kernel` (NDJSON reference evaluator for
+     4-way Lean ↔ TS ↔ Rust ↔ Python DRT).
 
 ## Running Verification
 

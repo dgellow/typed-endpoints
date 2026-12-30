@@ -9,3 +9,15 @@ import TypedEndpoints.EngineCore.BasisEngineFixed
 import TypedEndpoints.EngineCore.DuplexBuggy
 import TypedEndpoints.EngineCore.DuplexFixed
 import TypedEndpoints.EngineCore.Refinement
+import TypedEndpoints.KernelIR.Syntax
+import TypedEndpoints.KernelIR.Check
+import TypedEndpoints.KernelIR.Eval
+import TypedEndpoints.KernelIR.EvalLemmas
+import TypedEndpoints.KernelIR.Json
+import TypedEndpoints.KernelIR.Normalize
+import TypedEndpoints.KernelIR.EmitTS
+import TypedEndpoints.KernelIR.EmitRust
+import TypedEndpoints.KernelIR.EmitPython
+import TypedEndpoints.Kernels.BasisKernelSpec
+import TypedEndpoints.Kernels.BasisKernelIR
+import TypedEndpoints.Kernels.BasisKernelProofs
