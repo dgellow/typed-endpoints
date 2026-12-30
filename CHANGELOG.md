@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.0
+
+### ⚠️ Breaking Changes
+
+- remove unused TS framework adapters and Bun support
+
+### Features
+
+- **formal,arch:** add verified DuplexKernel, soft-onion boundaries, and full\
+  multi-target verification
+- **formal,protocol:** add verified KernelIR, BasisKernel, and Sans-IO server
+- **formal:** add Lean 4 + Veil 2.0 formalization, te-oracle CLI, and CI job
+- **core:** compile Zod v4 schemas and skip redundant dependent response\
+  cloning
+
+### Bug Fixes
+
+- **protocol,core:** harden basis epochs, duplex replaySync, selection merging,\
+  and put-equiv laws
+
+### Code Refactoring
+
+- **formal,docs:** harden te-oracle suite, pin lean-action, and replace\
+  CLAUDE.md with AGENTS.md
+
 ## 0.6.1
 
 ### Features
